@@ -1116,6 +1116,35 @@
       .narration-bar { flex-wrap: wrap; gap: 0.6rem; }
       .subtitle-box { order: 3; flex: 1 1 100%; max-width: 100%; }
     }
+  
+    /* Diagram Design Integration Styles */
+    .diagram-container {
+      width: 100%;
+      overflow-x: auto;
+      margin: 1.1rem 0;
+      border-radius: var(--radius);
+      background: #080c14;
+      border: 1px solid var(--border);
+      padding: 0.75rem;
+      box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.4);
+    }
+    .diagram-container svg {
+      width: 100%;
+      min-width: 860px;
+      height: auto;
+      display: block;
+    }
+    .diag-node {
+      transition: all 0.2s ease;
+    }
+    .diag-node:hover rect {
+      filter: brightness(1.18);
+    }
+    @media print {
+      .diagram-container { overflow-x: visible; }
+      .diagram-container svg { min-width: 0; }
+    }
+
   </style>
 </head>
 <body>
@@ -1206,6 +1235,160 @@
           <span class="stage-title">Hexagonal Codebase Map (<code>src/</code>) &amp; End-to-End Pipeline</span>
           <span class="pill-tag pill-cyan">Click any module to inspect</span>
         </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="hex-arch-title hex-arch-desc">
+  <title id="hex-arch-title">Hexagonal Architecture and 6-Stage Pipeline Map</title>
+  <desc id="hex-arch-desc">Architectural map of avicull showing input sources, storage adapters, 6-stage Rust pipeline, decoupled ML bridge, and persistence targets.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <pattern id="diag-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots)"/>
+
+  <!-- Zone 1: Input Sources -->
+  <rect x="20" y="36" width="170" height="376" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="110" height="16" rx="3" fill="#111827"/>
+  <text x="87" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">INPUT SOURCES</text>
+
+  <!-- Zone 2: Hexagonal Engine -->
+  <rect x="214" y="36" width="510" height="376" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="226" y="28" width="180" height="16" rx="3" fill="#111827"/>
+  <text x="316" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">HEXAGONAL RUST ENGINE (src/)</text>
+
+  <!-- Zone 3: Persistence & View -->
+  <rect x="748" y="36" width="192" height="376" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="760" y="28" width="144" height="16" rx="3" fill="#111827"/>
+  <text x="832" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">PERSISTENCE &amp; VIEW</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <!-- Sources to Storage Adapters -->
+  <path d="M 178,96 H 204 Q 212,96 212,108 V 196 Q 212,204 220,204 H 230" fill="none" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="178" y1="220" x2="230" y2="220" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 178,344 H 204 Q 212,344 212,332 V 244 Q 212,236 220,236 H 230" fill="none" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <path d="M 294,176 V 108 Q 294,96 306,96 H 388" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <line x1="456" y1="124" x2="456" y2="148" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="456" y1="204" x2="456" y2="228" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="456" y1="284" x2="456" y2="308" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <line x1="524" y1="246" x2="556" y2="246" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <line x1="556" y1="266" x2="524" y2="266" stroke="#10b981" stroke-width="1.2" marker-end="url(#arrow-bird)"/>
+
+  <line x1="524" y1="336" x2="556" y2="336" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- Organizer to Outputs (offset routes to satisfy rule 3) -->
+  <path d="M 704,324 H 722 Q 730,324 730,312 V 112 Q 730,100 742,100 H 764" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 704,336 H 736 Q 744,336 744,324 V 232 Q 744,220 754,220 H 764" fill="none" stroke="#10b981" stroke-width="1.2" marker-end="url(#arrow-bird)"/>
+  <line x1="704" y1="348" x2="764" y2="348" stroke="#f59e0b" stroke-width="1.2" marker-end="url(#arrow-amber)"/>
+
+  <!-- Arrow Labels with opaque masks -->
+  <rect x="238" y="126" width="56" height="14" rx="3" fill="#111827"/>
+  <text x="266" y="136" fill="#06b6d4" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">BUNDLES</text>
+
+  <rect x="526" y="238" width="28" height="12" rx="2" fill="#111827"/>
+  <text x="540" y="247" fill="#06b6d4" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">CROP</text>
+
+  <rect x="526" y="258" width="28" height="12" rx="2" fill="#111827"/>
+  <text x="540" y="267" fill="#10b981" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">512D</text>
+
+  <!-- Zone 1 Nodes -->
+  <g class="diag-node" style="cursor:pointer;">
+    <rect x="32" y="68" width="146" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="44" y="88" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Local APFS / HFS+</text>
+    <text x="44" y="104" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace">/Volumes/Photos · Inodes</text>
+  </g>
+
+  <g class="diag-node" style="cursor:pointer;">
+    <rect x="32" y="192" width="146" height="56" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="44" y="212" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600">macOS Cloud Drives</text>
+    <text x="44" y="228" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace">iCloud/GDrive · SF_DATALESS</text>
+  </g>
+
+  <g class="diag-node" style="cursor:pointer;">
+    <rect x="32" y="316" width="146" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="44" y="336" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Network Shares</text>
+    <text x="44" y="352" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace">SMB/NFS · &lt;2ms Probe</text>
+  </g>
+
+  <!-- Zone 2 Nodes -->
+  <g class="diag-node" data-arch="storage" style="cursor:pointer;">
+    <rect x="230" y="176" width="128" height="88" rx="6" fill="#1e293b" stroke="#06b6d4" stroke-width="1.2"/>
+    <rect x="238" y="184" width="48" height="12" rx="2" fill="rgba(6,182,212,0.15)"/>
+    <text x="262" y="193" fill="#06b6d4" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">PORTS</text>
+    <text x="294" y="216" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Storage Adapters</text>
+    <text x="294" y="232" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">src/storage/*</text>
+    <text x="294" y="248" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Local · Cloud · WebDAV</text>
+  </g>
+
+  <g class="diag-node" data-arch="scanner" style="cursor:pointer;">
+    <rect x="388" y="68" width="136" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="456" y="88" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Stage 1: Scanner</text>
+    <text x="456" y="104" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">src/scanner/ &amp; probe.rs</text>
+  </g>
+
+  <g class="diag-node" data-arch="ml" style="cursor:pointer;">
+    <rect x="388" y="148" width="136" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="456" y="168" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Stage 2: Geo Cascade</text>
+    <text x="456" y="184" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">src/location/ &amp; geo.rs</text>
+  </g>
+
+  <g class="diag-node" data-arch="ml" style="cursor:pointer;">
+    <rect x="388" y="228" width="136" height="56" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="456" y="248" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Stage 3 &amp; 4: ML Crop</text>
+    <text x="456" y="264" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">YOLO11 + BioCLIP Prior</text>
+  </g>
+
+  <g class="diag-node" data-arch="organizer" style="cursor:pointer;">
+    <rect x="388" y="308" width="136" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="456" y="328" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Stage 5: Burst Pool</text>
+    <text x="456" y="344" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">src/burst.rs · 3s / 0.80</text>
+  </g>
+
+  <g class="diag-node" style="cursor:pointer;">
+    <rect x="556" y="228" width="148" height="56" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="630" y="248" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Python ML Bridge</text>
+    <text x="630" y="264" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">scripts/infer.py (MPS)</text>
+  </g>
+
+  <g class="diag-node" data-arch="organizer" style="cursor:pointer;">
+    <rect x="556" y="308" width="148" height="56" rx="6" fill="#1e293b" stroke="#10b981" stroke-width="1.2"/>
+    <text x="630" y="328" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Stage 6: Organizer</text>
+    <text x="630" y="344" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">src/organizer/* &amp; db.rs</text>
+  </g>
+
+  <!-- Zone 3 Nodes -->
+  <g class="diag-node" data-arch="organizer" style="cursor:pointer;">
+    <rect x="764" y="68" width="160" height="64" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="844" y="92" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">manifest.sqlite</text>
+    <text x="844" y="108" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">512-d Blobs · Journal</text>
+    <text x="844" y="122" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">avicull_catalog_files/</text>
+  </g>
+
+  <g class="diag-node" data-arch="catalog" style="cursor:pointer;">
+    <rect x="764" y="188" width="160" height="64" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="844" y="212" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">catalog.html</text>
+    <text x="844" y="228" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Pure SQLite Projection</text>
+    <text x="844" y="242" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">0 Image I/O · DualThumb</text>
+  </g>
+
+  <g class="diag-node" style="cursor:pointer;">
+    <rect x="764" y="308" width="160" height="64" rx="6" fill="#111827" stroke="#f59e0b" stroke-width="1"/>
+    <text x="844" y="332" fill="#fbbf24" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">birds_hierarchy/</text>
+    <text x="844" y="348" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Zero-Byte Hard Links</text>
+    <text x="844" y="362" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">st_nlink ≥ 2 · Inode Share</text>
+  </g>
+</svg>
+
+        </div>
         <div class="arch-grid" id="archGrid">
           <button class="arch-box" type="button" data-arch="types" style="text-align:left;cursor:pointer;color:inherit;">
             <strong>Domain Core</strong><br><code>src/types.rs</code>
@@ -1280,6 +1463,116 @@
         <div class="stage-header">
           <span class="stage-title">Interactive APFS Inode Simulator (<code>--mode hierarchy</code>)</span>
           <button class="btn btn-primary" id="btnToggleHardLink" type="button">🔗 Simulate avicull organize --mode hierarchy</button>
+        </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="inode-topo-title inode-topo-desc">
+  <title id="inode-topo-title">APFS Inode and Zero-Byte Hard Link Topology</title>
+  <desc id="inode-topo-desc">Filesystem architecture diagram illustrating three organization modes and physical APFS inode sharing in hierarchy mode.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <pattern id="diag-dots-2" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-2)"/>
+
+  <!-- Zone: Source -->
+  <rect x="20" y="36" width="230" height="320" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="140" height="16" rx="3" fill="#111827"/>
+  <text x="102" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">SOURCE DIRECTORY</text>
+
+  <!-- Zone: APFS Physical Pool -->
+  <rect x="274" y="36" width="310" height="320" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="286" y="28" width="180" height="16" rx="3" fill="#111827"/>
+  <text x="376" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">APFS PHYSICAL STORAGE POOL</text>
+
+  <!-- Zone: Modes -->
+  <rect x="608" y="36" width="332" height="320" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="620" y="28" width="150" height="16" rx="3" fill="#111827"/>
+  <text x="695" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">ORGANIZATION MODES</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <line x1="226" y1="112" x2="298" y2="112" stroke="#06b6d4" stroke-width="1.4" marker-end="url(#arrow-tech)"/>
+  <line x1="226" y1="246" x2="298" y2="246" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <path d="M 558,112 H 584 Q 594,112 594,124 V 270 Q 594,282 606,282 H 628" fill="none" stroke="#10b981" stroke-width="1.6" marker-end="url(#arrow-bird)" id="svgHardlinkPath"/>
+
+  <!-- Offset paths to Mode 1 and Mode 2 -->
+  <path d="M 226,90 H 246 Q 254,90 254,80 V 74 Q 254,68 262,68 H 628" fill="none" stroke="#9ca3af" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow)"/>
+  <path d="M 226,134 H 258 Q 268,134 268,144 V 156 Q 268,164 278,164 H 628" fill="none" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+
+  <!-- Arrow Labels -->
+  <rect x="238" y="104" width="48" height="14" rx="2" fill="#111827"/>
+  <text x="262" y="114" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">MAPS TO</text>
+
+  <rect x="566" y="274" width="56" height="14" rx="2" fill="#111827"/>
+  <text x="594" y="284" fill="#10b981" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">+0 BYTES</text>
+
+  <!-- Source Nodes -->
+  <g class="diag-node">
+    <rect x="36" y="74" width="190" height="76" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <rect x="44" y="82" width="68" height="12" rx="2" fill="rgba(6,182,212,0.15)"/>
+    <text x="78" y="91" fill="#38bdf8" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">PRIMARY RAW</text>
+    <text x="44" y="112" fill="#f3f4f6" font-size="12" font-family="'Geist', sans-serif" font-weight="600">DSC_4011.CR2</text>
+    <text x="44" y="130" fill="#fbbf24" font-size="9" font-family="'Geist Mono', monospace">ino: #90421 · 45 MB</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="36" y="210" width="190" height="72" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <rect x="44" y="218" width="60" height="12" rx="2" fill="rgba(255,255,255,0.06)"/>
+    <text x="74" y="227" fill="#9ca3af" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">SIDECAR</text>
+    <text x="44" y="248" fill="#f3f4f6" font-size="12" font-family="'Geist', sans-serif" font-weight="600">DSC_4011.xmp</text>
+    <text x="44" y="266" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace">ino: #90422 · 12 KB</text>
+  </g>
+
+  <!-- APFS Physical Pool Nodes -->
+  <g class="diag-node">
+    <rect x="298" y="74" width="260" height="100" rx="8" fill="#172033" stroke="#06b6d4" stroke-width="1.5"/>
+    <rect x="308" y="84" width="104" height="14" rx="3" fill="#0f172a"/>
+    <text x="360" y="94" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle">PHYSICAL INODE</text>
+    <text x="448" y="94" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace" font-weight="700" id="svgLinkBadge">st_nlink = 2</text>
+    <text x="310" y="122" fill="#ffffff" font-size="14" font-family="'Geist', sans-serif" font-weight="700">Inode #90421 (45 MB)</text>
+    <text x="310" y="142" fill="#94a3b8" font-size="9" font-family="'Geist Mono', monospace">Payload blocks allocated once on APFS</text>
+    <text x="310" y="158" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace" font-weight="600" id="svgBytesDelta">Same st_dev · 0 extra bytes added</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="298" y="210" width="260" height="72" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="310" y="234" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="600">Inode #90422 (12 KB)</text>
+    <text x="310" y="254" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">XMP Metadata Sidecar · Shared Link</text>
+  </g>
+
+  <!-- Organization Modes Nodes -->
+  <g class="diag-node">
+    <rect x="628" y="56" width="292" height="60" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="642" y="78" fill="#ffffff" font-size="11.5" font-family="'Geist', sans-serif" font-weight="600">1. --mode in-place (Default)</text>
+    <text x="642" y="96" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace">Strictly read-only · Writes catalog.html only</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="628" y="132" width="292" height="64" rx="6" fill="#111827" stroke="#f59e0b" stroke-width="1"/>
+    <text x="642" y="154" fill="#fbbf24" font-size="11.5" font-family="'Geist', sans-serif" font-weight="600">2. --mode in-place-rename</text>
+    <text x="642" y="172" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace">DSC_4011_Bird_Painted_Stork.CR2</text>
+    <text x="642" y="186" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace">Atomic rename · Journaled rollback via clean</text>
+  </g>
+
+  <g class="diag-node" id="svgHierarchyCard">
+    <rect x="628" y="212" width="292" height="110" rx="6" fill="#1e293b" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="638" y="220" width="130" height="14" rx="3" fill="rgba(16,185,129,0.15)"/>
+    <text x="703" y="230" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace" font-weight="700">3. --mode hierarchy</text>
+    <text x="642" y="254" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="600">birds_hierarchy/Bird/Painted_Stork/</text>
+    <text x="642" y="274" fill="#34d399" font-size="9" font-family="'Geist Mono', monospace">DSC_4011.CR2 · ino: #90421</text>
+    <text x="642" y="292" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">dst_meta.ino() == src_ino (Hard link)</text>
+    <text x="642" y="308" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace">Coexists with source folder at 0 extra bytes</text>
+  </g>
+</svg>
+
         </div>
         <div class="inode-viz">
           <div class="tree-box">
@@ -1370,6 +1663,127 @@
           <span class="stage-title">Strict Location Precedence Cascade (<code>src/location/resolver.rs</code>)</span>
           <span class="pill-tag pill-cyan">Highest → Lowest Priority</span>
         </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="geo-cascade-title geo-cascade-desc">
+  <title id="geo-cascade-title">Cloud Dataless Guard and 4-Tier Geolocation Precedence Cascade</title>
+  <desc id="geo-cascade-desc">Flowchart showing Darwin SF_DATALESS cloud guard check, depth-8 directory NAS probe, and the strict 4-tier location resolution cascade.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <marker id="arrow-rose" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f43f5e"/></marker>
+    <pattern id="diag-dots-3" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-3)"/>
+
+  <!-- Zone: Guards -->
+  <rect x="20" y="36" width="310" height="320" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="160" height="16" rx="3" fill="#111827"/>
+  <text x="112" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">STAGE 1: GUARDS &amp; PROBES</text>
+
+  <!-- Zone: 4-Tier Cascade -->
+  <rect x="350" y="36" width="350" height="320" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="362" y="28" width="180" height="16" rx="3" fill="#111827"/>
+  <text x="452" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">STAGE 2: GEO CASCADE</text>
+
+  <!-- Zone: Output -->
+  <rect x="720" y="36" width="220" height="320" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="732" y="28" width="140" height="16" rx="3" fill="#111827"/>
+  <text x="802" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">RESOLVED LOCATION</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <line x1="98" y1="126" x2="98" y2="160" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="98" y1="216" x2="98" y2="250" stroke="#f43f5e" stroke-width="1.2" marker-end="url(#arrow-rose)"/>
+  <line x1="160" y1="188" x2="190" y2="188" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <path d="M 314,188 H 336 Q 346,188 346,176 V 88 Q 346,76 358,76 H 370" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <line x1="470" y1="104" x2="470" y2="132" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="470" y1="180" x2="470" y2="208" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="470" y1="256" x2="470" y2="284" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- Tiers -> Normalizer & Output (distinct offsets and fanned ports) -->
+  <path d="M 570,76 H 648 Q 660,76 660,88 V 150 Q 660,162 672,162 H 740" fill="none" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+  <path d="M 570,152 H 624 Q 636,152 636,162 V 172 Q 636,180 648,180 H 740" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 570,228 H 614 Q 624,228 624,216 V 206 Q 624,198 634,198 H 740" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 570,304 H 648 Q 660,304 660,292 V 226 Q 660,216 672,216 H 740" fill="none" stroke="#f59e0b" stroke-width="1.2" marker-end="url(#arrow-amber)"/>
+
+  <!-- Arrow Labels -->
+  <rect x="82" y="224" width="32" height="14" rx="2" fill="#111827"/>
+  <text x="98" y="234" fill="#f43f5e" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">STUB</text>
+
+  <rect x="160" y="174" width="28" height="12" rx="2" fill="#111827"/>
+  <text x="174" y="183" fill="#06b6d4" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">LOCAL</text>
+
+  <!-- Nodes: Guards -->
+  <g class="diag-node">
+    <rect x="36" y="70" width="124" height="56" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="98" y="94" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Photo Bundle</text>
+    <text x="98" y="110" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">RAW + XMP sidecars</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="36" y="160" width="124" height="56" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="98" y="182" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">SF_DATALESS?</text>
+    <text x="98" y="198" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">flags &amp; 0x4000_0000</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="36" y="250" width="124" height="66" rx="6" fill="#111827" stroke="#f43f5e" stroke-width="1"/>
+    <text x="98" y="272" fill="#f43f5e" font-size="10.5" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Dataless Cloud Stub</text>
+    <text x="98" y="288" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Lock descriptor</text>
+    <text x="98" y="302" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">Zero SSD downloads</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="190" y="160" width="124" height="56" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="252" y="182" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Depth-8 NAS Probe</text>
+    <text x="252" y="198" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">&lt;2ms dir-only hash</text>
+  </g>
+
+  <!-- Nodes: 4-Tier Cascade -->
+  <g class="diag-node">
+    <rect x="370" y="56" width="200" height="48" rx="6" fill="#1e293b" stroke="#10b981" stroke-width="1.4"/>
+    <text x="382" y="76" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="700">1. EXIF Hardware GPS</text>
+    <text x="382" y="92" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Immutable · Camera WGS84</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="370" y="132" width="200" height="48" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="382" y="152" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600">2. Image Override</text>
+    <text x="382" y="168" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">SQLite per-file manual lock</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="370" y="208" width="200" height="48" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="382" y="228" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600">3. Subdir Trigram Match</text>
+    <text x="382" y="244" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Gazetteer · 240,000+ places</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="370" y="284" width="200" height="48" rx="6" fill="#111827" stroke="#f59e0b" stroke-width="1"/>
+    <text x="382" y="304" fill="#fbbf24" font-size="11" font-family="'Geist', sans-serif" font-weight="600">4. Parent / Default</text>
+    <text x="382" y="320" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Trip folder or CLI fallback</text>
+  </g>
+
+  <!-- Output Node -->
+  <g class="diag-node">
+    <rect x="740" y="146" width="180" height="96" rx="8" fill="#172033" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="750" y="156" width="80" height="12" rx="2" fill="rgba(16,185,129,0.15)"/>
+    <text x="790" y="165" fill="#34d399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">NORMALIZED</text>
+    <text x="750" y="188" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="700">ResolvedLocation</text>
+    <text x="750" y="206" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">lat: 34.1526, lon: 77.5771</text>
+    <text x="750" y="222" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace">ISO: IN-LA (Ladakh, India)</text>
+  </g>
+</svg>
+
+        </div>
         <div class="mode-grid-4">
           <div class="mode-card is-default">
             <h4><span>1. EXIF GPS</span><span class="pill-tag pill-green">IMMUTABLE</span></h4>
@@ -1429,6 +1843,115 @@
             <button class="btn" type="button" data-yolo-mode="rejected">Hallucination Rejected</button>
           </div>
         </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="yolo-relevance-title yolo-relevance-desc">
+  <title id="yolo-relevance-title">YOLO11 Subject Localization, 15% Halo and Visual Relevance Floor</title>
+  <desc id="yolo-relevance-desc">Process diagram showing camera frame ingestion, YOLO11 detection, 15% context halo expansion, and BioCLIP relevance floor filtering.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-rose" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f43f5e"/></marker>
+    <pattern id="diag-dots-4" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-4)"/>
+
+  <!-- Zone 1: Ingestion Frame -->
+  <rect x="20" y="36" width="280" height="320" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="160" height="16" rx="3" fill="#111827"/>
+  <text x="112" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">CAMERA FRAME INGESTION</text>
+
+  <!-- Zone 2: Crop & Gate -->
+  <rect x="320" y="36" width="290" height="320" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="332" y="28" width="160" height="16" rx="3" fill="#111827"/>
+  <text x="412" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">CROP &amp; RELEVANCE GATE</text>
+
+  <!-- Zone 3: Routing -->
+  <rect x="630" y="36" width="310" height="320" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="642" y="28" width="170" height="16" rx="3" fill="#111827"/>
+  <text x="727" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">CLASSIFICATION ROUTING</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <path d="M 230,195 H 286 Q 296,195 296,183 V 110 Q 296,98 308,98 H 340" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <line x1="475" y1="130" x2="475" y2="160" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="475" y1="220" x2="475" y2="250" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <path d="M 600,270 H 622 Q 632,270 632,258 V 144 Q 632,132 644,132 H 650" fill="none" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+  <path d="M 600,290 H 622 Q 632,290 632,282 V 268 Q 632,260 644,260 H 650" fill="none" stroke="#f43f5e" stroke-width="1.2" marker-end="url(#arrow-rose)"/>
+
+  <!-- Arrow Labels (placed > 284 to avoid overlapping node 36..284) -->
+  <rect x="290" y="136" width="36" height="14" rx="2" fill="#111827"/>
+  <text x="308" y="146" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">CROP</text>
+
+  <rect x="618" y="124" width="28" height="12" rx="2" fill="#111827"/>
+  <text x="632" y="133" fill="#10b981" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">PASS</text>
+
+  <rect x="618" y="254" width="28" height="12" rx="2" fill="#111827"/>
+  <text x="632" y="263" fill="#f43f5e" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">FAIL</text>
+
+  <!-- Zone 1 Nodes -->
+  <g class="diag-node">
+    <rect x="36" y="66" width="248" height="268" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="48" y="86" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace">640×640 Frame · Foliage Background</text>
+    <!-- Background element -->
+    <rect x="52" y="96" width="216" height="50" rx="4" fill="rgba(255,255,255,0.02)"/>
+    <text x="160" y="124" fill="#64748b" font-size="9" font-family="'Geist', sans-serif" text-anchor="middle">Busy Forest Branches / Clutter</text>
+    <!-- 15% Halo -->
+    <rect x="66" y="156" width="164" height="136" rx="6" fill="rgba(6,182,212,0.06)" stroke="#06b6d4" stroke-width="1.2" stroke-dasharray="4,3" id="svgYoloHalo"/>
+    <text x="148" y="174" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">+15% Context Halo (Preserves Wings/Bill)</text>
+    <!-- Raw Box -->
+    <rect x="86" y="186" width="124" height="96" rx="4" fill="#1e293b" stroke="#f59e0b" stroke-width="1.2" id="svgYoloBox"/>
+    <text x="148" y="224" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">YOLO11 Target</text>
+    <text x="148" y="242" fill="#fbbf24" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">class=14 (bird) · conf=0.88</text>
+  </g>
+
+  <!-- Zone 2 Nodes -->
+  <g class="diag-node">
+    <rect x="340" y="66" width="250" height="64" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="465" y="90" fill="#38bdf8" font-size="11.5" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">1. 15% Padded Crop</text>
+    <text x="465" y="108" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Expands box by 0.15×w and 0.15×h</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="340" y="160" width="250" height="60" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="465" y="184" fill="#f3f4f6" font-size="11.5" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">2. BioCLIP Feature Probe</text>
+    <text x="465" y="202" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Computes crop visual similarity</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="340" y="250" width="250" height="64" rx="6" fill="#1e293b" stroke="#06b6d4" stroke-width="1.4"/>
+    <rect x="350" y="258" width="80" height="12" rx="2" fill="rgba(6,182,212,0.15)"/>
+    <text x="390" y="267" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">FLOOR GATE</text>
+    <text x="465" y="286" fill="#ffffff" font-size="11.5" font-family="'Geist', sans-serif" font-weight="700" text-anchor="middle">peak_crop_sim ≥ 0.23?</text>
+    <text x="465" y="302" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Or det_conf &lt; 0.35 &amp; sim &lt; 0.25</text>
+  </g>
+
+  <!-- Zone 3 Nodes -->
+  <g class="diag-node">
+    <rect x="650" y="80" width="270" height="96" rx="8" fill="#172033" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="660" y="90" width="100" height="14" rx="3" fill="rgba(16,185,129,0.15)"/>
+    <text x="710" y="100" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace" font-weight="700">VALID SUBJECT</text>
+    <text x="660" y="128" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="700">11,167 eBird Taxa Classifier</text>
+    <text x="660" y="146" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">BioCLIP 512-d embedding extracted</text>
+    <text x="660" y="162" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace">Proceed to Bayesian prior fusion</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="650" y="218" width="270" height="96" rx="8" fill="#111827" stroke="#f43f5e" stroke-width="1.2"/>
+    <rect x="660" y="228" width="116" height="14" rx="3" fill="rgba(244,63,94,0.15)"/>
+    <text x="718" y="238" fill="#f43f5e" font-size="8" font-family="'Geist Mono', monospace" font-weight="700">REJECTED CROP</text>
+    <text x="660" y="266" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="700">Full-Frame Genre Fallback</text>
+    <text x="660" y="284" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">Scenery · Architecture · Abstract</text>
+    <text x="660" y="300" fill="#f43f5e" font-size="8" font-family="'Geist Mono', monospace">Guards against rock/water false positives</text>
+  </g>
+</svg>
+
+        </div>
         <div class="inspector-box" id="yoloInspector">
           <strong>15% Padded Crop (Active):</strong> YOLO11 detected <code>class=14 (bird)</code>, <code>det_conf=0.88</code>. Box expanded by <code>0.15 × w</code> and <code>0.15 × h</code>. BioCLIP <code>peak_crop_sim = 0.34 ≥ 0.23</code> → passed to species classifier.
         </div>
@@ -1471,6 +1994,113 @@
         <div style="margin-bottom:1rem;">
           <label for="geoSlider" style="font-size:0.82rem;color:var(--text-muted);display:block;margin-bottom:0.35rem;">Adjust Spatial Prior Weight (0% = Visual Only → 100% = Full Regional Checklist):</label>
           <input type="range" id="geoSlider" min="0" max="100" value="0" style="width:100%;accent-color:#06b6d4;">
+        </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="bayesian-fusion-title bayesian-fusion-desc">
+  <title id="bayesian-fusion-title">BioCLIP 512-d Embeddings and Bayesian Checklist Prior Fusion</title>
+  <desc id="bayesian-fusion-desc">Data flow diagram showing ViT embedding, cosine scoring against 11,167 species, regional checklist attenuation, and vagrant override protection.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <pattern id="diag-dots-5" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-5)"/>
+
+  <!-- Zone: Visual Encoding -->
+  <rect x="20" y="36" width="280" height="320" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="130" height="16" rx="3" fill="#111827"/>
+  <text x="97" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">VISUAL ENCODING</text>
+
+  <!-- Zone: Bayesian Fusion -->
+  <rect x="320" y="36" width="350" height="320" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="332" y="28" width="180" height="16" rx="3" fill="#111827"/>
+  <text x="422" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">BAYESIAN SPATIAL FUSION</text>
+
+  <!-- Zone: Posterior Output -->
+  <rect x="690" y="36" width="250" height="320" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="702" y="28" width="150" height="16" rx="3" fill="#111827"/>
+  <text x="777" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">POSTERIOR OUTPUT</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <line x1="140" y1="180" x2="164" y2="180" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- BioCLIP -> Cosine Scoring -->
+  <path d="M 284,168 H 304 Q 314,168 314,156 V 104 Q 314,92 324,92 H 340" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Cosine -> Vagrant Guard -->
+  <path d="M 510,92 H 530 Q 540,92 540,104 V 160 Q 540,170 548,170 H 554" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Checklist -> Vagrant Guard -->
+  <path d="M 510,268 H 530 Q 540,268 540,256 V 200 Q 540,190 548,190 H 554" fill="none" stroke="#10b981" stroke-width="1.2" marker-end="url(#arrow-bird)"/>
+
+  <!-- Vagrant Guard -> Posterior -->
+  <line x1="660" y1="180" x2="710" y2="180" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+
+  <!-- Arrow Labels -->
+  <rect x="294" y="126" width="40" height="14" rx="2" fill="#111827"/>
+  <text x="314" y="136" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">512D v</text>
+
+  <rect x="522" y="130" width="36" height="14" rx="2" fill="#111827"/>
+  <text x="540" y="140" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">P_vis</text>
+
+  <rect x="522" y="218" width="36" height="14" rx="2" fill="#111827"/>
+  <text x="540" y="228" fill="#10b981" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">P_loc</text>
+
+  <!-- Zone 1 Nodes -->
+  <g class="diag-node">
+    <rect x="36" y="146" width="104" height="68" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="88" y="172" fill="#f3f4f6" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Padded Crop</text>
+    <text x="88" y="190" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">15% context halo</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="164" y="142" width="120" height="76" rx="6" fill="#172033" stroke="#06b6d4" stroke-width="1.4"/>
+    <rect x="172" y="150" width="56" height="12" rx="2" fill="rgba(6,182,212,0.15)"/>
+    <text x="200" y="159" fill="#06b6d4" font-size="7" font-family="'Geist Mono', monospace" text-anchor="middle">BIOCLIP</text>
+    <text x="224" y="182" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Vision ViT</text>
+    <text x="224" y="200" fill="#38bdf8" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">v ∈ ℝ⁵¹² (L₂ norm)</text>
+  </g>
+
+  <!-- Zone 2 Nodes -->
+  <g class="diag-node">
+    <rect x="340" y="60" width="170" height="68" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="425" y="84" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Cosine Matrix Scoring</text>
+    <text x="425" y="100" fill="#f3f4f6" font-size="9" font-family="'Geist Mono', monospace" text-anchor="middle">softmax(100.0 · v · Eᵀ)</text>
+    <text x="425" y="114" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">11,167 species embeddings</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="340" y="234" width="170" height="68" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="425" y="258" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">eBird Checklist Prior</text>
+    <text x="425" y="274" fill="#f3f4f6" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">In-region: 1.0 multiplier</text>
+    <text x="425" y="288" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Out-of-region: 0.05 factor</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="554" y="146" width="106" height="68" rx="6" fill="#1e293b" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="607" y="170" fill="#fbbf24" font-size="10" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Vagrant Guard</text>
+    <text x="607" y="186" fill="#94a3b8" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">P_vis ≥ 0.15 &amp;</text>
+    <text x="607" y="198" fill="#94a3b8" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">&gt; 5× in-region</text>
+  </g>
+
+  <!-- Zone 3 Nodes -->
+  <g class="diag-node">
+    <rect x="710" y="116" width="210" height="128" rx="8" fill="#172033" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="720" y="126" width="104" height="14" rx="3" fill="rgba(16,185,129,0.15)"/>
+    <text x="772" y="136" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace" font-weight="700">POSTERIOR P_post</text>
+    <text x="720" y="164" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="700">Lookalike Separation</text>
+    <text x="720" y="184" fill="#34d399" font-size="9" font-family="'Geist Mono', monospace">Blyth's Reed: 98% (Local)</text>
+    <text x="720" y="202" fill="#f59e0b" font-size="9" font-family="'Geist Mono', monospace">European Reed: 2% (Out)</text>
+    <text x="720" y="224" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Separated by checklist weight</text>
+  </g>
+</svg>
+
         </div>
         <div class="bayesian-grid">
           <div class="mode-card">
@@ -1524,6 +2154,120 @@
           </ul>
         </div>
       </div>
+
+      <div class="interactive-stage" style="margin-top:1.1rem;">
+        <div class="stage-header">
+          <span class="stage-title">Anti-Flicker Burst Clustering, Consensus Smoothing &amp; Fast Reclassification</span>
+          <span class="pill-tag pill-green">src/burst.rs &amp; --reclassify-mode fast</span>
+        </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="burst-consensus-title burst-consensus-desc">
+  <title id="burst-consensus-title">Anti-Flicker Burst Consensus and Fast Software Reclassification</title>
+  <desc id="burst-consensus-desc">Process diagram showing chronological burst frame clustering, confidence-weighted posterior pooling, and millisecond reclassification using stored 512-d embeddings.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <pattern id="diag-dots-6" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-6)"/>
+
+  <!-- Top: Chronological Stream -->
+  <rect x="20" y="32" width="920" height="96" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="24" width="220" height="16" rx="3" fill="#111827"/>
+  <text x="142" y="35" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">20-FPS CHRONOLOGICAL BURST STREAM</text>
+
+  <!-- Center: Consensus Engine -->
+  <rect x="20" y="148" width="920" height="92" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="32" y="140" width="250" height="16" rx="3" fill="#111827"/>
+  <text x="157" y="151" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">BURST CLUSTERING &amp; POSTERIOR POOLING</text>
+
+  <!-- Bottom: Tiers & Reclassification -->
+  <rect x="20" y="260" width="920" height="96" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="252" width="270" height="16" rx="3" fill="#111827"/>
+  <text x="167" y="263" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">ROUTING TIERS &amp; FAST RECLASSIFICATION</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <!-- Stream into Clustering (fanned attach points) -->
+  <path d="M 130,114 V 170" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 330,114 V 170" stroke="#f59e0b" stroke-width="1.2" marker-end="url(#arrow-amber)"/>
+  <path d="M 530,114 V 170" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+  <path d="M 730,114 V 170" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Pooling into Tiers -->
+  <path d="M 360,224 V 276" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+  <path d="M 520,224 V 276" stroke="#f59e0b" stroke-width="1.2" marker-end="url(#arrow-amber)"/>
+  <path d="M 720,224 V 276" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Top Nodes (Burst Frames) -->
+  <g class="diag-node">
+    <rect x="40" y="56" width="180" height="58" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="52" y="76" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Frame 1 (Sharp)</text>
+    <text x="52" y="92" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace">det_conf=0.92 · Kingfisher</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="240" y="56" width="180" height="58" rx="6" fill="#111827" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="252" y="76" fill="#fbbf24" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Frame 2 (Motion Blur)</text>
+    <text x="252" y="92" fill="#f59e0b" font-size="8.5" font-family="'Geist Mono', monospace">det_conf=0.38 · Low Conf</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="440" y="56" width="180" height="58" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="452" y="76" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Frame 3 (Sharp)</text>
+    <text x="452" y="92" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace">det_conf=0.89 · Kingfisher</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="640" y="56" width="180" height="58" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="652" y="76" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Frame 4 (Sharp)</text>
+    <text x="652" y="92" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace">det_conf=0.94 · Kingfisher</text>
+  </g>
+
+  <!-- Center Nodes (Cluster & Pooling) -->
+  <g class="diag-node">
+    <rect x="40" y="170" width="380" height="54" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="56" y="192" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Cluster Gate: |Δt| ≤ 3000ms &amp; cos(vᵢ, vⱼ) ≥ 0.80</text>
+    <text x="56" y="208" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace">Clusters consecutive frames of same subject automatically</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="440" y="170" width="480" height="54" rx="6" fill="#172033" stroke="#10b981" stroke-width="1.4"/>
+    <text x="456" y="192" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="700">Weighted Pooling: P_pooled = Σ (wᵢ · Pᵢ) / Σ wᵢ</text>
+    <text x="456" y="208" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">Weights by wᵢ = max(0.01, det_conf) · Blur smoothed out completely</text>
+  </g>
+
+  <!-- Bottom Nodes (Tiers & Fast Reclassify) -->
+  <g class="diag-node">
+    <rect x="40" y="276" width="250" height="64" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.4"/>
+    <text x="56" y="298" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="700">ConfirmedSpecies</text>
+    <text x="56" y="314" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">P_pooled ≥ 0.65 · Solid identification</text>
+    <text x="56" y="328" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace">Auto-routes to species folder</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="310" y="276" width="240" height="64" rx="6" fill="#111827" stroke="#f59e0b" stroke-width="1.2"/>
+    <text x="326" y="298" fill="#fbbf24" font-size="11" font-family="'Geist', sans-serif" font-weight="600">NeedsReview Tier</text>
+    <text x="326" y="314" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">0.30 ≤ P &lt; 0.65 · Flagged for human</text>
+    <text x="326" y="328" fill="#64748b" font-size="8" font-family="'Geist Mono', monospace">Flagged with amber badge in catalog</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="570" y="276" width="350" height="64" rx="6" fill="#172033" stroke="#06b6d4" stroke-width="1.4"/>
+    <text x="586" y="298" fill="#38bdf8" font-size="11.5" font-family="'Geist', sans-serif" font-weight="700">Fast Software Reclassification</text>
+    <text x="586" y="314" fill="#ffffff" font-size="9" font-family="'Geist Mono', monospace">--reclassify-mode fast (reads 2,048-byte blobs)</text>
+    <text x="586" y="328" fill="#34d399" font-size="8.5" font-family="'Geist Mono', monospace">Re-evaluates 50,000 photos in &lt;20ms (0 ONNX calls)</text>
+  </g>
+</svg>
+
+        </div>
+      </div>
     </section>
 
     <!-- SCENE 7: Stage 6 SQLite Manifest, Eviction & Multi-Trip Rollup -->
@@ -1551,6 +2295,101 @@
             <li><span class="bullet">•</span><div><strong>Core Tables:</strong> <code>runs</code>, <code>bundles</code>, <code>bundle_decisions</code> (with 512-d embeddings), <code>bundle_thumbnails</code>, <code>hardlink_operations</code>, <code>directory_locations</code>, <code>bundle_locations</code>, <code>directory_sync_state</code>, <code>parent_child_sync</code>.</div></li>
             <li><span class="bullet">•</span><div><strong>Eviction-Before-Rename:</strong> For cloud stubs in <code>--mode in-place-rename</code>: (1) classify &amp; extract preview, (2) evict newly hydrated blocks (<code>SF_DATALESS</code>), (3) rename stub cleanly to avoid FileProvider sync lockouts.</div></li>
           </ul>
+        </div>
+      </div>
+
+      <div class="interactive-stage" style="margin-top:1.1rem;">
+        <div class="stage-header">
+          <span class="stage-title">Atomic Cloud-Safe Eviction-Before-Rename Lifecycle (<code>SF_DATALESS</code>)</span>
+          <span class="pill-tag pill-cyan">Zero FileProvider Deadlocks</span>
+        </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 360" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="cloud-lifecycle-title cloud-lifecycle-desc">
+  <title id="cloud-lifecycle-title">Cloud-Safe Eviction-Before-Rename Lifecycle</title>
+  <desc id="cloud-lifecycle-desc">State machine showing atomic phases from cloud dataless stub to bounded hydration, preview extraction, SQLite commit, eviction, and deadlock-free rename.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <pattern id="diag-dots-7" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-7)"/>
+
+  <!-- Main Container -->
+  <rect x="16" y="36" width="928" height="300" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="28" y="28" width="240" height="16" rx="3" fill="#111827"/>
+  <text x="148" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">ATOMIC 6-PHASE CLOUD LIFECYCLE</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <line x1="156" y1="130" x2="182" y2="130" stroke="#06b6d4" stroke-width="1.4" marker-end="url(#arrow-tech)"/>
+  <line x1="310" y1="130" x2="336" y2="130" stroke="#06b6d4" stroke-width="1.4" marker-end="url(#arrow-tech)"/>
+  <line x1="464" y1="130" x2="490" y2="130" stroke="#06b6d4" stroke-width="1.4" marker-end="url(#arrow-tech)"/>
+  <line x1="618" y1="130" x2="644" y2="130" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+  <line x1="772" y1="130" x2="798" y2="130" stroke="#10b981" stroke-width="1.4" marker-end="url(#arrow-bird)"/>
+
+  <!-- Return/Rollback connector: clean restores original names -->
+  <path d="M 865,176 V 234 Q 865,246 853,246 H 105 Q 93,246 93,234 V 176" fill="none" stroke="#f59e0b" stroke-width="1.2" stroke-dasharray="4,3" marker-end="url(#arrow-amber)"/>
+
+  <!-- Arrow Labels -->
+  <rect x="440" y="238" width="120" height="14" rx="2" fill="#111827"/>
+  <text x="500" y="248" fill="#f59e0b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">ROLLBACK VIA AVICULL CLEAN</text>
+
+  <!-- 6 Phase Nodes -->
+  <g class="diag-node">
+    <rect x="30" y="86" width="126" height="88" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="93" y="108" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace">PHASE 1</text>
+    <text x="93" y="126" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Scan Cloud Stub</text>
+    <text x="93" y="144" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">SF_DATALESS flag</text>
+    <text x="93" y="158" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">0 bytes local usage</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="184" y="86" width="126" height="88" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1"/>
+    <text x="247" y="108" fill="#06b6d4" font-size="8" font-family="'Geist Mono', monospace">PHASE 2</text>
+    <text x="247" y="126" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Bounded Cache</text>
+    <text x="247" y="144" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">--max-cache 5GB</text>
+    <text x="247" y="158" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">Batch hydration</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="338" y="86" width="126" height="88" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="401" y="108" fill="#06b6d4" font-size="8" font-family="'Geist Mono', monospace">PHASE 3</text>
+    <text x="401" y="126" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">ML &amp; Previews</text>
+    <text x="401" y="144" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Extract JPEG crop</text>
+    <text x="401" y="158" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">Save to disk cache</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="492" y="86" width="126" height="88" rx="6" fill="#172033" stroke="#06b6d4" stroke-width="1.4"/>
+    <text x="555" y="108" fill="#38bdf8" font-size="8" font-family="'Geist Mono', monospace">PHASE 4</text>
+    <text x="555" y="126" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="700" text-anchor="middle">SQLite Commit</text>
+    <text x="555" y="144" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">512-d embeddings</text>
+    <text x="555" y="158" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">Atomic journal log</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="646" y="86" width="126" height="88" rx="6" fill="#172033" stroke="#10b981" stroke-width="1.4"/>
+    <text x="709" y="108" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace">PHASE 5</text>
+    <text x="709" y="126" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="700" text-anchor="middle">Evict to Stub</text>
+    <text x="709" y="144" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Newly hydrated out</text>
+    <text x="709" y="158" fill="#34d399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">Local kept safe</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="800" y="86" width="130" height="88" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="865" y="108" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace">PHASE 6</text>
+    <text x="865" y="126" fill="#ffffff" font-size="11" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Atomic Rename</text>
+    <text x="865" y="144" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Renames stub cleanly</text>
+    <text x="865" y="158" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">0 FileProvider locks</text>
+  </g>
+</svg>
+
         </div>
       </div>
     </section>
@@ -1583,6 +2422,126 @@
       </div>
 
       <div class="interactive-stage">
+        <div class="stage-header">
+          <span class="stage-title">Decoupled View Projection &amp; Dual Thumbnail Strategy (<code>src/catalog/*</code>)</span>
+          <span class="pill-tag pill-cyan">Pure SQLite → HTML</span>
+        </div>
+        <div class="diagram-container">
+
+<svg viewBox="0 0 960 380" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="decoupled-view-title decoupled-view-desc">
+  <title id="decoupled-view-title">Decoupled View Projection and Dual Thumbnail Architecture</title>
+  <desc id="decoupled-view-desc">Layer stack diagram illustrating SQLite to HTML projection, automatic dual thumbnail strategy, and the asset access inspector.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#9ca3af"/></marker>
+    <marker id="arrow-tech" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#06b6d4"/></marker>
+    <marker id="arrow-bird" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#10b981"/></marker>
+    <marker id="arrow-amber" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#f59e0b"/></marker>
+    <pattern id="diag-dots-8" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="0.8" fill="rgba(243,244,246,0.06)"/>
+    </pattern>
+  </defs>
+
+  <rect width="100%" height="100%" fill="#0a0e17"/>
+  <rect width="100%" height="100%" fill="url(#diag-dots-8)"/>
+
+  <!-- Zone: State Source -->
+  <rect x="20" y="36" width="180" height="320" rx="8" fill="rgba(255,255,255,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="32" y="28" width="130" height="16" rx="3" fill="#111827"/>
+  <text x="97" y="39" fill="#9ca3af" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">STATE SOURCE</text>
+
+  <!-- Zone: Projection & Thumbnails -->
+  <rect x="220" y="36" width="470" height="320" rx="8" fill="rgba(6,182,212,0.02)" stroke="#1e293b" stroke-width="1"/>
+  <rect x="232" y="28" width="240" height="16" rx="3" fill="#111827"/>
+  <text x="352" y="39" fill="#06b6d4" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">PROJECTION &amp; DUAL THUMBNAIL POLICY</text>
+
+  <!-- Zone: Output Catalog -->
+  <rect x="720" y="36" width="220" height="320" rx="8" fill="rgba(16,185,129,0.02)" stroke="#2d3b55" stroke-width="1"/>
+  <rect x="732" y="28" width="140" height="16" rx="3" fill="#111827"/>
+  <text x="802" y="39" fill="#10b981" font-size="9" font-family="'Geist Mono', monospace" font-weight="600" text-anchor="middle" letter-spacing="0.08em">DECOUPLED VIEW</text>
+
+  <!-- Connectors (drawn before nodes) -->
+  <path d="M 184,180 H 202 Q 212,180 212,168 V 112 Q 212,100 224,100 H 240" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Engine to Decision -->
+  <line x1="455" y1="130" x2="455" y2="152" stroke="#9ca3af" stroke-width="1.2" marker-end="url(#arrow)"/>
+
+  <!-- Decision -> Path A & B -->
+  <path d="M 370,176 H 340 Q 330,176 330,188 V 224" fill="none" stroke="#10b981" stroke-width="1.2" marker-end="url(#arrow-bird)"/>
+  <path d="M 540,176 H 570 Q 580,176 580,188 V 224" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Paths to Catalog Output (orthogonal, >= 12px offset, outside zone 720) -->
+  <path d="M 430,248 H 678 Q 688,248 688,236 V 124 Q 688,112 700,112 H 734" fill="none" stroke="#10b981" stroke-width="1.2" marker-end="url(#arrow-bird)"/>
+  <path d="M 670,268 H 696 Q 706,268 706,258 V 242 Q 706,232 718,232 H 734" fill="none" stroke="#06b6d4" stroke-width="1.2" marker-end="url(#arrow-tech)"/>
+
+  <!-- Arrow Labels -->
+  <rect x="306" y="196" width="48" height="14" rx="2" fill="#111827"/>
+  <text x="330" y="206" fill="#10b981" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">≤ 2,500</text>
+
+  <rect x="556" y="196" width="48" height="14" rx="2" fill="#111827"/>
+  <text x="580" y="206" fill="#06b6d4" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">&gt; 2,500</text>
+
+  <!-- Zone 1 Node -->
+  <g class="diag-node">
+    <rect x="36" y="130" width="148" height="100" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="110" y="156" fill="#38bdf8" font-size="12" font-family="'Geist', sans-serif" font-weight="700" text-anchor="middle">manifest.sqlite</text>
+    <text x="110" y="174" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Decisions · Locality</text>
+    <text x="110" y="190" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">512-d Blobs · Overrides</text>
+    <text x="110" y="208" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Zero RAW image I/O</text>
+  </g>
+
+  <!-- Zone 2 Nodes -->
+  <g class="diag-node">
+    <rect x="240" y="70" width="430" height="60" rx="6" fill="#172033" stroke="#06b6d4" stroke-width="1.4"/>
+    <text x="455" y="94" fill="#38bdf8" font-size="12" font-family="'Geist', sans-serif" font-weight="700" text-anchor="middle">DecoupledViewProjection (render-catalog)</text>
+    <text x="455" y="112" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace" text-anchor="middle">Pure SQLite to HTML query engine · Renders in &lt;1.5 seconds</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="370" y="152" width="170" height="48" rx="6" fill="#111827" stroke="#2d3b55" stroke-width="1"/>
+    <text x="455" y="172" fill="#ffffff" font-size="10.5" font-family="'Geist', sans-serif" font-weight="600" text-anchor="middle">Item Count Policy</text>
+    <text x="455" y="188" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">Threshold: 2,500 photos</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="240" y="224" width="190" height="84" rx="6" fill="#111827" stroke="#10b981" stroke-width="1.2"/>
+    <text x="252" y="246" fill="#34d399" font-size="11" font-family="'Geist', sans-serif" font-weight="700">Embedded Base64</text>
+    <text x="252" y="264" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace">Micro-thumbnails inline</text>
+    <text x="252" y="280" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Single self-contained file</text>
+    <text x="252" y="294" fill="#64748b" font-size="7.5" font-family="'Geist Mono', monospace">For field trips ≤ 2,500</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="470" y="224" width="200" height="84" rx="6" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="482" y="246" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="700">Lazy Disk Previews</text>
+    <text x="482" y="264" fill="#9ca3af" font-size="8.5" font-family="'Geist Mono', monospace">previews/*.jpg with loading="lazy"</text>
+    <text x="482" y="280" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Suppresses base64 payload</text>
+    <text x="482" y="294" fill="#34d399" font-size="7.5" font-family="'Geist Mono', monospace">HTML &lt; 30 MB for 100k+ photos</text>
+  </g>
+
+  <!-- Zone 3 Nodes -->
+  <g class="diag-node">
+    <rect x="734" y="66" width="190" height="96" rx="8" fill="#172033" stroke="#10b981" stroke-width="1.5"/>
+    <rect x="744" y="76" width="80" height="12" rx="2" fill="rgba(16,185,129,0.15)"/>
+    <text x="784" y="85" fill="#34d399" font-size="7.5" font-family="'Geist Mono', monospace" text-anchor="middle">OFFLINE UI</text>
+    <text x="744" y="108" fill="#ffffff" font-size="12" font-family="'Geist', sans-serif" font-weight="700">catalog.html</text>
+    <text x="744" y="126" fill="#94a3b8" font-size="8.5" font-family="'Geist Mono', monospace">Zero CDN runtime dependencies</text>
+    <text x="744" y="142" fill="#34d399" font-size="8" font-family="'Geist Mono', monospace">Finder multi-select &amp; export</text>
+  </g>
+
+  <g class="diag-node">
+    <rect x="734" y="196" width="190" height="114" rx="8" fill="#111827" stroke="#06b6d4" stroke-width="1.2"/>
+    <text x="744" y="218" fill="#38bdf8" font-size="11" font-family="'Geist', sans-serif" font-weight="600">Asset Access Inspector</text>
+    <text x="744" y="236" fill="#9ca3af" font-size="8" font-family="'Geist Mono', monospace">Probes APFS vs Cloud vs NAS</text>
+    <text x="744" y="252" fill="#94a3b8" font-size="8" font-family="'Geist Mono', monospace">Detects SF_DATALESS stubs</text>
+    <text x="744" y="270" fill="#38bdf8" font-size="7.5" font-family="'Geist Mono', monospace">head -c 1 "$f" &gt; /dev/null</text>
+    <text x="744" y="286" fill="#34d399" font-size="7.5" font-family="'Geist Mono', monospace">materialize_evicted.sh export</text>
+  </g>
+</svg>
+
+        </div>
+      </div>
+
+      <div class="interactive-stage" style="margin-top:1.1rem;">
         <div class="stage-header">
           <span class="stage-title">Interactive Catalog &amp; Asset Access Inspector Simulator</span>
           <div id="catalogPills" style="display:flex;gap:0.4rem;flex-wrap:wrap;">
@@ -2043,7 +3002,7 @@
       });
 
       // Scene 1: Hexagonal module inspector
-      document.querySelectorAll('#archGrid [data-arch]').forEach(btn => {
+      document.querySelectorAll('[data-arch]').forEach(btn => {
         btn.addEventListener('click', () => {
           document.getElementById('archDetail').textContent = ARCH_DETAILS[btn.dataset.arch] || '';
           playChime(580, 'sine', 0.08);
@@ -2058,6 +3017,10 @@
         const linkCount = document.getElementById('linkCountNum');
         const dstNodes = ['dstTreeFolder', 'dstTreeFile', 'dstTreeSidecar'].map(id => document.getElementById(id));
         const bytesLabel = document.getElementById('additionalBytesLabel');
+        const svgPath = document.getElementById('svgHardlinkPath');
+        const svgBadge = document.getElementById('svgLinkBadge');
+        const svgDelta = document.getElementById('svgBytesDelta');
+        const svgCard = document.getElementById('svgHierarchyCard');
 
         if (hardLinkActive) {
           btn.textContent = '✂ Simulate avicull clean';
@@ -2065,6 +3028,10 @@
           dstNodes.forEach(n => { n.style.opacity = '1'; });
           bytesLabel.textContent = '+0 disk bytes added (APFS hard link)';
           bytesLabel.style.color = '#34d399';
+          if (svgPath) { svgPath.style.opacity = '1'; svgPath.setAttribute('stroke', '#10b981'); }
+          if (svgBadge) { svgBadge.textContent = 'st_nlink = 2'; svgBadge.setAttribute('fill', '#34d399'); }
+          if (svgDelta) { svgDelta.textContent = 'Same st_dev · 0 extra bytes added'; svgDelta.setAttribute('fill', '#34d399'); }
+          if (svgCard) { svgCard.style.opacity = '1'; }
           playChime(660, 'triangle', 0.14);
         } else {
           btn.textContent = '🔗 Simulate avicull organize --mode hierarchy';
@@ -2072,6 +3039,10 @@
           dstNodes.forEach(n => { n.style.opacity = '0.35'; });
           bytesLabel.textContent = 'Output unlinked; source intact';
           bytesLabel.style.color = '#94a3b8';
+          if (svgPath) { svgPath.style.opacity = '0.2'; svgPath.setAttribute('stroke', '#2d3b55'); }
+          if (svgBadge) { svgBadge.textContent = 'st_nlink = 1'; svgBadge.setAttribute('fill', '#9ca3af'); }
+          if (svgDelta) { svgDelta.textContent = 'Unlinked · source intact'; svgDelta.setAttribute('fill', '#9ca3af'); }
+          if (svgCard) { svgCard.style.opacity = '0.5'; }
           playChime(330, 'triangle', 0.14);
         }
       });
@@ -2079,7 +3050,20 @@
       // Scene 4: YOLO relevance floor inspector
       document.querySelectorAll('[data-yolo-mode]').forEach(btn => {
         btn.addEventListener('click', () => {
-          document.getElementById('yoloInspector').textContent = YOLO_DETAILS[btn.dataset.yoloMode] || '';
+          const mode = btn.dataset.yoloMode;
+          document.getElementById('yoloInspector').textContent = YOLO_DETAILS[mode] || '';
+          const halo = document.getElementById('svgYoloHalo');
+          const box = document.getElementById('svgYoloBox');
+          if (mode === 'padded') {
+            if (halo) halo.style.stroke = '#06b6d4';
+            if (box) box.style.stroke = '#f59e0b';
+          } else if (mode === 'raw') {
+            if (halo) halo.style.stroke = '#2d3b55';
+            if (box) box.style.stroke = '#06b6d4';
+          } else if (mode === 'rejected') {
+            if (halo) halo.style.stroke = '#f43f5e';
+            if (box) box.style.stroke = '#f43f5e';
+          }
           playChime(540, 'sine', 0.08);
         });
       });
