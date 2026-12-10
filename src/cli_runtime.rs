@@ -504,11 +504,24 @@ fn run_location(args: LocationArgs) -> Result<()> {
             )
         })?;
 
-    let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
-    let outcome = apply_location(&db, &directory_key, &args.file, &resolved)?;
-    let refreshed = refresh_catalog_after_location(&db, &resolve_operating_root(&db_path));
+    // The whole confirmation block is built in a function that never holds the resolved
+    // coordinates, so no printing path can carry latitude or longitude.
+    let confirmation = confirm_location(&db, &db_path, args, &resolved)?;
+    println!("{confirmation}");
+    Ok(())
+}
 
-    // Collected first so the resolved coordinate is out of scope before anything is printed.
+/// Applies the override and builds the confirmation block for the `location` command.
+pub fn confirm_location(
+    db: &ManifestDb,
+    db_path: &Path,
+    args: LocationArgs,
+    resolved: &crate::location::resolver::ResolvedLocation,
+) -> Result<String> {
+    let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
+    let outcome = apply_location(db, &directory_key, &args.file, resolved)?;
+    let refreshed = refresh_catalog_after_location(db, &resolve_operating_root(db_path));
+
     let mut confirmation = outcome.summary;
     if let Some(path) = &outcome.catalog_path {
         let _ = write!(
@@ -524,8 +537,7 @@ fn run_location(args: LocationArgs) -> Result<()> {
             path.display()
         );
     }
-    println!("{confirmation}");
-    Ok(())
+    Ok(confirmation)
 }
 
 /// Regenerates the project catalog after a directory-level location change.

@@ -598,6 +598,39 @@ fn test_apply_location_assigns_photo_and_rewrites_project_catalog() {
 }
 
 #[test]
+fn test_confirm_location_reports_the_applied_override() {
+    let dir = tempdir().unwrap();
+    let project_root = seed_project_input(&dir.path().join("Project/Trip_A"));
+    let db_path = project_root.join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let resolved = avicull::location::resolver::ResolvedLocation {
+        name: "Keoladeo".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override_coord".to_string(),
+    };
+    let args = LocationArgs {
+        input: None,
+        output: None,
+        db: Some(db_path.clone()),
+        dir: Some("Trip_A".to_string()),
+        file: None,
+        location: "27.16, 77.52".to_string(),
+        reclassify: false,
+    };
+
+    let confirmation =
+        avicull::cli_runtime::confirm_location(&db, &db_path, args, &resolved).unwrap();
+
+    assert!(confirmation.starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo'"));
+    assert!(
+        confirmation.contains("Regenerated photo catalog"),
+        "{confirmation}"
+    );
+}
+
+#[test]
 fn test_apply_location_to_directory_writes_no_catalog() {
     // The project root is the manifest's own directory, which exists, so the refresh path runs.
     let dir = tempdir().unwrap();
