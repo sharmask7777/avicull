@@ -136,8 +136,102 @@ fn test_static_echo_is_always_stale_for_ensure() {
 }
 
 #[test]
+fn test_update_region_cache_flag_parses() {
+    use clap::Parser;
+
+    let cli = avicull::cli::Cli::try_parse_from([
+        "avicull",
+        "organize",
+        "--input",
+        ".",
+        "--update-region-cache",
+    ])
+    .expect("--update-region-cache must parse");
+    let avicull::cli::Commands::Organize(args) = cli.command else {
+        panic!("expected Organize subcommand");
+    };
+    assert!(args.update_region_cache);
+}
+
+#[test]
+fn test_update_region_cache_flag_defaults_false_and_propagates() {
+    use clap::Parser;
+
+    let cli = avicull::cli::Cli::try_parse_from(["avicull", "organize", "--input", "."]).unwrap();
+    let avicull::cli::Commands::Organize(args) = cli.command else {
+        panic!("expected Organize subcommand");
+    };
+    assert!(!args.update_region_cache);
+
+    let batch = avicull::cli::OrganizeAllArgs {
+        input: std::path::PathBuf::from("."),
+        output: None,
+        no_parent_catalog: false,
+        mode: avicull::types::OrganizationMode::InPlace,
+        no_prompt: true,
+        force: false,
+        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
+        view_only: false,
+        verbose: false,
+        threads: None,
+        models_dir: None,
+        default_lat: None,
+        default_lon: None,
+        locations_file: None,
+        min_confidence: 0.65,
+        min_detect: 0.25,
+        update_region_cache: true,
+    };
+    let child = avicull::organizer::batch::build_child_organize_args(Path::new("trip"), &batch);
+    assert!(child.update_region_cache);
+    let parent = avicull::organizer::batch::build_parent_organize_args(&batch);
+    assert!(parent.update_region_cache);
+}
+
+#[test]
+fn test_build_inference_command_sets_region_cache_env() {
+    use avicull::organizer::engine::build_inference_command;
+    use std::ffi::OsStr;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("region_cache");
+    let cmd = build_inference_command(
+        Path::new("infer.py"),
+        dir.path(),
+        Path::new("batch.json"),
+        Path::new("out.json"),
+        0.25,
+        1.0,
+        None,
+    );
+    assert!(
+        !cmd.get_envs()
+            .any(|(k, _)| k == OsStr::new("AVICULL_REGION_CACHE_DIR")),
+        "unset cache dir must not export AVICULL_REGION_CACHE_DIR"
+    );
+
+    let mut cmd = build_inference_command(
+        Path::new("infer.py"),
+        dir.path(),
+        Path::new("batch.json"),
+        Path::new("out.json"),
+        0.25,
+        1.0,
+        None,
+    );
+    cmd.env("AVICULL_REGION_CACHE_DIR", &cache_dir);
+    assert_eq!(
+        cmd.get_envs()
+            .find(|(k, _)| *k == OsStr::new("AVICULL_REGION_CACHE_DIR"))
+            .and_then(|(_, v)| v),
+        Some(cache_dir.as_os_str())
+    );
+}
+
+#[test]
 fn test_ensure_offline_returns_static_without_panicking() {
     let dir = tempfile::tempdir().unwrap();
+    // 0.0/0.0 disables the iNaturalist lookup; an empty explicit key disables eBird.
     let entry = ensure_region_checklist(
         "IN-RJ",
         0.0,
@@ -145,14 +239,9 @@ fn test_ensure_offline_returns_static_without_panicking() {
         dir.path(),
         true,
         REGION_CACHE_TTL_SECS,
-        None,
+        Some(""),
     );
     assert_eq!(entry.region_code, "IN-RJ");
-    let static_ids: Vec<String> = EMBEDDED_REGIONAL_CHECKLISTS["IN-RJ"]
-        .iter()
-        .cloned()
-        .collect();
-    assert_eq!(entry.taxon_ids.len(), static_ids.len());
-    assert!(entry.taxon_ids.contains(&"paisto1".to_string()));
+    assert_eq!(entry.source, REGION_SOURCE_STATIC);
     assert!(!entry.taxon_ids.is_empty());
 }

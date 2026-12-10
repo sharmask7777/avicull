@@ -9,6 +9,7 @@ Executes:
 """
 
 import argparse
+import glob
 import json
 import logging
 import math
@@ -76,6 +77,17 @@ class AssetCategory(str, Enum):
 
 
 CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
+
+# Categories whose members can appear on a regional (mostly eBird/iNaturalist) checklist.
+BIOLOGICAL_CATEGORIES: frozenset[str] = frozenset(
+    {
+        AssetCategory.BIRD.value,
+        AssetCategory.MAMMALIA.value,
+        AssetCategory.REPTILIA.value,
+        AssetCategory.AMPHIBIA.value,
+        AssetCategory.INSECTA.value,
+    }
+)
 
 
 class CategoryAnchorResult(NamedTuple):
@@ -507,6 +519,33 @@ class AvianInferenceEngine:
                         break
                 except (OSError, json.JSONDecodeError) as e:
                     logging.warning(f"Failed to load regional checklists from {path}: {e}")
+        self._overlay_dynamic_region_cache()
+
+    def _overlay_dynamic_region_cache(self) -> None:
+        """Unions dynamically fetched region cache entries from AVICULL_REGION_CACHE_DIR.
+
+        Each ``*.json`` file is a RegionCacheEntry keyed by ``region_code``. At most one file
+        per region is applied; prior tensors for affected regions are invalidated so stale
+        checklists cannot linger after a refetch.
+        """
+        cache_dir = os.environ.get("AVICULL_REGION_CACHE_DIR", "")
+        if not cache_dir or not os.path.isdir(cache_dir):
+            return
+        for path in sorted(glob.glob(os.path.join(cache_dir, "*.json"))):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    entry = json.load(f)
+                region_code = str(entry.get("region_code", "")).strip()
+                taxon_ids = entry.get("taxon_ids", [])
+            except (OSError, json.JSONDecodeError, AttributeError) as e:
+                logging.warning(f"Failed to load region cache entry {path}: {e}")
+                continue
+            if not region_code or not isinstance(taxon_ids, list):
+                continue
+            self.regional_checklists.setdefault(region_code, set()).update(
+                str(taxon_id) for taxon_id in taxon_ids
+            )
+            self.regional_prior_tensors.pop(region_code, None)
 
     def get_regional_prior_tensor(self, region_code: str) -> torch.Tensor | None:
         """Returns or constructs a 11,167-dim prior tensor for the given eBird region code."""
@@ -796,7 +835,7 @@ class AvianInferenceEngine:
 
             regional_prior = (
                 self.get_regional_prior_tensor(region_code)
-                if (region_code and target_category == "Bird")
+                if region_code and target_cat_str in BIOLOGICAL_CATEGORIES
                 else None
             )
 

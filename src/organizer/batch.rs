@@ -110,6 +110,7 @@ pub fn build_child_organize_args(child_dir: &Path, args: &OrganizeAllArgs) -> Or
         no_prompt: args.no_prompt,
         max_cache_size: "5GB".to_string(),
         verbose: args.verbose,
+        update_region_cache: args.update_region_cache,
     }
 }
 
@@ -145,6 +146,7 @@ pub fn build_parent_organize_args(args: &OrganizeAllArgs) -> OrganizeArgs {
         no_prompt: args.no_prompt,
         max_cache_size: "5GB".to_string(),
         verbose: args.verbose,
+        update_region_cache: args.update_region_cache,
     }
 }
 

@@ -3,7 +3,7 @@
 //! Validates argument parsing, defaults, flag overrides, and execution behavior
 //! for the `organize-all` batch orchestration command.
 
-use avicull::cli::{Cli, Commands};
+use avicull::cli::{Cli, Commands, OrganizeAllArgs};
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -115,8 +115,10 @@ fn test_cli_parse_organize_all_shorthands() {
 
 #[test]
 fn test_run_organize_function_interface() {
+    use avicull::cli::OrganizeArgs;
+
     let temp = tempfile::tempdir().unwrap();
-    let args = avicull::cli::OrganizeArgs {
+    let args = OrganizeArgs {
         input: temp.path().to_path_buf(),
         output: None,
         dry_run: false,
@@ -139,6 +141,7 @@ fn test_run_organize_function_interface() {
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     };
     avicull::organizer::run_organize(&args).unwrap();
     assert!(temp
@@ -179,7 +182,7 @@ fn test_organize_all_mock_directory_structure() {
     std::fs::write(trip_a.join("photo1.jpg"), b"fake_jpeg_1").unwrap();
     std::fs::write(trip_b.join("photo2.jpg"), b"fake_jpeg_2").unwrap();
 
-    let all_args = avicull::cli::OrganizeAllArgs {
+    let all_args = OrganizeAllArgs {
         input: root.to_path_buf(),
         output: None,
         no_parent_catalog: false,
@@ -196,6 +199,7 @@ fn test_organize_all_mock_directory_structure() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     avicull::organizer::run_organize_all(&all_args).unwrap();
@@ -259,7 +263,7 @@ fn test_organize_all_fault_tolerance_on_child_error() {
     // `ManifestDb::open` or bundle processing to fail.
     std::fs::write(trip_b.join(avicull::CATALOG_FILES_DIR), b"not a directory").unwrap();
 
-    let all_args = avicull::cli::OrganizeAllArgs {
+    let all_args = OrganizeAllArgs {
         input: root.to_path_buf(),
         output: None,
         no_parent_catalog: false,
@@ -276,6 +280,7 @@ fn test_organize_all_fault_tolerance_on_child_error() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     // Should succeed overall because trip_a and trip_c succeed, even though trip_b fails
@@ -326,7 +331,7 @@ fn test_organize_all_all_children_failing_returns_error() {
     )
     .unwrap();
 
-    let all_args = avicull::cli::OrganizeAllArgs {
+    let all_args = OrganizeAllArgs {
         input: root.to_path_buf(),
         output: None,
         no_parent_catalog: false,
@@ -343,6 +348,7 @@ fn test_organize_all_all_children_failing_returns_error() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     let res = avicull::organizer::run_organize_all(&all_args);
@@ -382,7 +388,7 @@ fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
             .expect("record run");
     }
 
-    let args = OrganizeAllArgs {
+    let all_args = OrganizeAllArgs {
         input: input.clone(),
         output: None,
         no_parent_catalog: false,
@@ -399,9 +405,10 @@ fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
-    run_parent_rollup(&args, &[child]).expect("run_parent_rollup");
+    run_parent_rollup(&all_args, &[child]).expect("run_parent_rollup");
 
     let parent_manifest = input.join("avicull_catalog_files").join("manifest.sqlite");
     assert!(parent_manifest.exists(), "Parent manifest must exist");

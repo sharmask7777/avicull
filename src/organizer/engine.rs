@@ -187,6 +187,7 @@ pub fn build_inference_command(
     output_file: &Path,
     min_detect: f32,
     geo_prior_weight: f32,
+    region_cache_dir: Option<&Path>,
 ) -> std::process::Command {
     let mut cmd = std::process::Command::new("uv");
     cmd.args([
@@ -213,6 +214,9 @@ pub fn build_inference_command(
         ("TRANSFORMERS_VERBOSITY", "error"),
         ("HF_HUB_DISABLE_SYMLINKS_WARNING", "1"),
     ]);
+    if let Some(dir) = region_cache_dir {
+        cmd.env("AVICULL_REGION_CACHE_DIR", dir);
+    }
     cmd
 }
 
@@ -249,6 +253,7 @@ fn run_batch_inference(
     min_detect: f32,
     geo_prior_weight: f32,
     bundle_regions: &std::collections::HashMap<String, String>,
+    region_cache_dir: Option<&Path>,
 ) -> Result<std::collections::HashMap<String, ClassifiedBundleItem>> {
     let infer_script = crate::classifier::resolve_inference_script()?;
     let embeddings_file = models_dir.join("species_embeddings.safetensors");
@@ -293,6 +298,7 @@ fn run_batch_inference(
         &output_file,
         min_detect,
         geo_prior_weight,
+        region_cache_dir,
     )
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::piped())
@@ -477,6 +483,70 @@ fn run_fallback_parallel_classification(
             (bundle.bundle_id.clone(), item)
         })
         .collect()
+}
+
+/// Refreshes the dynamic regional checklist cache for every distinct region present in `bundles`.
+///
+/// Collects at most one representative coordinate per region code, invokes
+/// [`crate::classifier::ensure_region_checklist`] once per region (honoring the `--update-region-cache`
+/// force flag and the region cache TTL), and returns `models_dir/region_cache` for `infer.py`
+/// consumption. Returns `None` when no models directory or no region codes are available.
+///
+/// Fetching is bounded by the per-source curl timeouts inside the classifier; region codes are
+/// visited sequentially so at most one region's fetches can be in flight at a time.
+fn ensure_region_cache_for_bundles(
+    args: &OrganizeArgs,
+    models_dir: Option<&Path>,
+    bundles: &[&AssetBundle],
+    bundle_regions: &std::collections::HashMap<String, String>,
+) -> Option<PathBuf> {
+    let models_dir = models_dir?;
+
+    let mut representatives: std::collections::BTreeMap<String, (Option<f64>, Option<f64>)> =
+        std::collections::BTreeMap::new();
+    for bundle in bundles {
+        let Some(region) = bundle_regions
+            .get(&bundle.bundle_id)
+            .filter(|r| !r.is_empty())
+        else {
+            continue;
+        };
+        let coords = bundle.gps_coords.map_or((None, None), |gps| {
+            (Some(gps.latitude), Some(gps.longitude))
+        });
+        representatives
+            .entry(region.clone())
+            .and_modify(|slot| {
+                if slot.0.is_none() && coords.0.is_some() {
+                    *slot = coords;
+                }
+            })
+            .or_insert(coords);
+    }
+
+    if representatives.is_empty() {
+        return Some(crate::classifier::region_cache_dir(models_dir));
+    }
+
+    if std::env::var("EBIRD_API_KEY").is_err() {
+        println!(
+            "[avicull] Note: set EBIRD_API_KEY to fetch live eBird regional bird lists; using bundled checklist for birds."
+        );
+    }
+
+    for (region, (lat, lng)) in &representatives {
+        crate::classifier::ensure_region_checklist(
+            region,
+            lat.unwrap_or(0.0),
+            lng.unwrap_or(0.0),
+            models_dir,
+            args.update_region_cache,
+            crate::classifier::REGION_CACHE_TTL_SECS,
+            None,
+        );
+    }
+
+    Some(crate::classifier::region_cache_dir(models_dir))
 }
 
 /// Resolves the models directory from user flag, local workspace, or global cache, prompting if interactive.
@@ -1040,6 +1110,9 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
 
     let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
 
+    let region_cache_directory =
+        ensure_region_cache_for_bundles(args, models_dir.as_deref(), &new_bundles, &bundle_regions);
+
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
 
     // Initialize models only if we have new bundles to process
@@ -1156,6 +1229,7 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
                     args.min_detect,
                     args.geo_prior_weight,
                     &bundle_regions,
+                    region_cache_directory.as_deref(),
                 ) {
                     Ok(res) => res,
                     Err(e) => {

@@ -1070,6 +1070,10 @@ pub struct OrganizeArgs {
     /// Enable verbose progress output
     #[arg(short, long, default_value_t = false)]
     pub verbose: bool,
+
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
+    #[arg(long, default_value_t = false)]
+    pub update_region_cache: bool,
 }
 
 /// Arguments for the `organize-all` batch subcommand.
@@ -1138,6 +1142,10 @@ pub struct OrganizeAllArgs {
     /// YOLO11 bird detection confidence floor (default: 0.25)
     #[arg(long, default_value_t = 0.25)]
     pub min_detect: f32,
+
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
+    #[arg(long, default_value_t = false)]
+    pub update_region_cache: bool,
 }
 
 /// Arguments for the `render-catalog` (alias `catalog`) standalone view generator subcommand.

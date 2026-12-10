@@ -43,6 +43,7 @@ fn make_test_organize_args(input: PathBuf) -> OrganizeArgs {
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     }
 }
 
