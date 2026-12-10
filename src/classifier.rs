@@ -30,7 +30,7 @@ pub use crate::types::TaxonPrediction;
 use crate::types::{AssetCategory, GpsCoordinate, SpeciesPrediction};
 use anyhow::Result;
 use image::DynamicImage;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -589,6 +589,175 @@ pub fn map_scientific_names_to_taxon_ids(
     matched.sort();
     matched.dedup();
     matched
+}
+
+/// Unions the static, eBird and iNaturalist sources into one sorted, de-duplicated taxon ID list.
+///
+/// # Arguments
+/// * `static_ids` - Taxon IDs from the embedded checklist for the region.
+/// * `ebird_ids` - Live eBird species codes (possibly empty when unfetched).
+/// * `inat_ids` - Live iNaturalist taxon IDs already mapped through the taxonomy.
+///
+/// # Returns
+/// The union of all three sources in ascending order. An empty union means the static subset is
+/// the whole answer and the caller must keep the entry marked as un-fetched.
+pub fn merge_region_sources(
+    static_ids: &[String],
+    ebird_ids: &[String],
+    inat_ids: &[String],
+) -> Vec<String> {
+    let union: BTreeSet<&String> = static_ids.iter().chain(ebird_ids).chain(inat_ids).collect();
+    union.into_iter().cloned().collect()
+}
+
+/// iNaturalist iconic taxon ids queried for non-avian regional checklists (Mammalia, Reptilia,
+/// Amphibia, Insecta).
+const INAT_ICONIC_TAXON_IDS: [u32; 4] = [40151, 26036, 20978, 47158];
+
+/// Per-request timeout in seconds for the remote checklist fetchers.
+const REGION_FETCH_TIMEOUT_SECS: u32 = 15;
+
+/// Provenance marker for cache entries built purely from the embedded checklist.
+pub const REGION_SOURCE_STATIC: &str = "static";
+
+/// Returns the current Unix time in seconds, or `0` if the system clock predates the epoch.
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Returns the static embedded checklist for `region` as a vector, or empty when unknown.
+fn static_region_ids(region: &str) -> Vec<String> {
+    EMBEDDED_REGIONAL_CHECKLISTS
+        .get(region)
+        .map_or_else(Vec::new, |set| {
+            let mut ids: Vec<String> = set.iter().cloned().collect();
+            ids.sort();
+            ids
+        })
+}
+
+/// Returns `true` when a cached entry should be treated as stale: missing, older than `ttl_secs`, or
+/// sourced purely from the static checklist.
+///
+/// Static entries never pin a snapshot, so the next run retries the live fetchers.
+pub fn is_region_cache_fresh_ensure_static(entry: Option<RegionCacheEntry>) -> bool {
+    is_region_cache_fresh_ensure_static_at(entry, unix_now_secs(), REGION_CACHE_TTL_SECS)
+}
+
+/// Testable core of [`is_region_cache_fresh_ensure_static`] with an explicit clock and TTL.
+fn is_region_cache_fresh_ensure_static_at(
+    entry: Option<RegionCacheEntry>,
+    now: u64,
+    ttl_secs: u64,
+) -> bool {
+    match entry {
+        Some(entry) => {
+            entry.source != REGION_SOURCE_STATIC
+                && now.saturating_sub(entry.fetched_at_unix_secs) < ttl_secs
+        }
+        None => false,
+    }
+}
+
+/// Resolves the eBird API key from an explicit argument or the `EBIRD_API_KEY` environment variable.
+fn resolve_ebird_api_key(explicit: Option<&str>) -> Option<String> {
+    explicit
+        .map(str::to_string)
+        .filter(|key| !key.is_empty())
+        .or_else(|| std::env::var("EBIRD_API_KEY").ok())
+        .filter(|key| !key.is_empty())
+}
+
+/// Fetches and maps the live non-avian taxon IDs for a coordinate, empty when offline or when
+/// `lat`/`lng` are not finite and non-zero.
+fn fetch_inat_taxon_ids(lat: f64, lng: f64, taxonomy: &[TaxonomyRecord]) -> Vec<String> {
+    if !(lat.is_finite() && lng.is_finite()) || (lat == 0.0 && lng == 0.0) {
+        return Vec::new();
+    }
+    let names: Vec<String> = INAT_ICONIC_TAXON_IDS
+        .iter()
+        .flat_map(|taxon_id| {
+            fetch_inat_species_names(lat, lng, *taxon_id, REGION_FETCH_TIMEOUT_SECS)
+        })
+        .collect();
+    map_scientific_names_to_taxon_ids(&names, taxonomy)
+}
+
+/// Returns a usable checklist for `region`, refreshing the cache when stale or `force` is set.
+///
+/// A fresh, non-static cache entry is returned unchanged. Otherwise the embedded checklist is unioned
+/// with live eBird (when an API key is available) and iNaturalist (when the coordinate is usable)
+/// results; a non-empty live union is persisted to the region cache. When every source is empty or
+/// the fetch yields only the static echo, the static subset is returned with
+/// [`REGION_SOURCE_STATIC`] and nothing is written, so the next run retries the network.
+///
+/// # Arguments
+/// * `region` - ISO 3166-2 region code (e.g. `"IN-RJ"`).
+/// * `lat` - WGS84 latitude in decimal degrees; `0.0` disables the iNaturalist lookup.
+/// * `lng` - WGS84 longitude in decimal degrees; `0.0` disables the iNaturalist lookup.
+/// * `models_dir` - Directory receiving `region_cache/`.
+/// * `force` - Ignore any fresh cache entry.
+/// * `ttl_secs` - Freshness horizon in seconds for dynamically fetched entries.
+/// * `ebird_api_key` - Optional eBird token; falls back to `EBIRD_API_KEY`.
+///
+/// # Returns
+/// The checklist entry, with `source` set to `"ebird+inat"`, `"inat"` or [`REGION_SOURCE_STATIC`].
+pub fn ensure_region_checklist(
+    region: &str,
+    lat: f64,
+    lng: f64,
+    models_dir: &Path,
+    force: bool,
+    ttl_secs: u64,
+    ebird_api_key: Option<&str>,
+) -> RegionCacheEntry {
+    let cache_path = region_cache_path(models_dir, region);
+    let now = unix_now_secs();
+
+    if !force {
+        let cached = load_cached_region(&cache_path);
+        let stale = is_region_cache_fresh_ensure_static_at(cached.clone(), now, ttl_secs);
+        if let (Some(entry), false) = (cached, stale) {
+            return entry;
+        }
+    }
+
+    let static_ids = static_region_ids(region);
+    let ebird_ids = resolve_ebird_api_key(ebird_api_key)
+        .and_then(|key| fetch_ebird_region_checklist(region, &key, REGION_FETCH_TIMEOUT_SECS))
+        .unwrap_or_default();
+    let taxonomy = if ebird_ids.is_empty() && static_ids.is_empty() {
+        Vec::new()
+    } else {
+        load_embedded_taxonomy_records()
+    };
+    let inat_ids = fetch_inat_taxon_ids(lat, lng, &taxonomy);
+
+    let fetched_live = !(ebird_ids.is_empty() && inat_ids.is_empty());
+    let taxon_ids = merge_region_sources(&static_ids, &ebird_ids, &inat_ids);
+
+    let source = match (ebird_ids.is_empty(), inat_ids.is_empty()) {
+        (true, true) => REGION_SOURCE_STATIC,
+        (true, false) => "inat",
+        (false, true) => "ebird",
+        (false, false) => "ebird+inat",
+    }
+    .to_string();
+
+    let entry = RegionCacheEntry {
+        region_code: region.to_string(),
+        taxon_ids,
+        source,
+        fetched_at_unix_secs: now,
+    };
+
+    if fetched_live && !entry.taxon_ids.is_empty() {
+        // A failed write keeps the freshly fetched entry usable for this run.
+        let _ = write_region_cache(&cache_path, &entry);
+    }
+    entry
 }
 
 /// Soft regional checklist prior multiplier for a taxon of a given category.

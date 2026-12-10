@@ -1,4 +1,5 @@
 use avicull::classifier::*;
+use std::path::Path;
 
 #[test]
 fn test_map_scientific_names_handles_subspecies_and_case() {
@@ -100,4 +101,58 @@ fn test_parse_inat_species_counts() {
 #[test]
 fn test_fetch_failure_is_none_not_panic() {
     assert!(fetch_ebird_region_checklist("IN-RJ", "", 1).is_none());
+}
+
+#[test]
+fn test_merge_prefers_static_when_fetch_empty() {
+    let got = merge_region_sources(&["crseag1".into()], &[], &[]);
+    assert_eq!(got, vec!["crseag1".to_string()]);
+}
+
+#[test]
+fn test_merge_unions_bird_and_mammal_sources() {
+    let got = merge_region_sources(
+        &["crseag1".into()],
+        &["brakit1".into()],
+        &["mamm_chinkara1".into()],
+    );
+    assert_eq!(
+        got,
+        vec![
+            "brakit1".to_string(),
+            "crseag1".to_string(),
+            "mamm_chinkara1".to_string()
+        ]
+    );
+}
+
+#[test]
+fn test_static_echo_is_always_stale_for_ensure() {
+    let entry =
+        ensure_region_checklist("ZZ-QQ", 0.0, 0.0, Path::new("/nonexistent"), true, 0, None);
+    assert_eq!(entry.source, "static");
+    assert!(entry.taxon_ids.is_empty());
+    assert!(!is_region_cache_fresh_ensure_static(Some(entry)));
+}
+
+#[test]
+fn test_ensure_offline_returns_static_without_panicking() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = ensure_region_checklist(
+        "IN-RJ",
+        0.0,
+        0.0,
+        dir.path(),
+        true,
+        REGION_CACHE_TTL_SECS,
+        None,
+    );
+    assert_eq!(entry.region_code, "IN-RJ");
+    let static_ids: Vec<String> = EMBEDDED_REGIONAL_CHECKLISTS["IN-RJ"]
+        .iter()
+        .cloned()
+        .collect();
+    assert_eq!(entry.taxon_ids.len(), static_ids.len());
+    assert!(entry.taxon_ids.contains(&"paisto1".to_string()));
+    assert!(!entry.taxon_ids.is_empty());
 }
