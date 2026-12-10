@@ -602,11 +602,12 @@ fn test_mislabel_correction_script_generation_sidecars_and_extensions() {
         "Catalog payload must contain catalog_dir"
     );
     assert!(
-        html_content.contains(r#"commands.push(`cd "${CATALOG_DATA.catalog_dir}"`);"#),
+        html_content
+            .contains(r#"commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);"#),
         "Modal commands must include cd to catalog_dir so mv runs successfully from any directory"
     );
     assert!(
-        html_content.contains(r#"cd "${CATALOG_DATA.catalog_dir}""#),
+        html_content.contains(r#"cd "${escapeShellArg(CATALOG_DATA.catalog_dir || '.')}""#),
         "Batch script apply_corrections.sh must change directory to catalog_dir"
     );
 }

@@ -1117,10 +1117,88 @@ impl ManifestDb {
         Ok(None)
     }
 
+    /// Resolves the `bundle_id` for an in-place rename operation, creating a minimal
+    /// placeholder bundle record if the schema enforces `NOT NULL` on `bundle_id`.
+    fn resolve_or_create_inplace_bundle_id(
+        conn: &rusqlite::Connection,
+        run_id: &str,
+        explicit_bundle_id: Option<&str>,
+        original_stem: &str,
+        source_inode: u64,
+    ) -> Result<Option<String>> {
+        if let Some(b_id) = explicit_bundle_id {
+            return Ok(Some(b_id.to_string()));
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT bundle_id FROM bundles WHERE run_id = ?1 AND original_stem = ?2 LIMIT 1",
+        )?;
+        let mut rows = stmt.query(params![run_id, original_stem])?;
+        if let Some(row) = rows.next()? {
+            return Ok(Some(row.get(0)?));
+        }
+
+        if source_inode != 0 {
+            let mut inode_stmt =
+                conn.prepare("SELECT bundle_id FROM bundles WHERE source_inode = ?1 LIMIT 1")?;
+            let mut inode_rows = inode_stmt.query(params![source_inode as i64])?;
+            if let Some(row) = inode_rows.next()? {
+                return Ok(Some(row.get(0)?));
+            }
+        }
+
+        let is_not_null = conn
+            .prepare("PRAGMA table_info(hardlink_operations)")?
+            .query_map([], |row| {
+                let col_name: String = row.get(1)?;
+                let not_null: i32 = row.get(3)?;
+                Ok((col_name, not_null))
+            })?
+            .any(|res| res.is_ok_and(|(col, nn)| col == "bundle_id" && nn == 1));
+
+        if !is_not_null {
+            return Ok(None);
+        }
+
+        let dummy_id = format!("{original_stem}_inplace");
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO bundles (
+                bundle_id, run_id, source_inode, trip_folder, original_stem,
+                assigned_species_slug, frame_conf, final_conf, routing_tier,
+                top5_predictions_json, bundle_json
+            ) VALUES (?1, ?2, 0, '', ?3, '', 0.0, 0.0, 'NoBirdDetected', '[]', '{}')",
+            params![dummy_id, run_id, original_stem],
+        );
+        Ok(Some(dummy_id))
+    }
+
     /// Records an in-place file rename in the database for tracking and rollback.
     pub fn record_inplace_rename(
         &self,
         run_id: &str,
+        original_path: &Path,
+        renamed_path: &Path,
+    ) -> Result<()> {
+        self.record_inplace_rename_for_bundle(run_id, None, original_path, renamed_path)
+    }
+
+    /// Records an in-place file rename associated with an optional explicit `bundle_id`.
+    ///
+    /// # Arguments
+    /// * `run_id` - Run identifier owning the operation.
+    /// * `explicit_bundle_id` - Optional known `bundle_id` (used when renaming already-renamed files).
+    /// * `original_path` - Source file path prior to renaming.
+    /// * `renamed_path` - Destination file path after renaming.
+    ///
+    /// # Returns
+    /// `Ok(())` once the `in_place_rename` operation is persisted to `hardlink_operations`.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite queries or inserts fail.
+    pub fn record_inplace_rename_for_bundle(
+        &self,
+        run_id: &str,
+        explicit_bundle_id: Option<&str>,
         original_path: &Path,
         renamed_path: &Path,
     ) -> Result<()> {
@@ -1135,47 +1213,13 @@ impl ManifestDb {
             .and_then(|s| s.to_str())
             .unwrap_or_default();
 
-        let bundle_id: Option<String> = {
-            let mut stmt = conn.prepare(
-                "SELECT bundle_id FROM bundles WHERE run_id = ?1 AND original_stem = ?2 LIMIT 1",
-            )?;
-            let mut rows = stmt.query(params![run_id, original_stem])?;
-            if let Some(row) = rows.next()? {
-                Some(row.get(0)?)
-            } else {
-                None
-            }
-        };
-
-        // If bundle_id column is NOT NULL in this DB table and bundle_id is None,
-        // create a minimal bundle record to satisfy foreign key constraint.
-        let bundle_id = if let Some(b) = bundle_id {
-            Some(b)
-        } else {
-            let is_not_null = conn
-                .prepare("PRAGMA table_info(hardlink_operations)")?
-                .query_map([], |row| {
-                    let col_name: String = row.get(1)?;
-                    let not_null: i32 = row.get(3)?;
-                    Ok((col_name, not_null))
-                })?
-                .any(|res| res.is_ok_and(|(col, nn)| col == "bundle_id" && nn == 1));
-
-            if is_not_null {
-                let dummy_id = format!("{original_stem}_inplace");
-                let _ = conn.execute(
-                    "INSERT OR IGNORE INTO bundles (
-                        bundle_id, run_id, source_inode, trip_folder, original_stem,
-                        assigned_species_slug, frame_conf, final_conf, routing_tier,
-                        top5_predictions_json, bundle_json
-                    ) VALUES (?1, ?2, 0, '', ?3, '', 0.0, 0.0, 'NoBirdDetected', '[]', '{}')",
-                    params![dummy_id, run_id, original_stem],
-                );
-                Some(dummy_id)
-            } else {
-                None
-            }
-        };
+        let bundle_id = Self::resolve_or_create_inplace_bundle_id(
+            &conn,
+            run_id,
+            explicit_bundle_id,
+            original_stem,
+            source_inode,
+        )?;
 
         conn.execute(
             "INSERT INTO hardlink_operations (run_id, bundle_id, source_path, dest_path, source_inode, status, operation_type, executed_at)
