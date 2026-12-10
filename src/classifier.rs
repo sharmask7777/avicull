@@ -256,6 +256,67 @@ pub fn load_embedded_regional_checklists() -> HashMap<String, HashSet<String>> {
 pub static EMBEDDED_REGIONAL_CHECKLISTS: LazyLock<HashMap<String, HashSet<String>>> =
     LazyLock::new(load_embedded_regional_checklists);
 
+/// Time-to-live in seconds (90 days) for a dynamically fetched region checklist cache entry.
+pub const REGION_CACHE_TTL_SECS: u64 = 90 * 86400;
+
+/// A cached regional checklist entry fetched from a remote taxonomy source.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RegionCacheEntry {
+    /// ISO 3166-2 region code the checklist applies to (e.g. `"IN-RJ"`).
+    pub region_code: String,
+    /// Taxon IDs documented on the region's checklist.
+    pub taxon_ids: Vec<String>,
+    /// Provenance of the entry (e.g. `"merged"`, `"remote"`).
+    pub source: String,
+    /// Unix timestamp (seconds) when the entry was fetched.
+    pub fetched_at_unix_secs: u64,
+}
+
+/// Returns the directory holding dynamically cached region checklists under `models_dir`.
+pub fn region_cache_dir(models_dir: &Path) -> PathBuf {
+    models_dir.join("region_cache")
+}
+
+/// Returns the cache file path for a specific `region` code under `models_dir`.
+pub fn region_cache_path(models_dir: &Path, region: &str) -> PathBuf {
+    region_cache_dir(models_dir).join(format!("{region}.json"))
+}
+
+/// Returns `true` if the cache file at `path` parses and its age is strictly below `ttl_secs`
+/// relative to `now` (Unix seconds).
+pub fn is_region_cache_fresh(path: &Path, ttl_secs: u64, now: u64) -> bool {
+    match load_cached_region(path) {
+        Some(entry) => now.saturating_sub(entry.fetched_at_unix_secs) < ttl_secs,
+        None => false,
+    }
+}
+
+/// Loads a cached region checklist entry from `path`.
+///
+/// Returns `None` if the file is missing, unreadable, or malformed.
+pub fn load_cached_region(path: &Path) -> Option<RegionCacheEntry> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
+/// Serialises `entry` to `path`, creating the parent directory and writing via a temp file + rename.
+///
+/// # Errors
+/// Returns an error if directory creation, serialisation, or the atomic write fails.
+pub fn write_region_cache(path: &Path, entry: &RegionCacheEntry) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path.file_name().map_or_else(
+        || "region_cache.json".to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let temp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    std::fs::write(&temp_path, serde_json::to_string(entry)?)?;
+    std::fs::rename(&temp_path, path)?;
+    Ok(())
+}
+
 /// Calculates the regional checklist prior multiplier for a taxon.
 ///
 /// Returns:
