@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+import unittest.mock
 from dataclasses import FrozenInstanceError
 
 import pytest
@@ -336,6 +337,47 @@ class TestMultiTaxaTaxonomyEmbeddings(unittest.TestCase):
             )
         output = fake_stderr.getvalue()
         self.assertIn("[models] BioCLIP embedding progress:", output)
+
+    def test_build_taxonomy_pipeline_downloads_yolo_into_models_dir_not_cwd(self):
+        """YOLO weights must be initialized in models_dir, never leaving files in CWD."""
+        import tempfile
+
+        import torch
+
+        from scripts.build_taxonomy_embeddings import build_taxonomy_pipeline
+
+        mock_avian = (
+            TaxonomyEntry("brakit1", "Haliastur indus", "Brahminy Kite", category="Bird"),
+        )
+        recorded_yolo_args: list[str] = []
+
+        class FakeYOLO:
+            def __init__(self, target: str) -> None:
+                recorded_yolo_args.append(target)
+                with open(target, "wb") as f:
+                    f.write(b"fake-yolo-weights")
+
+        with (
+            tempfile.TemporaryDirectory() as cwd_dir,
+            tempfile.TemporaryDirectory() as models_dir,
+        ):
+            old_cwd = os.getcwd()
+            os.chdir(cwd_dir)
+            try:
+                with unittest.mock.patch("ultralytics.YOLO", FakeYOLO):
+                    manifest = build_taxonomy_pipeline(
+                        models_dir=models_dir,
+                        fetch_taxonomy_fn=lambda: mock_avian,
+                        compute_embeddings_fn=lambda entries: torch.ones((len(entries), 512)),
+                    )
+            finally:
+                os.chdir(old_cwd)
+
+            expected_yolo = os.path.abspath(os.path.join(models_dir, "yolo11n.pt"))
+            self.assertEqual(recorded_yolo_args, [expected_yolo])
+            self.assertTrue(os.path.isfile(expected_yolo))
+            self.assertFalse(os.path.exists(os.path.join(cwd_dir, "yolo11n.pt")))
+            self.assertIn("yolo11n.pt", manifest)
 
 
 if __name__ == "__main__":

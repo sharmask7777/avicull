@@ -251,18 +251,14 @@ fn main() -> Result<()> {
                     "Fetching latest Cornell eBird global taxonomy and recomputing embeddings..."
                 );
                 std::fs::create_dir_all(&cache_dir)?;
-                let cache_dir_str = cache_dir.to_string_lossy();
-                let status = std::process::Command::new("uv")
-                    .args([
-                        "run",
-                        "--with",
-                        "torch,open-clip-torch,safetensors,ultralytics",
-                        "python3",
-                        "scripts/build_taxonomy_embeddings.py",
-                        cache_dir_str.as_ref(),
-                    ])
-                    .status()?;
+                let build_script = avicull::classifier::resolve_build_taxonomy_script()?;
+                let status = avicull::organizer::engine::build_taxonomy_embeddings_command(
+                    &build_script,
+                    &cache_dir,
+                )
+                .status()?;
                 if status.success() {
+                    avicull::classifier::sync_regional_checklists(&cache_dir)?;
                     println!(
                         "✓ Successfully updated model and taxonomy cache in '{}'",
                         cache_dir.display()
