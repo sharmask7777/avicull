@@ -252,3 +252,39 @@ fn test_cli_location_ambiguous_file_fails_with_choices_and_relative_path_disambi
 
     Ok(())
 }
+
+#[test]
+fn test_cli_location_rejects_unknown_place_name() -> Result<()> {
+    let dir = tempdir()?;
+    let db_dir = dir.path().join(".avicull");
+    fs::create_dir_all(&db_dir)?;
+    let db_path = db_dir.join("manifest.sqlite");
+
+    let db = ManifestDb::open_or_create(&db_path)?;
+    drop(db);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .arg("location")
+        .arg("--db")
+        .arg(&db_path)
+        .arg("--location")
+        .arg("not_a_real_place_name_xyzzy")
+        .output()?;
+
+    assert!(
+        !output.status.success(),
+        "avicull location with unknown place name must fail"
+    );
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Could not resolve location 'not_a_real_place_name_xyzzy'"),
+        "Expected clear unresolved location error, got: {stderr}"
+    );
+    assert!(
+        stderr.contains("34.1526, 77.5771"),
+        "Expected coordinate usage hint in error, got: {stderr}"
+    );
+
+    Ok(())
+}

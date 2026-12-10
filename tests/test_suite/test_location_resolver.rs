@@ -74,6 +74,30 @@ fn test_resolve_from_override_google_maps_urls_and_diverse_coordinates() {
 }
 
 #[test]
+fn test_resolve_from_override_rejects_unknown_place_names() {
+    let engine = GazetteerEngine::load_embedded().unwrap();
+
+    for unknown in [
+        "not_a_real_place_name_xyzzy",
+        "qwertyuiopasdf",
+        "Tirunelveli",
+        "Trip 3",
+    ] {
+        assert!(
+            avicull::location::resolver::resolve_from_override(unknown, &engine).is_none(),
+            "Expected '{unknown}' to not resolve to an arbitrary gazetteer entry"
+        );
+    }
+
+    for known in ["Paris", "Leh", "Chobe National Park"] {
+        assert!(
+            avicull::location::resolver::resolve_from_override(known, &engine).is_some(),
+            "Expected known place '{known}' to resolve"
+        );
+    }
+}
+
+#[test]
 fn test_resolver_with_interactive_input() {
     let tmp = TempDir::new().unwrap();
     let db_path = tmp.path().join("manifest.sqlite");
