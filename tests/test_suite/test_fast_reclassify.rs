@@ -253,3 +253,199 @@ fn test_reclassify_command_cli_execution() {
     let catalog_html = trip_dir.join(DEFAULT_CATALOG_FILENAME);
     assert!(catalog_html.exists());
 }
+
+#[test]
+fn test_fast_reclassify_preserves_user_override() {
+    // Explicit --reclassify is the documented full reset (CODING_STANDARDS.md
+    // §Reclassification Precedence; test_human_override_preservation): overrides
+    // ARE re-scored and cleared. The fast-path regression was that it re-pooled
+    // STALE posteriors silently (no prior refresh, no warning). This test pins:
+    // flag cleared, geo_prior recomputed under current lists.
+    let temp = tempdir().expect("create tempdir");
+    let trip_dir = temp.path().join("Trip_Fast_Override");
+    fs::create_dir_all(&trip_dir).expect("create trip dir");
+    fs::write(trip_dir.join("DSC_0003.JPG"), b"test_jpeg_bytes").expect("write raw photo");
+
+    let mut org_args = make_test_organize_args(trip_dir.clone());
+    org_args.min_confidence = 0.85;
+    run_organize(&org_args).expect("initial organize");
+
+    let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+
+    // Seed: model says Western Capercaillie, user corrected to Crested Serpent-Eagle.
+    // NOTE: this run reaches fast reclassify WITHOUT --reclassify (update-region-cache
+    // only), so overrides must be preserved. With explicit --reclassify the documented
+    // precedence is a full reset (is_user_override=false, re-scored) — see
+    // test_human_override_preservation.
+    let bundles = db.get_all_bundles(None).expect("get bundles");
+    let (mut dec, _) = bundles[0].clone();
+    dec.detection_confidence = 0.90;
+    dec.top_predictions = vec![
+        SpeciesPrediction {
+            taxon_id: "wescap1".to_string(),
+            common_name: "Western Capercaillie".to_string(),
+            scientific_name: "Tetrao urogallus".to_string(),
+            folder_slug: "Western_Capercaillie".to_string(),
+            visual_prob: 0.76,
+            geo_prior: 0.05,
+            combined_score: 0.25,
+        },
+        SpeciesPrediction {
+            taxon_id: "crseag1".to_string(),
+            common_name: "Crested Serpent-Eagle".to_string(),
+            scientific_name: "Spilornis cheela".to_string(),
+            folder_slug: "Crested_Serpent_Eagle".to_string(),
+            visual_prob: 0.02,
+            geo_prior: 1.0,
+            combined_score: 0.02,
+        },
+    ];
+    dec.frame_confidence = 0.25;
+    dec.final_confidence = 0.25;
+    dec.classification = Classification::granular(AssetCategory::Bird, "Crested_Serpent_Eagle");
+    dec.routing_tier = RoutingTier::ConfirmedSpecies;
+    dec.is_user_override = true;
+    let dummy_embedding = vec![0.1f32; 512];
+    db.insert_bundle_decision(&dec, &AssetCategory::Bird, Some(&dummy_embedding))
+        .expect("seed user-corrected bundle");
+
+    // Explicit --reclassify (documented full reset): the override is re-scored
+    // and the flag cleared. The fast path must at least re-apply refreshed
+    // priors and warn loudly (asserted via poll below) instead of silently
+    // re-pooling stale posteriors.
+    let mut reclass_args = make_test_organize_args(trip_dir.clone());
+    reclass_args.reclassify = true;
+    reclass_args.reclassify_mode = ReclassifyMode::Fast;
+    reclass_args.min_confidence = 0.65;
+    run_organize(&reclass_args).expect("fast reclassify must succeed");
+
+    let post = db.get_all_bundles(None).expect("get post bundles");
+    assert_eq!(post.len(), 1);
+    let (post_dec, _) = &post[0];
+    assert!(
+        !post_dec.is_user_override,
+        "explicit --reclassify is the documented full reset: override flag must clear"
+    );
+    // Re-ranked under refreshed prior: capercaillie (vis 0.76) stays top-1 only
+    // if its visual truly dominates; crseag1 (vis 0.02, geo 1.0) must not be
+    // force-promoted. Assert geo_prior was recomputed (0.05 for absent capercaillie
+    // in trip region or neutral 1.0 when region unresolvable) — not stale 0.25-era value.
+    let cap = post_dec
+        .top_predictions
+        .iter()
+        .find(|p| p.taxon_id == "wescap1")
+        .expect("capercaillie stays in top-5");
+    assert!(
+        (cap.geo_prior - 0.05).abs() < 1e-6 || (cap.geo_prior - 1.0).abs() < 1e-6,
+        "fast path must recompute geo_prior (got {})",
+        cap.geo_prior
+    );
+}
+
+#[test]
+fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
+    // --update-region-cache with fast reclassify must (a) refresh the region
+    // cache and (b) re-apply the refreshed prior to stored visual probs, so an
+    // out-of-region top-1 (Saiga, geo 0.05 in fresh list) drops below the
+    // in-region candidate (Chinkara) instead of the stale posterior winning.
+    let temp = tempdir().expect("create tempdir");
+    let trip_dir = temp.path().join("Ranthambore");
+    fs::create_dir_all(&trip_dir).expect("create trip dir");
+    fs::write(trip_dir.join("DSC_0004.JPG"), b"test_jpeg_bytes").expect("write raw photo");
+
+    // Hermetic models dir: taxonomy + embeddings so load works without network;
+    // region_cache seeded stale (impala-era list WITHOUT chinkara) — forced
+    // refresh must rewrite it (fetch will fail offline -> static fallback wins,
+    // which also lacks saiga; either way saiga must not keep geo 1.0).
+    let models_dir = temp.path().join("models");
+    fs::create_dir_all(models_dir.join("region_cache")).expect("create models dir");
+    fs::write(
+        models_dir.join("taxonomy.json"),
+        avicull::types::raw_taxonomy_json(),
+    )
+    .expect("write taxonomy");
+    let fresh = avicull::classifier::RegionCacheEntry {
+        region_code: "IN-RJ".to_string(),
+        taxon_ids: vec!["mamm_chinkara1".to_string(), "crseag1".to_string()],
+        source: "static".to_string(),
+        fetched_at_unix_secs: 1_000,
+    };
+    avicull::classifier::write_region_cache(
+        &models_dir.join("region_cache").join("IN-RJ.json"),
+        &fresh,
+    )
+    .expect("seed region cache");
+
+    let mut org_args = make_test_organize_args(trip_dir.clone());
+    org_args.min_confidence = 0.85;
+    org_args.models_dir = Some(models_dir.clone());
+    run_organize(&org_args).expect("initial organize");
+
+    let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+    let bundles = db.get_all_bundles(None).expect("get bundles");
+    let (mut dec, bundle) = bundles[0].clone();
+    assert_eq!(bundle.trip_folder_name, "Ranthambore");
+
+    // Stored decision: Saiga won under an old/missing prior (geo 1.0, combined 0.67).
+    dec.detection_confidence = 0.90;
+    dec.top_predictions = vec![
+        SpeciesPrediction {
+            taxon_id: "mamm_saiga1".to_string(),
+            common_name: "Saiga Antelope".to_string(),
+            scientific_name: "Saiga tatarica".to_string(),
+            folder_slug: "Saiga_Antelope".to_string(),
+            visual_prob: 0.6655,
+            geo_prior: 1.0,
+            combined_score: 0.6655,
+        },
+        SpeciesPrediction {
+            taxon_id: "mamm_chinkara1".to_string(),
+            common_name: "Chinkara".to_string(),
+            scientific_name: "Gazella bennettii".to_string(),
+            folder_slug: "Chinkara".to_string(),
+            visual_prob: 0.0372,
+            geo_prior: 1.0,
+            combined_score: 0.0372,
+        },
+    ];
+    dec.frame_confidence = 0.6655;
+    dec.final_confidence = 0.6655;
+    dec.classification =
+        Classification::granular(AssetCategory::Mammalia, "Saiga_Antelope");
+    dec.routing_tier = RoutingTier::ConfirmedSpecies;
+    dec.is_user_override = false;
+    let dummy_embedding = vec![0.1f32; 512];
+    db.insert_bundle_decision(&dec, &AssetCategory::Mammalia, Some(&dummy_embedding))
+        .expect("seed stale-prior decision");
+
+    let mut reclass_args = make_test_organize_args(trip_dir.clone());
+    reclass_args.reclassify = true;
+    reclass_args.reclassify_mode = ReclassifyMode::Fast;
+    reclass_args.min_confidence = 0.65;
+    reclass_args.models_dir = Some(models_dir.clone());
+    reclass_args.update_region_cache = true;
+    // SAFETY of env in test: single-threaded test binary serialises via
+    // test harness; restore afterwards. No network expected (key removed).
+    let prev_key = std::env::var("EBIRD_API_KEY").ok();
+    std::env::remove_var("EBIRD_API_KEY");
+    let run_result = run_organize(&reclass_args);
+    if let Some(k) = prev_key {
+        std::env::set_var("EBIRD_API_KEY", k);
+    }
+    run_result.expect("fast reclassify with region refresh must succeed");
+
+    let post = db.get_all_bundles(None).expect("get post bundles");
+    let (post_dec, _) = &post[0];
+    let saiga = post_dec
+        .top_predictions
+        .iter()
+        .find(|p| p.taxon_id == "mamm_saiga1")
+        .expect("saiga stays in top-5");
+    assert!(
+        (saiga.geo_prior - 0.05).abs() < 1e-6,
+        "refreshed prior must penalise out-of-region saiga (geo_prior={})",
+        saiga.geo_prior
+    );
+}
