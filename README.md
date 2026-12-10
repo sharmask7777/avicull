@@ -185,6 +185,8 @@ avicull location --file "IMG_4001" --location "Bharatpur Bird Sanctuary"
 ```
 Precedence: $\text{Embedded EXIF GPS} > \text{Image Override} > \text{Subdirectory Override} > \text{Parent Override}$.
 
+Regional checklists (birds from eBird, other biota from iNaturalist) are fetched lazily on first use and cached for 90 days under `~/.cache/avicull/models/region_cache/`. Pass `--update-region-cache` to force a refresh, or `EBIRD_API_KEY` for authenticated eBird requests; when network fetches fail, the bundled static checklist is used instead.
+
 ### 6. Utility & Maintenance Commands
 ```bash
 avicull scan --input /Volumes/Photos/Leh          # Preflight scan without changes

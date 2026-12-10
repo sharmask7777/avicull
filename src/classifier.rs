@@ -613,7 +613,7 @@ fn genus_species(name: &str) -> Option<String> {
 ///
 /// Names are matched ignoring case and redundant whitespace, first on the full
 /// normalised scientific name and then on the genus + species pair (so a
-/// trinomial query matches a bibinomial entry and vice versa). The result is
+/// trinomial query matches a binomial entry and vice versa). The result is
 /// sorted and deduplicated for deterministic cache files.
 pub fn map_scientific_names_to_taxon_ids(
     names: &[String],
@@ -862,7 +862,7 @@ pub fn ensure_region_checklist(
 /// Biological categories ([`AssetCategory::Bird`], [`AssetCategory::Mammalia`],
 /// [`AssetCategory::Insecta`], [`AssetCategory::Reptilia`], [`AssetCategory::Amphibia`])
 /// are all subject to checklist membership; photographic genres
-/// (Scenery, Architecture, Portrait, Abstract, `NoSubjectDetected`) are ignored.
+/// (Scenery, Architecture, Portrait, Abstract, [`AssetCategory::NoSubjectDetected`]) are ignored.
 ///
 /// Returns:
 /// - `1.0` for genre categories, or when `region_code` is `None`, empty, or unrecognized,
