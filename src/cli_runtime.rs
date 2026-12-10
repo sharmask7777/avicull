@@ -1,0 +1,673 @@
+//! # CLI Command Execution Runtime
+//!
+//! Implements the behaviour behind every `avicull` subcommand except `mount`/`unmount`, which
+//! own the process lifetime and stay in the binary entry point (`src/main.rs`), next to argument
+//! parsing and the background update notice.
+//!
+//! ## Invariants
+//!
+//! Commands never write inside `--input` unless the resolved mode is `in-place-rename`; hierarchy
+//! and in-place modes only create or remove links this tool recorded in the manifest.
+//!
+//! Keeping the command bodies in the library (rather than in the binary crate) makes them
+//! reachable from in-process tests, so command output, manifest error paths, and relink logic are
+//! measured by the coverage gate instead of being hidden behind subprocess spawns.
+
+use crate::catalog::{resolve_manifest_db_path, resolve_operating_root};
+use crate::cli::{
+    CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, HelpArgs, LocationArgs, ModelsArgs,
+    RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
+};
+use crate::db::ManifestDb;
+use crate::geo::resolve_locations;
+use crate::location::gazetteer::GazetteerEngine;
+use crate::organizer::{clean_run_hardlinks, clean_run_operations, materialize_bundle_hardlinks};
+use crate::scanner::{scan_input_tree_with_skip, validate_volume_and_disjointness};
+use crate::types::{AssetBundle, BundleDecision, OrganizationMode, RoutingTier};
+use anyhow::{anyhow, Result};
+use std::borrow::Cow;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+
+/// Label for a model-cache artifact that has not been downloaded yet.
+const MISSING_ARTIFACT: &str = "Missing (run 'avicull models update' to install)";
+
+/// Executes a parsed subcommand that does not require owning the process lifetime.
+///
+/// # Arguments
+/// * `command` - The subcommand produced by `clap` argument parsing.
+///
+/// # Returns
+/// `Ok(())` when the command completed successfully.
+///
+/// # Errors
+/// Propagates manifest, filesystem, catalog, inference, and unknown-help-topic failures from the
+/// underlying pipeline stages. `mount`/`unmount` are rejected because they own the process lifetime
+/// and are handled directly by the binary entry point.
+pub fn run_command(command: Commands) -> Result<()> {
+    match command {
+        Commands::Scan(args) => run_scan(&args),
+        Commands::Organize(args) => crate::organizer::run_organize(&args),
+        Commands::Relink(args) => run_relink(&args),
+        Commands::Clean(args) => run_clean(&args),
+        Commands::Report(args) => run_report(&args),
+        Commands::Models(args) => run_models(&args),
+        Commands::Update(args) => crate::update::perform_self_update(args.check),
+        Commands::Correct(args) => run_correct(&args),
+        Commands::Location(args) => run_location(args),
+        Commands::Help(args) => run_help(&args),
+        Commands::CreateMockDataset(args) => run_create_mock_dataset(args),
+        Commands::OrganizeAll(all_args) => crate::organizer::run_organize_all(&all_args),
+        Commands::RenderCatalog(args) => run_render_catalog(&args),
+        Commands::Reclassify(args) => {
+            println!("== avicull reclassify ==");
+            let organize_args: crate::cli::OrganizeArgs = args.into();
+            crate::organizer::run_organize(&organize_args)
+        }
+        Commands::Mount(_) | Commands::Unmount(_) => Err(anyhow!(
+            "'mount' and 'unmount' own the process lifetime and are dispatched by the binary entry point"
+        )),
+    }
+}
+
+/// Opens the manifest for a command that creates it when absent.
+fn open_manifest(
+    db: Option<&Path>,
+    output: Option<&Path>,
+    input: Option<&Path>,
+    mode: Option<OrganizationMode>,
+) -> Result<(PathBuf, ManifestDb)> {
+    let db_path = resolve_manifest_db_path(db, output, input, mode);
+    let manifest = ManifestDb::open_or_create(&db_path)?;
+    Ok((db_path, manifest))
+}
+
+/// Opens the manifest for a command that fails when no previous run was recorded.
+fn open_existing_manifest(
+    db: Option<&Path>,
+    output: Option<&Path>,
+    input: Option<&Path>,
+    mode: Option<OrganizationMode>,
+) -> Result<(PathBuf, ManifestDb)> {
+    let db_path = resolve_manifest_db_path(db, output, input, mode);
+    if !db_path.exists() {
+        return Err(anyhow!(
+            "Manifest database not found at '{}'. Run 'avicull organize' first.",
+            db_path.display()
+        ));
+    }
+    open_manifest(Some(&db_path), None, None, None)
+}
+
+/// Resolves the run to operate on, defaulting to the most recent recorded run.
+fn resolve_run_id<'a>(
+    db: &ManifestDb,
+    db_path: &Path,
+    explicit: Option<&'a str>,
+) -> Result<Cow<'a, str>> {
+    if let Some(id) = explicit {
+        return Ok(Cow::Borrowed(id));
+    }
+    let latest = run_id_or_error(db, db_path)?;
+    Ok(Cow::Owned(latest))
+}
+
+/// Returns the most recent recorded run, or the manifest-path error when none exists.
+fn run_id_or_error(db: &ManifestDb, db_path: &Path) -> Result<String> {
+    db.get_latest_run_id()?.ok_or_else(|| {
+        anyhow!(
+            "No existing run found in manifest.sqlite at '{}'",
+            db_path.display()
+        )
+    })
+}
+
+/// Audits an input tree without modifying it, reporting bundle and location coverage.
+fn run_scan(args: &ScanArgs) -> Result<()> {
+    println!("== avicull scan ==");
+    let output_dir = match &args.output {
+        Some(dir) => Cow::Borrowed(dir.as_path()),
+        None => Cow::Owned(args.input.join("birds_hierarchy")),
+    };
+    validate_volume_and_disjointness(&args.input, &output_dir)?;
+    println!("✓ APFS same-volume and path validation succeeded.");
+
+    println!("Scanning source directory '{}'...", args.input.display());
+    let mut bundles = scan_input_tree_with_skip(&args.input, Some(&output_dir))?;
+    println!("✓ Discovered {} asset bundles.", bundles.len());
+
+    println!(
+        "Resolving EXIF metadata and GPS coordinates across {} bundles...",
+        bundles.len()
+    );
+    let def_coords = match (args.default_lat, args.default_lon) {
+        (Some(la), Some(lo)) => Some((la, lo)),
+        _ => None,
+    };
+    resolve_locations(&mut bundles, args.locations_file.as_deref(), def_coords)?;
+
+    let with_gps = bundles.iter().filter(|b| b.gps_coords.is_some()).count();
+    println!(
+        "✓ Resolved GPS coordinates for {}/{} bundles.",
+        with_gps,
+        bundles.len()
+    );
+
+    let total_sidecars: usize = bundles.iter().map(|b| b.sidecar_files.len()).sum();
+    let total_companions: usize = bundles.iter().map(|b| b.companion_images.len()).sum();
+    println!(
+        "✓ Associated {total_companions} companion images and {total_sidecars} sidecar files."
+    );
+    println!("Target output: {}", output_dir.display());
+    println!("Ready for organize.");
+    Ok(())
+}
+
+/// Re-materializes hard links from cached predictions without rerunning inference.
+fn run_relink(args: &RelinkArgs) -> Result<()> {
+    println!("== avicull relink ==");
+    let output_dir = args
+        .output
+        .clone()
+        .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+        .unwrap_or_else(|| PathBuf::from("birds_hierarchy"));
+    let (db_path, db) = open_manifest(
+        args.db.as_deref(),
+        args.output.as_deref(),
+        args.input.as_deref(),
+        Some(OrganizationMode::HierarchicalHardlinkHierarchy),
+    )?;
+    let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
+
+    println!(
+        "Relinking run '{}' with min-confidence: {:.2}...",
+        run_id, args.min_confidence
+    );
+    let cached_bundles = db.get_all_bundles(Some(&run_id))?;
+    println!("Loaded {} cached bundle predictions.", cached_bundles.len());
+
+    let unlinked = clean_run_hardlinks(&db, &run_id)?;
+    println!("Unlinked {unlinked} previous hard links.");
+
+    let total_relink = cached_bundles.len();
+    println!(
+        "Materializing hard links for {total_relink} bundles into '{}'...",
+        output_dir.display()
+    );
+    let mut new_ops = Vec::new();
+    for (idx, (mut dec, bundle)) in cached_bundles.into_iter().enumerate() {
+        if dec.final_confidence >= args.min_confidence {
+            dec.routing_tier = RoutingTier::ConfirmedSpecies;
+        } else if dec.detection_confidence >= 0.25 {
+            dec.routing_tier = RoutingTier::NeedsReview;
+        } else {
+            dec.routing_tier = RoutingTier::NoBirdDetected;
+        }
+
+        db.update_bundle_routing_tier(&bundle.bundle_id, dec.routing_tier)?;
+        let ops = materialize_bundle_hardlinks(&bundle, &dec, &output_dir, &run_id, false)?;
+        new_ops.extend(ops);
+        if args.verbose || (idx + 1).is_multiple_of(50) || (idx + 1) == total_relink {
+            println!(
+                "  Relinked {}/{} bundles ({} links created)...",
+                idx + 1,
+                total_relink,
+                new_ops.len()
+            );
+        }
+    }
+
+    db.record_hardlink_operations(&new_ops)?;
+    println!("✓ Re-materialized {} hard links instantly.", new_ops.len());
+    Ok(())
+}
+
+/// Rolls a run back: unlinks the hard links it materialized and reverts any journaled
+/// `in-place-rename` operations, restoring the original source filenames.
+///
+/// Only rename-mode runs write inside `--input`; hierarchy and in-place runs only unlink links
+/// this tool created, and destination inodes are re-verified before unlinking.
+fn run_clean(args: &CleanArgs) -> Result<()> {
+    println!("== avicull clean ==");
+    let (db_path, db) = open_manifest(
+        args.db.as_deref(),
+        args.output.as_deref(),
+        args.input.as_deref(),
+        None,
+    )?;
+    let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
+
+    println!("Cleaning operations for run '{run_id}'...");
+    let count = clean_run_operations(&db, &run_id)?;
+    println!("✓ Cleaned {count} operations for run '{run_id}'.");
+    Ok(())
+}
+
+/// Prints stored predictions to stdout as JSON (default), CSV, or an aggregated species table;
+/// unrecognised formats fall back to JSON.
+fn run_report(args: &ReportArgs) -> Result<()> {
+    let (_, db) = open_manifest(
+        args.db.as_deref(),
+        args.output.as_deref(),
+        args.input.as_deref(),
+        None,
+    )?;
+    let run_id = match &args.run_id {
+        Some(id) => Some(id.clone()),
+        None => db.get_latest_run_id()?,
+    };
+    let cached = db.get_all_bundles(run_id.as_deref())?;
+    print!("{}", render_report(&cached, &args.format)?);
+    Ok(())
+}
+
+/// Formats cached bundle predictions for terminal output.
+///
+/// # Errors
+/// Returns an error when JSON serialization of the records fails.
+#[must_use = "the rendered report must be printed or stored"]
+pub fn render_report(cached: &[(BundleDecision, AssetBundle)], format: &str) -> Result<String> {
+    let fmt = format.to_lowercase();
+    let mut out = String::new();
+    if fmt == "csv" {
+        out.push_str("bundle_id,trip_folder,original_stem,species,final_conf,routing_tier\n");
+        for (dec, b) in cached {
+            let _ = writeln!(
+                out,
+                "{},{},{},{},{:.2},{:?}",
+                b.bundle_id,
+                b.trip_folder_name,
+                b.original_stem,
+                dec.assigned_species_slug(),
+                dec.final_confidence,
+                dec.routing_tier
+            );
+        }
+    } else if fmt == "table" {
+        let mut species_stats: std::collections::BTreeMap<String, (usize, f32)> =
+            std::collections::BTreeMap::new();
+        for (dec, _) in cached {
+            let entry = species_stats
+                .entry(dec.assigned_species_slug().to_string())
+                .or_insert((0, 0.0));
+            entry.0 += 1;
+            entry.1 += dec.final_confidence;
+        }
+        let _ = writeln!(
+            out,
+            "{:<35} | {:<8} | {:<10}",
+            "Species Slug", "Count", "Mean Conf"
+        );
+        let _ = writeln!(out, "{:-<35}-+-{:-<8}-+-{:-<10}", "", "", "");
+        for (species, (count, total_conf)) in species_stats {
+            let mean_conf = if count > 0 {
+                total_conf / count as f32
+            } else {
+                0.0
+            };
+            let _ = writeln!(out, "{species:<35} | {count:<8} | {mean_conf:<10.2}");
+        }
+        let _ = writeln!(out, "\nTotal Bundles: {}", cached.len());
+    } else {
+        let records: Vec<_> = cached
+            .iter()
+            .map(|(dec, b)| {
+                serde_json::json!({
+                    "bundle_id": b.bundle_id,
+                    "trip_folder": b.trip_folder_name,
+                    "original_stem": b.original_stem,
+                    "assigned_species_slug": dec.assigned_species_slug(),
+                    "final_confidence": dec.final_confidence,
+                    "routing_tier": format!("{:?}", dec.routing_tier),
+                })
+            })
+            .collect();
+        out.push_str(&serde_json::to_string_pretty(&records)?);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Renders the model-cache status block for terminal output.
+#[must_use = "the rendered status must be printed"]
+pub fn render_models_status(cache_dir: &Path) -> String {
+    let tax_status = artifact_status(&cache_dir.join("taxonomy.json"));
+    let emb_status = artifact_status(&cache_dir.join("species_embeddings.safetensors"));
+    let mut out = format!(
+        "  - Taxonomy (taxonomy.json):             {tax_status}\n  - Embeddings (species_embeddings.safetensors): {emb_status}\n"
+    );
+
+    if let Ok(meta) = std::fs::metadata(cache_dir.join("manifest.json")) {
+        if let Ok(mod_time) = meta.modified() {
+            if let Ok(dur) = mod_time.elapsed() {
+                let days = dur.as_secs() / 86400;
+                let _ = writeln!(
+                    out,
+                    "  - Last Updated:                         {days} day(s) ago"
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Describes a cache artifact by size when present, or as missing.
+fn artifact_status(path: &Path) -> String {
+    if path.exists() {
+        let sz = std::fs::metadata(path).map_or(0, |m| m.len());
+        format!("Present ({:.2} MB)", sz as f64 / 1_048_576.0)
+    } else {
+        MISSING_ARTIFACT.to_string()
+    }
+}
+
+/// Prints the state of the local model/taxonomy cache, or refreshes it with `update`.
+fn run_models(args: &ModelsArgs) -> Result<()> {
+    let home = std::env::var("HOME").ok();
+    let default_cache = home.map(|h| PathBuf::from(h).join(".cache/avicull/models"));
+    let cache_dir: Cow<'_, Path> = match &args.cache_dir {
+        Some(dir) => Cow::Borrowed(dir.as_path()),
+        None => Cow::Owned(default_cache.unwrap_or_else(|| PathBuf::from("models"))),
+    };
+
+    println!("== avicull models ==");
+    println!("Avian Model & Taxonomy Cache: '{}'", cache_dir.display());
+
+    if args.action == "update" {
+        println!("Fetching latest Cornell eBird global taxonomy and recomputing embeddings...");
+        std::fs::create_dir_all(&cache_dir)?;
+        let build_script = crate::classifier::resolve_build_taxonomy_script()?;
+        let status =
+            crate::organizer::engine::build_taxonomy_embeddings_command(&build_script, &cache_dir)
+                .status()?;
+        if status.success() {
+            crate::classifier::sync_regional_checklists(&cache_dir)?;
+            println!(
+                "✓ Successfully updated model and taxonomy cache in '{}'",
+                cache_dir.display()
+            );
+        } else {
+            return Err(anyhow!("Failed to update models"));
+        }
+    } else {
+        print!("{}", render_models_status(&cache_dir));
+    }
+    Ok(())
+}
+
+/// Prints a built-in help topic, or the topic index when none is given.
+///
+/// # Errors
+/// Returns an error for an unknown help topic.
+fn run_help(args: &HelpArgs) -> Result<()> {
+    let topic = match args.topic.as_deref() {
+        Some(t) => Some(t.parse::<crate::help::HelpTopic>()?),
+        None => None,
+    };
+    print!("{}", crate::help::render_help(topic));
+    Ok(())
+}
+
+/// Regenerates the standalone HTML catalog from the manifest.
+fn run_render_catalog(args: &RenderCatalogArgs) -> Result<()> {
+    println!("== avicull render-catalog ==");
+    let catalog_path = crate::organizer::render_catalog_standalone(args)?;
+    println!(
+        "✓ Successfully rendered HTML catalog at '{}'",
+        catalog_path.display()
+    );
+    Ok(())
+}
+
+/// Applies a user-specified species/category override, updates the manifest, renames files in
+/// `in-place-rename` mode, and regenerates the catalog.
+fn run_correct(args: &CorrectArgs) -> Result<()> {
+    println!("== avicull correct ==");
+
+    let (db_path, db) = open_existing_manifest(
+        args.db.as_deref(),
+        args.output.as_deref(),
+        args.input.as_deref(),
+        args.mode,
+    )?;
+
+    let mode = if let Some(m) = args.mode {
+        m
+    } else if let Ok(Some(m)) = db.get_latest_run_mode() {
+        m
+    } else if args.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
+        OrganizationMode::HierarchicalHardlinkHierarchy
+    } else {
+        OrganizationMode::InPlace
+    };
+
+    let operating_root = match mode {
+        OrganizationMode::HierarchicalHardlinkHierarchy => args
+            .output
+            .clone()
+            .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+            .unwrap_or_else(|| resolve_operating_root(&db_path)),
+        OrganizationMode::InPlace | OrganizationMode::InPlaceRename => args
+            .input
+            .clone()
+            .unwrap_or_else(|| resolve_operating_root(&db_path)),
+    };
+
+    let results = crate::organizer::apply_bundle_correction_with_category(
+        &db,
+        &operating_root,
+        mode,
+        &args.file,
+        &args.category,
+        &args.species,
+        args.input.as_deref(),
+        args.propagate_burst,
+    )?;
+
+    print!("{}", render_correction_summary(&results));
+    Ok(())
+}
+
+/// Formats the confirmation lines for a species/category override.
+#[must_use = "the rendered summary must be printed"]
+pub fn render_correction_summary(corrections: &[(BundleDecision, AssetBundle)]) -> String {
+    let mut out = String::new();
+    for (updated_dec, bundle) in corrections {
+        let _ = writeln!(
+            out,
+            "✓ Reclassified '{}' to '{}' (routing_tier: {:?}, is_user_override: 1).",
+            bundle.original_stem,
+            updated_dec.assigned_species_slug(),
+            updated_dec.routing_tier
+        );
+    }
+    out
+}
+
+/// Assigns or overrides the geographic location of a directory or individual bundle and
+/// regenerates the catalog when the operating root exists.
+fn run_location(args: LocationArgs) -> Result<()> {
+    println!("== avicull location ==");
+
+    let (db_path, db) = open_existing_manifest(
+        args.db.as_deref(),
+        args.output.as_deref(),
+        args.input.as_deref(),
+        None,
+    )?;
+    let _ = confirm_location(&db, &db_path, args)?;
+    println!("✓ Location updated");
+    Ok(())
+}
+
+/// Resolves a `--location` value (place name or coordinates) through the embedded gazetteer.
+///
+/// # Errors
+/// Returns an error naming the offending input when neither coordinates nor a place match.
+pub fn resolve_location_override(
+    location: &str,
+) -> Result<crate::location::resolver::ResolvedLocation> {
+    let engine = GazetteerEngine::load_embedded()?;
+    crate::location::resolver::resolve_from_override(location, &engine).ok_or_else(|| {
+        anyhow!(
+            "Could not resolve location '{location}'. Specify 'lat, lon' (e.g. '34.1526, 77.5771') or a known place name."
+        )
+    })
+}
+
+/// Applies the override and builds the confirmation block for the `location` command.
+pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> Result<String> {
+    let resolved = resolve_location_override(&args.location)?;
+    let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
+    let outcome = apply_location(db, &directory_key, &args.file, &resolved)?;
+    let refreshed = refresh_catalog_after_location(db, &resolve_operating_root(db_path));
+
+    let mut confirmation = outcome.summary;
+    if let Some(path) = &outcome.catalog_path {
+        let _ = write!(
+            confirmation,
+            "\n✓ Wrote catalog with updated locations to '{}'",
+            path.display()
+        );
+    }
+    if let Some(path) = refreshed {
+        let _ = write!(
+            confirmation,
+            "\n✓ Regenerated photo catalog with updated locations at '{}'",
+            path.display()
+        );
+    }
+    Ok(confirmation)
+}
+
+/// Regenerates the project catalog after a directory-level location change.
+///
+/// The HTML is rendered through a local binding so the confirmation line printed by the caller
+/// is the only output of this module that carries the resolved coordinates.
+pub fn refresh_catalog_after_location(db: &ManifestDb, operating_root: &Path) -> Option<PathBuf> {
+    if !operating_root.exists() {
+        return None;
+    }
+    let catalog = crate::organizer::project_legacy_catalog(db, operating_root, None, None).ok()?;
+    let destination = operating_root.join(crate::catalog::DEFAULT_CATALOG_FILENAME);
+    crate::catalog::generate_html_catalog_with_policy(
+        &catalog.trip_name,
+        &catalog.items,
+        catalog.mode,
+        &destination,
+        crate::catalog::ThumbnailEmbeddingPolicy::Auto,
+    )
+    .ok()?;
+    Some(destination)
+}
+
+/// Outcome of [`apply_location`]: the confirmation line, plus the catalog written by a
+/// per-photo update.
+pub struct LocationOutcome {
+    /// User-facing confirmation naming the subject, the resolved place, and the region.
+    pub summary: String,
+    /// Catalog regenerated for a per-photo update, if the project directory exists.
+    pub catalog_path: Option<PathBuf>,
+}
+
+/// Applies a resolved location to one photo bundle (when `file_target` is set) or to a directory
+/// key, and writes the updated catalog into the bundle's project directory.
+///
+/// # Errors
+/// Returns an error when the named bundle is absent from the manifest, the manifest write fails,
+/// or the per-bundle catalog cannot be regenerated.
+pub fn apply_location(
+    db: &ManifestDb,
+    directory_key: &str,
+    file_target: &Option<String>,
+    resolved: &crate::location::resolver::ResolvedLocation,
+) -> Result<LocationOutcome> {
+    if let Some(target) = file_target {
+        let bundle = db
+            .find_bundle_by_query(target)?
+            .ok_or_else(|| anyhow!("Photo bundle '{target}' not found in database"))?;
+        db.set_bundle_location(&bundle.bundle_id, resolved)?;
+        let mut bundle = bundle;
+        crate::location::resolver::apply_location_precedence_cached(
+            &mut bundle,
+            &db.get_all_bundle_locations()?,
+            &db.get_all_directory_locations()?,
+        );
+        let summary = format!(
+            "✓ Set photo '{}' ({}) location to '{}' (region: '{}')",
+            bundle.original_stem, bundle.bundle_id, resolved.name, resolved.region_code
+        );
+        let catalog_path = write_catalog_for_bundle(db, &bundle)?;
+        return Ok(LocationOutcome {
+            summary,
+            catalog_path,
+        });
+    }
+
+    db.set_directory_location(directory_key, resolved)?;
+    Ok(LocationOutcome {
+        summary: format!(
+            "✓ Set directory '{directory_key}' location to '{}' (region: '{}')",
+            resolved.name, resolved.region_code
+        ),
+        catalog_path: None,
+    })
+}
+
+/// Regenerates the catalog inside the bundle's project directory, if that directory exists.
+fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Option<PathBuf>> {
+    let Some(root) = bundle.primary_image.parent().and_then(Path::parent) else {
+        return Ok(None);
+    };
+    if !root.exists() {
+        return Ok(None);
+    }
+    let mut legacy = crate::organizer::project_legacy_catalog(db, root, None, None)?;
+    // A bundle whose relative path omits its trip folder does not resolve against the directory
+    // location table, so stamp the resolved override onto its catalog row explicitly.
+    for item in &mut legacy.items {
+        if item.bundle_id == bundle.bundle_id {
+            item.location_name = Some(bundle.resolved_location_name.clone().unwrap_or_default());
+        }
+    }
+    let catalog_path = root.join(crate::catalog::DEFAULT_CATALOG_FILENAME);
+    crate::catalog::generate_html_catalog_with_policy(
+        &legacy.trip_name,
+        &legacy.items,
+        legacy.mode,
+        &catalog_path,
+        crate::catalog::ThumbnailEmbeddingPolicy::Auto,
+    )?;
+    Ok(Some(catalog_path))
+}
+
+/// Generates a trimmed local dataset for offline testing from a user photo tree.
+fn run_create_mock_dataset(args: CreateMockDatasetArgs) -> Result<()> {
+    let target_dir = args.target.unwrap_or_else(|| {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/local_user_samples")
+    });
+
+    println!(
+        "Creating minimal local test dataset in '{}' from '{}'...",
+        target_dir.display(),
+        args.source.display()
+    );
+
+    let options = crate::dataset::MiniDatasetOptions {
+        source_dir: args.source,
+        target_dir,
+        force: args.force,
+        curated_samples: crate::dataset::default_curated_samples(),
+        gazetteers: crate::dataset::default_gazetteers(),
+    };
+
+    let result = crate::dataset::create_mini_dataset(&options)?;
+
+    println!(
+        "\nSuccessfully created mini dataset with {} files ({:.2} MB).",
+        result.copied_files_count,
+        result.total_bytes as f64 / 1_048_576.0
+    );
+
+    Ok(())
+}

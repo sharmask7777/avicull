@@ -1096,6 +1096,39 @@ pub fn regenerate_catalog_from_manifest_ext(
     mode: Option<OrganizationMode>,
     policy: crate::catalog::ThumbnailEmbeddingPolicy,
 ) -> Result<PathBuf> {
+    let legacy = project_legacy_catalog(db, operating_root, trip_name, mode)?;
+    crate::catalog::generate_html_catalog_with_policy(
+        &legacy.trip_name,
+        &legacy.items,
+        legacy.mode,
+        catalog_path,
+        policy,
+    )?;
+    Ok(catalog_path.to_path_buf())
+}
+
+/// Catalog inputs projected from stored bundles: display title, per-bundle items, and the
+/// organization mode the paths were projected for.
+#[must_use]
+pub struct LegacyCatalog {
+    /// Display title shown in the catalog header.
+    pub trip_name: String,
+    /// Projected items, one per stored bundle.
+    pub items: Vec<crate::catalog::CatalogItem>,
+    /// Organization mode the paths were projected for.
+    pub mode: OrganizationMode,
+}
+
+/// Projects stored bundles into catalog items, reading the manifest and location tables.
+///
+/// # Errors
+/// Returns an error when the latest run mode or the manifest reads fail.
+pub fn project_legacy_catalog(
+    db: &ManifestDb,
+    operating_root: &Path,
+    trip_name: Option<&str>,
+    mode: Option<OrganizationMode>,
+) -> Result<LegacyCatalog> {
     let effective_mode = match mode {
         Some(m) => m,
         None => db
@@ -1133,15 +1166,11 @@ pub fn regenerate_catalog_from_manifest_ext(
         ));
     }
 
-    crate::catalog::generate_html_catalog_with_policy(
-        effective_trip_name,
-        &catalog_items,
-        effective_mode,
-        catalog_path,
-        policy,
-    )?;
-
-    Ok(catalog_path.to_path_buf())
+    Ok(LegacyCatalog {
+        trip_name: effective_trip_name.to_string(),
+        items: catalog_items,
+        mode: effective_mode,
+    })
 }
 
 /// Standalone runner for the `render-catalog` (alias `catalog`) command.

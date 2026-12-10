@@ -48,6 +48,7 @@ pub mod burst;
 pub mod catalog;
 pub mod classifier;
 pub mod cli;
+pub mod cli_runtime;
 pub mod dataset;
 pub mod db;
 pub mod detector;

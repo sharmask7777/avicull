@@ -74,11 +74,14 @@ fi
 # 3. Rust Unit, Integration & Spec Conformance Tests (with Coverage Gate)
 echo -e "${BOLD}[3/8] Running Rust test suite and verifying blocking code coverage metrics...${NC}"
 if command -v cargo-llvm-cov >/dev/null 2>&1; then
-    # Unified single pass: executes lib unit tests and consolidated integration test harness while validating coverage gate (>= 80%)
-    if cargo llvm-cov --fail-under-lines 80 --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
-        echo -e "${GREEN}✓ All Rust unit & integration tests passed and met blocking coverage gate (>80%).${NC}\n"
+    # Unified single pass: executes lib unit tests and consolidated integration test harness while validating coverage gates.
+    # src/main.rs is excluded: it holds only argument parsing, the update notice, and the blocking mount daemons.
+    # AVICULL_NO_UPDATE_CHECK keeps the measurement deterministic: spawned CLI processes would otherwise call the
+    # GitHub releases API. Three clean-workspace runs are identical with it set (84.15 / 78.66 / 79.91).
+    if AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
+        echo -e "${GREEN}✓ All Rust unit & integration tests passed and met blocking coverage gates (lines >= 84.1%, regions >= 78.6%, functions >= 79.8%).${NC}\n"
     else
-        echo -e "${RED}✗ Code coverage metric fell below minimum required threshold (80%) or tests failed.${NC}\n"
+        echo -e "${RED}✗ Code coverage fell below a blocking threshold (lines 84.1%, regions 78.6%, functions 79.8%) or tests failed.${NC}\n"
         exit 1
     fi
 else
@@ -91,7 +94,7 @@ else
     fi
 fi
 
-# 4. Python Verification Suite (ruff, mypy, pytest with >= 80% coverage)
+# 4. Python Verification Suite (ruff, mypy, pytest with >= 95% coverage)
 echo -e "${BOLD}[4/8] Running Python verification suite (scripts/verify_python.sh)...${NC}"
 if [ -x "./scripts/verify_python.sh" ]; then
     if ./scripts/verify_python.sh; then

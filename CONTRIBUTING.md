@@ -109,7 +109,7 @@ This executes:
 2. `cargo check --all-targets`
 3. `cargo clippy --all-targets --all-features -- -D warnings` (including `clippy::cognitive_complexity`)
 4. `cargo test --lib --test test_suite --test test_mock_directory_structure_e2e`
-5. Python verification suite (`./scripts/verify_python.sh`: ruff check, ruff format --check, mypy, pytest with $\ge 80\%$ coverage gate)
+5. Python verification suite (`./scripts/verify_python.sh`: ruff check, ruff format --check, mypy, pytest with $\ge 95\%$ coverage gate)
 6. `cargo deny check`
 7. Playwright E2E UI smoke test (`npm --prefix tests/e2e test -- bird_catalog.spec.ts --project=chromium`)
 8. `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
@@ -122,8 +122,8 @@ Before pushing code or submitting a Pull Request, all verification tiers must pa
 | **Preflight** | Dependency Supply Chain & Licenses | `cargo deny check` |
 | **1** | Formatting | `cargo fmt --check` |
 | **2** | Clippy Linter | `cargo clippy --all-targets --all-features -- -D warnings` |
-| **3** | Unit & Integration Tests (Coverage) | `cargo llvm-cov --fail-under-lines 80 --lib --test test_suite --test test_mock_directory_structure_e2e` |
-| **4** | Python Verification & Coverage Gate | `./scripts/verify_python.sh` (ruff, mypy, pytest $\ge 80\%$ coverage) |
+| **3** | Unit & Integration Tests (Coverage) | `AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e` |
+| **4** | Python Verification & Coverage Gate | `./scripts/verify_python.sh` (ruff, mypy, pytest $\ge 95\%$ coverage) |
 | **5** | Mock Directory Structure E2E | `cargo test --test test_mock_directory_structure_e2e` |
 | **6** | Release Binary E2E (if present) | Tested automatically if binary exists in `dist/` or `target/release/` |
 | **7** | Python Gazetteer Integrity | `pytest tests/test_build_gazetteer.py` |
@@ -140,7 +140,7 @@ You can run the full suite in one command:
 
 All Python scripts and tools (under `scripts/`, `tests/`, and `tests_python/`) follow strict architectural invariants:
 - **Pure Functions & Immutability**: All records and domain models use `@dataclass(frozen=True)` or `NamedTuple`. Functions are pure and free of side-effects.
-- **Code Coverage Gate**: Minimum $\ge 80\%$ line coverage across `scripts/` enforced via `pytest-cov` (`--cov-fail-under=80`).
+- **Code Coverage Gate**: Minimum $\ge 95\%$ line coverage across `scripts/` enforced via `pytest-cov` (`--cov-fail-under=95`).
 - **Static Analysis & Linting**: Zero errors under `ruff check .`, `ruff format --check .`, and `mypy scripts/`.
 - **Reproducible Isolation**: Invoked via `uv run` for consistent local and CI runs.
 
@@ -167,7 +167,7 @@ When submitting a pull request:
 - [ ] Dependency audit passes (`cargo deny check`).
 - [ ] Rustdoc passes without warnings (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`).
 - [ ] Local `./.githooks/pre-push` passes all 8 checks.
-- [ ] Code coverage remains $\ge 80\%$ (target $>95\%$).
+- [ ] Code coverage remains above the blocking gates (Rust lines $\ge 84.1\%$, regions $\ge 78.6\%$, functions $\ge 79.8\%$; Python $\ge 95\%$). Raise the thresholds whenever a change improves coverage.
 - [ ] Clear PR title and description outlining the changes and test evidence.
 
 ---

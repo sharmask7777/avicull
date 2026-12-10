@@ -18,7 +18,7 @@ Flaws that break pipeline idempotency, produce invalid catalog states, or fail q
 - Creating separate root `tests/test_*.rs` integration test files instead of registering within `tests/test_suite/main.rs`.
 - Inode or sidecar pairing mismatches where metadata sidecars become detached from primary images.
 - Unsafe memory operations or compiler warning suppressions bypassing workspace lints.
-- Dropping test coverage below blocking thresholds (80% Rust line coverage, 80% Python coverage).
+- Dropping test coverage below blocking thresholds (Rust: 84.1% line, 78.6% region, 79.8% function coverage, `src/main.rs` excluded; Python: 95% line coverage).
 
 ### Medium
 Maintainability issues, subtle logic discrepancies, or documentation gaps:

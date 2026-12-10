@@ -81,12 +81,12 @@ else
 fi
 
 # 5. Unit & Integration tests with Coverage Gate
-echo -e "${BOLD}[5/5] Running Python test suite with blocking coverage gate (pytest --cov-fail-under=80)...${NC}"
+echo -e "${BOLD}[5/5] Running Python test suite with blocking coverage gate (pytest --cov-fail-under=95)...${NC}"
 if uv run ${UV_EXTRA_FLAG:+"$UV_EXTRA_FLAG"} --with pytest --with pytest-cov --with torch --with safetensors --with open-clip-torch --with ultralytics --with pillow \
-    pytest tests/ tests_python/ --cov=scripts --cov-fail-under=80 --cov-report=term-missing; then
-    echo -e "${GREEN}✓ All Python tests passed and met blocking code coverage gate (>= 80%).${NC}\n"
+    pytest tests/ tests_python/ --cov=scripts --cov-fail-under=95 --cov-report=term-missing; then
+    echo -e "${GREEN}✓ All Python tests passed and met blocking code coverage gate (>= 95%).${NC}\n"
 else
-    echo -e "${RED}✗ Python tests failed or code coverage fell below minimum threshold (80%).${NC}\n"
+    echo -e "${RED}✗ Python tests failed or code coverage fell below minimum threshold (95%).${NC}\n"
     exit 1
 fi
 
