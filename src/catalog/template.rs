@@ -2007,18 +2007,33 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     return RAW_EXTENSIONS.has(ext);
   }}
 
+  function normalizeSearchText(str) {{
+    if (!str) return '';
+    return String(str)
+      .toLowerCase()
+      .replace(/['’]/g, '')
+      .replace(/[-_,/\s]+/g, ' ')
+      .trim();
+  }}
+
   // Pre-index search tokens on items for instant sub-millisecond filtering without memory pressure
   items.forEach(item => {{
     const itemCat = item.category || AssetCategory.NO_SUBJECT_DETECTED;
-    item._searchIndex = [
+    const topPredTerms = Array.isArray(item.top_predictions)
+      ? item.top_predictions.flatMap(p => [p && p.common_name, p && p.scientific_name])
+      : [];
+    const searchFields = [...new Set([
       item.assigned_species,
       item.scientific_name,
       itemCat,
       item.location_name,
       item.capture_date,
       item.primary_filename,
-      item.original_stem
-    ].filter(Boolean).join(' ').toLowerCase();
+      item.original_stem,
+      ...topPredTerms
+    ].filter(Boolean))];
+    item._searchIndex = searchFields.join(' ').toLowerCase();
+    item._searchNormalizedIndex = searchFields.map(normalizeSearchText).filter(Boolean).join(' ');
   }});
 
   function escHtml(str) {{
@@ -2154,6 +2169,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
 
   function getFilteredItems() {{
     const q = searchQuery ? searchQuery.toLowerCase() : '';
+    const normQ = q ? normalizeSearchText(q) : '';
     return items.filter(item => {{
       const matchFilter = currentFilter === 'all' || item.routing_tier === currentFilter;
       if (!matchFilter) return false;
@@ -2164,7 +2180,13 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
 
       if (!q) return true;
 
-      return item._searchIndex ? item._searchIndex.includes(q) : true;
+      const rawMatch = item._searchIndex ? item._searchIndex.includes(q) : true;
+      const normTokens = normQ ? normQ.split(' ').filter(Boolean) : [];
+      const normMatch = normQ && item._searchNormalizedIndex
+        ? (item._searchNormalizedIndex.includes(normQ)
+          || (normTokens.length > 1 && normTokens.every(tok => item._searchNormalizedIndex.includes(tok))))
+        : false;
+      return rawMatch || normMatch;
     }});
   }}
 
@@ -2840,8 +2862,10 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
   }}
 
   function normalizeAutocompleteString(str) {{
-    if (!str) return '';
-    return str.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    return normalizeSearchText(str)
+      .replace(/[^a-z0-9\s]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   }}
 
   function normalizeAutocompleteTokens(str) {{
@@ -2899,13 +2923,13 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     if (!val) {{
       suggestionsEl.classList.remove('open');
       if (activeModalCategory === 'Scenery' || activeModalCategory === 'Portrait' || activeModalCategory === 'Architecture' || activeModalCategory === 'Abstract' || activeModalCategory === 'Mammalia' || activeModalCategory === 'Reptilia' || activeModalCategory === 'Amphibia' || activeModalCategory === 'Insecta') {{
-        selectSpecies('', activeModalCategory);
+        selectSpecies('', activeModalCategory, false);
       }}
       return;
     }}
 
-    // Real-time update of command preview as the user types
-    selectSpecies(val, activeModalCategory);
+    // Real-time update of command preview as the user types without mutating input.value
+    selectSpecies(val, activeModalCategory, false);
 
     if (val.length < 2) {{
       suggestionsEl.classList.remove('open');
@@ -3213,9 +3237,9 @@ fi
     return allCommands;
   }}
 
-  function selectSpecies(species, category) {{
+  function selectSpecies(species, category, syncInput = true) {{
     const input = document.getElementById('speciesSearchInput');
-    if (input && species !== undefined && input.value !== species) input.value = species;
+    if (syncInput && input && species !== undefined && input.value !== species) input.value = species;
     const suggestions = document.getElementById('speciesSuggestions');
     if (suggestions) suggestions.classList.remove('open');
 
