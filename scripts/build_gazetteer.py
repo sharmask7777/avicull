@@ -2552,6 +2552,19 @@ RAJASTHAN_SPECIFIC_TAXON_IDS = [
     "spaspa1",  # Spanish Sparrow
     "leswhi4",  # Lesser Whitethroat
     "asdwar1",  # Asian Desert Warbler
+    "plhpar1",  # Plum-headed Parakeet
+    "rorpar",  # Rose-ringed Parakeet
+    "alepar2",  # Alexandrine Parakeet
+    "litgre1",  # Little Grebe
+    "blasto1",  # Black Stork
+    "purswa3",  # Gray-headed Swamphen
+    "barswa",  # Barn Swallow
+    "witswa1",  # Wire-tailed Swallow
+    "strher2",  # Striated Heron
+    "blbter1",  # Black-bellied Tern
+    "indski1",  # Indian Skimmer
+    "litter1",  # Little Tern
+    "brnhao1",  # Brown Boobook
 ]
 
 # High-altitude Tibetan plateau and Trans-Himalayan specialists
@@ -3407,6 +3420,21 @@ RAJASTHAN_WILDLIFE_TAXON_IDS = [
     "mamm_sambar1",  # Sambar
     "mamm_langur1",  # Gray Langur
     "mamm_rhesus1",  # Rhesus Macaque
+    "mamm_sloth_bear1",  # Sloth Bear
+    "mamm_nilgai1",  # Nilgai
+    "mamm_wild_boar1",  # Wild Boar
+    "mamm_gold_jackal1",  # Golden Jackal
+    "mamm_striped_hyena1",  # Striped Hyena
+    "mamm_caracal1",  # Caracal
+    "mamm_crest_porcupine1",  # Indian Crested Porcupine
+    "mamm_honey_badger1",  # Honey Badger
+    "mamm_indian_pang1",  # Indian Pangolin
+    "mamm_fruit_bat1",  # Indian Flying Fox
+    "rept_mugger_croc",  # Mugger Crocodile
+    "rept_bengal_monitor",  # Bengal Monitor
+    "rept_indian_rock_python",  # Indian Rock Python
+    "amph_indian_bullfrog",  # Indian Bullfrog
+    "amph_common_indian_toad",  # Common Indian Toad
     "ins_mormon1",  # Common Mormon
     "ins_globe_skimmer1",  # Globe Skimmer
     "ins_blue_tiger1",  # Blue Tiger

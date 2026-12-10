@@ -792,6 +792,66 @@ class TestMultiTaxaHierarchicalInferenceFlow(unittest.TestCase):
         self.assertEqual(res["assigned_species_slug"], "Malabar_Giant_Squirrel")
         self.assertTrue(res["detected"])
 
+    @staticmethod
+    def _set_mock_yolo_detection(engine, class_id: int, conf: float) -> None:
+        mock_box = MagicMock()
+        mock_box.cls = [torch.tensor(class_id)]
+        mock_box.conf = [torch.tensor(conf)]
+        mock_box.xyxy = [torch.tensor([10.0, 10.0, 90.0, 90.0])]
+        mock_res = MagicMock()
+        mock_res.boxes = [mock_box]
+        engine.detector.return_value = [mock_res]
+
+    def test_low_confidence_yolo_mammal_routes_to_bird_when_bioclip_leads(self):
+        """Low-confidence YOLO mammal boxes (<0.50) yield to Bird at smaller BioCLIP margin."""
+        bird_leaning_vec = torch.zeros(512, dtype=torch.float32)
+        bird_leaning_vec[0] = 0.9  # Brahminy Kite (Bird)
+        bird_leaning_vec[1] = 0.8  # Malabar Giant Squirrel (Mammalia)
+
+        engine = self._create_mock_engine(bird_leaning_vec)
+        self._set_mock_yolo_detection(engine, class_id=18, conf=0.33)
+
+        img_path = os.path.join(self.models_dir, "osprey_weak_mammal_box.jpg")
+        Image.new("RGB", (100, 100), color="gray").save(img_path)
+
+        res = engine.process_image(img_path)
+        self.assertEqual(res["category"], "Bird")
+        self.assertEqual(res["assigned_species_slug"], "Brahminy_Kite")
+
+    def test_yolo_mammal_detection_allows_insecta_when_bioclip_exceeds_mammalia(self):
+        """Non-COCO biological taxa (Insecta/Reptilia/Amphibia) override YOLO mammal boxes."""
+        insect_vec = torch.zeros(512, dtype=torch.float32)
+        insect_vec[2] = 0.8  # Malabar Banded Peacock (Insecta)
+        insect_vec[1] = 0.7  # Malabar Giant Squirrel (Mammalia)
+
+        engine = self._create_mock_engine(insect_vec)
+        self._set_mock_yolo_detection(engine, class_id=18, conf=0.68)
+
+        img_path = os.path.join(self.models_dir, "insect_sample.jpg")
+        Image.new("RGB", (100, 100), color="green").save(img_path)
+
+        res = engine.process_image(img_path)
+        self.assertEqual(res["category"], "Insecta")
+        self.assertEqual(res["assigned_species_slug"], "Malabar_Banded_Peacock")
+
+    def test_regional_prior_not_applied_for_category_missing_from_checklist(self):
+        """Regions with bird-only checklists must not penalize Mammalia candidates."""
+        checklists_path = os.path.join(self.models_dir, "regional_checklists.json")
+        with open(checklists_path, "w", encoding="utf-8") as f:
+            json.dump({"US-WA": ["brakit1"]}, f)
+
+        mammal_vec = torch.zeros(512, dtype=torch.float32)
+        mammal_vec[1] = 1.0
+        engine = self._create_mock_engine(mammal_vec)
+        self._set_mock_yolo_detection(engine, class_id=18, conf=0.85)
+
+        img_path = os.path.join(self.models_dir, "wa_mammal.jpg")
+        Image.new("RGB", (100, 100), color="brown").save(img_path)
+
+        res = engine.process_image(img_path, region_code="US-WA")
+        self.assertEqual(res["category"], "Mammalia")
+        self.assertEqual(res["top_predictions"][0]["geo_prior"], 1.0)
+
     def test_detector_fallback_synthetic_black_returns_no_subject_detected(self):
         """Verify fallback on pure black/synthetic image returns _No_Subject_Detected."""
         # Even if scenery vector is high

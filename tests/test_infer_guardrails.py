@@ -1,13 +1,14 @@
 import json
 import os
 import sys
-from typing import ClassVar
+from typing import Any
 
 # Ensure repository root is on sys.path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 import torch
+from PIL import Image
 from safetensors.torch import save_file
 
 from scripts.infer import (
@@ -163,8 +164,6 @@ def test_guardrail_visual_relevance_floor_rejects_noise_crops(tmp_path, monkeypa
             self.boxes = [MockBox()]
 
     class MockYOLO:
-        names: ClassVar[dict[int, str]] = {14: "bird"}
-
         def __call__(self, img, **kw):
             return [MockResult()]
 
@@ -172,11 +171,10 @@ def test_guardrail_visual_relevance_floor_rejects_noise_crops(tmp_path, monkeypa
 
     engine = AvianInferenceEngine(models_dir=str(models_dir))
 
-    # Create a synthetic image
-    from PIL import Image
+    from PIL import Image as _PilImage  # keep line below exact
 
     img_path = tmp_path / "statue.jpg"
-    Image.new("RGB", (200, 200), color=(128, 128, 128)).save(img_path)
+    _PilImage.new("RGB", (200, 200), color=(128, 128, 128)).save(img_path)
 
     res = engine.process_image(str(img_path), min_detect=0.25, region_code="US-WA")
 
@@ -272,8 +270,6 @@ def _build_dominance_engine(tmp_path, monkeypatch, *, checklist, visual):
             self.boxes = [MockBox()]
 
     class MockYOLO:
-        names: ClassVar[dict[int, str]] = {14: "bird"}
-
         def __call__(self, img, **kw):
             return [MockResult()]
 
@@ -337,6 +333,310 @@ def test_guardrail_visual_dominance_boosts_in_region_top1(tmp_path, monkeypatch)
         f"Expected Toco_Toucan, but got '{res['assigned_species_slug']}'!"
     )
 
+
+def _setup_guardrail_engine(
+    tmp_path: Any,
+    monkeypatch: Any,
+    spec: dict[str, Any],
+) -> tuple[AvianInferenceEngine, Any]:
+    taxonomy = spec["taxonomy"]
+    embs = spec.get("embs")
+    if embs is None:
+        embs = torch.zeros(len(taxonomy), 512, dtype=torch.float32)
+        for i in range(len(taxonomy)):
+            embs[i, i] = 1.0
+
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    with open(models_dir / "taxonomy.json", "w", encoding="utf-8") as f:
+        json.dump(taxonomy, f)
+    save_file({"embeddings": embs}, str(models_dir / "species_embeddings.safetensors"))
+    with open(models_dir / "regional_checklists.json", "w", encoding="utf-8") as f:
+        json.dump(spec["checklists"], f)
+
+    normed_query = (spec["query"] / spec["query"].norm()).clone()
+
+    class MockVisual(torch.nn.Module):
+        def forward(self, x):
+            return normed_query.unsqueeze(0).expand(x.shape[0], -1).to(x.device)
+
+    class MockModel:
+        visual = MockVisual()
+
+    monkeypatch.setattr(
+        "open_clip.create_model_and_transforms",
+        lambda *a, **kw: (MockModel(), None, lambda img: torch.zeros(3, 224, 224)),
+    )
+
+    class MockBox:
+        def __init__(self):
+            self.cls = torch.tensor([float(spec["yolo_cls_id"])])
+            self.conf = torch.tensor([float(spec["yolo_conf"])])
+            self.xyxy = torch.tensor([[10.0, 10.0, 100.0, 100.0]])
+
+    class MockResult:
+        def __init__(self):
+            self.boxes = [MockBox()]
+
+    class MockYOLO:
+        def __call__(self, img, **kw):
+            return [MockResult()]
+
+    monkeypatch.setattr("scripts.infer.YOLO", lambda *a, **kw: MockYOLO())
+    img_path = tmp_path / spec.get("filename", "sample.jpg")
+    Image.new("RGB", (200, 200), color=spec.get("color", (90, 90, 90))).save(img_path)
+    return AvianInferenceEngine(models_dir=str(models_dir)), img_path
+
+
+def test_guardrail_coco_mammal_detection_allows_reptilia_when_visual_evidence_leads(
+    tmp_path, monkeypatch
+):
+    """COCO lacks reptile classes; YOLO mammal boxes on crocodiles must route to Reptilia."""
+    taxonomy = [
+        {
+            "taxon_id": "mamm_hippo1",
+            "common_name": "Hippopotamus",
+            "folder_slug": "Hippopotamus",
+            "scientific_name": "Hippopotamus amphibius",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "mamm_eur_otter1",
+            "common_name": "Eurasian Otter",
+            "folder_slug": "Eurasian_Otter",
+            "scientific_name": "Lutra lutra",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "rept_mugger_croc",
+            "common_name": "Mugger Crocodile",
+            "folder_slug": "Mugger_Crocodile",
+            "scientific_name": "Crocodylus palustris",
+            "category": "Reptilia",
+        },
+    ]
+    query = torch.zeros(512, dtype=torch.float32)
+    query[2] = 0.30  # Mugger Crocodile leads
+    query[0] = 0.26  # Hippopotamus trails
+    query[1] = 0.22
+    query[3] = 0.89
+
+    engine, img_path = _setup_guardrail_engine(
+        tmp_path,
+        monkeypatch,
+        {
+            "taxonomy": taxonomy,
+            "checklists": {"IN-RJ": ["rept_mugger_croc"]},
+            "query": query,
+            "yolo_cls_id": 21,
+            "yolo_conf": 0.68,
+            "filename": "croc.jpg",
+        },
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="IN-RJ")
+    assert res["category"] == "Reptilia"
+    assert res["assigned_species_slug"] == "Mugger_Crocodile"
+
+
+def test_guardrail_coco_mammal_detection_allows_in_region_reptilia_over_out_of_region_mammal(
+    tmp_path, monkeypatch
+):
+    """Weak COCO mammal box where out-of-region Hippo slightly edges native Mugger Crocodile."""
+    taxonomy = [
+        {
+            "taxon_id": "mamm_hippo1",
+            "common_name": "Hippopotamus",
+            "folder_slug": "Hippopotamus",
+            "scientific_name": "Hippopotamus amphibius",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "mamm_chital1",
+            "common_name": "Chital",
+            "folder_slug": "Chital",
+            "scientific_name": "Axis axis",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "rept_mugger_croc",
+            "common_name": "Mugger Crocodile",
+            "folder_slug": "Mugger_Crocodile",
+            "scientific_name": "Crocodylus palustris",
+            "category": "Reptilia",
+        },
+    ]
+    query = torch.zeros(512, dtype=torch.float32)
+    query[0] = 0.271  # Hippopotamus (out of region)
+    query[2] = 0.265  # Mugger Crocodile (in region)
+    query[1] = 0.245  # Chital (best in-region mammal, trails croc by 0.020)
+    query[3] = 0.89
+
+    engine, img_path = _setup_guardrail_engine(
+        tmp_path,
+        monkeypatch,
+        {
+            "taxonomy": taxonomy,
+            "checklists": {"IN-RJ": ["mamm_chital1", "rept_mugger_croc"]},
+            "query": query,
+            "yolo_cls_id": 17,
+            "yolo_conf": 0.28,
+            "filename": "croc_water.jpg",
+        },
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="IN-RJ")
+    assert res["category"] == "Reptilia"
+    assert res["assigned_species_slug"] == "Mugger_Crocodile"
+
+
+def test_guardrail_coco_mammal_regional_reptilia_does_not_hijack_captive_mammal(
+    tmp_path, monkeypatch
+):
+    """Out-of-region zoo mammal with strong visual score must not yield to weak local reptile."""
+    taxonomy = [
+        {
+            "taxon_id": "mamm_hippo1",
+            "common_name": "Hippopotamus",
+            "folder_slug": "Hippopotamus",
+            "scientific_name": "Hippopotamus amphibius",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "mamm_chital1",
+            "common_name": "Chital",
+            "folder_slug": "Chital",
+            "scientific_name": "Axis axis",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "rept_mugger_croc",
+            "common_name": "Mugger Crocodile",
+            "folder_slug": "Mugger_Crocodile",
+            "scientific_name": "Crocodylus palustris",
+            "category": "Reptilia",
+        },
+    ]
+    query = torch.zeros(512, dtype=torch.float32)
+    query[0] = 0.38  # Strong zoo Hippopotamus
+    query[2] = 0.22  # Weak local Mugger Crocodile (0.16 behind)
+    query[1] = 0.20  # Chital
+    query[3] = 0.87
+
+    engine, img_path = _setup_guardrail_engine(
+        tmp_path,
+        monkeypatch,
+        {
+            "taxonomy": taxonomy,
+            "checklists": {"IN-RJ": ["mamm_chital1", "rept_mugger_croc"]},
+            "query": query,
+            "yolo_cls_id": 21,
+            "yolo_conf": 0.85,
+            "filename": "zoo_hippo.jpg",
+        },
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="IN-RJ")
+    assert res["category"] == "Mammalia"
+    assert res["assigned_species_slug"] == "Hippopotamus"
+
+
+def test_guardrail_congener_in_region_beats_lookalike_sister_species(tmp_path, monkeypatch):
+    """Out-of-region sister species (African Sacred Ibis) must not override native congener."""
+    taxonomy = [
+        {
+            "taxon_id": "blhibi1",
+            "common_name": "Black-headed Ibis",
+            "folder_slug": "Black_headed_Ibis",
+            "scientific_name": "Threskiornis melanocephalus",
+            "category": "Bird",
+        },
+        {
+            "taxon_id": "sacibi2",
+            "common_name": "African Sacred Ibis",
+            "folder_slug": "African_Sacred_Ibis",
+            "scientific_name": "Threskiornis aethiopicus",
+            "category": "Bird",
+        },
+        {
+            "taxon_id": "sacibi3",
+            "common_name": "Malagasy Sacred Ibis",
+            "folder_slug": "Malagasy_Sacred_Ibis",
+            "scientific_name": "Threskiornis bernieri",
+            "category": "Bird",
+        },
+        {
+            "taxon_id": "whiibi",
+            "common_name": "White Ibis",
+            "folder_slug": "White_Ibis",
+            "scientific_name": "Eudocimus albus",
+            "category": "Bird",
+        },
+    ]
+    # Reproduce exact real-embedding cosine margins (d_cos ~ 0.032 => ~25x visual ratio)
+    query = torch.zeros(512, dtype=torch.float32)
+    query[1] = 0.3010  # African Sacred Ibis (~0.48 visual_prob)
+    query[2] = 0.2969  # Malagasy Sacred Ibis (~0.32 visual_prob)
+    query[3] = 0.2813  # White Ibis
+    query[0] = 0.2688  # Black-headed Ibis (~0.019 visual_prob, in IN-RJ)
+    query[4] = 0.810
+
+    engine, img_path = _setup_guardrail_engine(
+        tmp_path,
+        monkeypatch,
+        {
+            "taxonomy": taxonomy,
+            "checklists": {"IN-RJ": ["blhibi1"]},
+            "query": query,
+            "yolo_cls_id": 14,
+            "yolo_conf": 0.94,
+            "filename": "ibis.jpg",
+            "color": (220, 220, 220),
+        },
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="IN-RJ")
+    assert res["category"] == "Bird"
+    assert res["assigned_species_slug"] == "Black_headed_Ibis"
+
+
+def test_guardrail_regional_prior_filters_out_of_region_mammalia_when_region_has_mammals(
+    tmp_path, monkeypatch
+):
+    """Regions listing native Mammalia must apply checklists to Mammalia predictions too."""
+    taxonomy = [
+        {
+            "taxon_id": "mamm_am_black_bear1",
+            "common_name": "American Black Bear",
+            "folder_slug": "American_Black_Bear",
+            "scientific_name": "Ursus americanus",
+            "category": "Mammalia",
+        },
+        {
+            "taxon_id": "mamm_sloth_bear1",
+            "common_name": "Sloth Bear",
+            "folder_slug": "Sloth_Bear",
+            "scientific_name": "Melursus ursinus",
+            "category": "Mammalia",
+        },
+    ]
+    query = torch.zeros(512, dtype=torch.float32)
+    query[0] = 0.308  # American Black Bear slightly higher raw similarity
+    query[1] = 0.296  # Native Sloth Bear
+    query[2] = 0.903
+
+    engine, img_path = _setup_guardrail_engine(
+        tmp_path,
+        monkeypatch,
+        {
+            "taxonomy": taxonomy,
+            "checklists": {"IN-RJ": ["mamm_sloth_bear1"]},
+            "query": query,
+            "yolo_cls_id": 21,
+            "yolo_conf": 0.75,
+            "filename": "sloth_bear.jpg",
+            "color": (40, 40, 40),
+        },
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="IN-RJ")
+    assert res["category"] == "Mammalia"
+    assert res["assigned_species_slug"] == "Sloth_Bear"
 
 def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_path, monkeypatch):
     """Superseded expectation (spec correction, not a silent weakening):
