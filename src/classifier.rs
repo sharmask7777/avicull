@@ -409,8 +409,8 @@ pub fn parse_inat_species_counts(json_text: &str) -> Vec<String> {
 /// * `timeout_secs` - Maximum request duration in seconds.
 ///
 /// # Returns
-/// Sorted taxon codes, or `None` when `api_key` is empty, the request fails, or the body is not
-/// a species-code array.
+/// Sorted taxon codes (possibly empty when the region has no documented species), or `None` when
+/// `api_key` is empty or the request fails.
 pub fn fetch_ebird_region_checklist(
     region: &str,
     api_key: &str,
@@ -422,18 +422,15 @@ pub fn fetch_ebird_region_checklist(
     let url = format!("https://api.ebird.org/v2/product/spplist/{region}");
     let headers = [format!("X-eBirdApiToken: {api_key}")];
     let body = fetch_url_text(&url, &headers, timeout_secs)?;
-    let codes = parse_ebird_spplist(&body);
-    if codes.is_empty() {
-        None
-    } else {
-        Some(codes)
-    }
+    Some(parse_ebird_spplist(&body))
 }
 
 /// Fetches research-grade iNaturalist species observations around a coordinate.
 ///
-/// Pages through `observations/species_counts` within a 50 km radius until the last page is
-/// reached. Any page failure ends pagination and returns the names collected so far.
+/// Pages through `observations/species_counts` within a 50 km radius until `total_results` implies
+/// no further pages. Pagination also stops on any page failure, on an empty first page, and after
+/// two consecutive pages that yield no names (runaway guard). Names collected so far are returned
+/// when stopping early.
 ///
 /// # Arguments
 /// * `lat` - WGS84 latitude in decimal degrees.
@@ -452,6 +449,7 @@ pub fn fetch_inat_species_names(
     const PER_PAGE: u64 = 200;
     let mut names: Vec<String> = Vec::new();
     let mut page = 1u64;
+    let mut empty_pages = 0u8;
     loop {
         let url = format!(
             "https://api.inaturalist.org/v1/observations/species_counts?lat={lat}&lng={lng}\
@@ -460,24 +458,38 @@ pub fn fetch_inat_species_names(
         let Some(body) = fetch_url_text(&url, &[], timeout_secs) else {
             break;
         };
+        let total_pages = inat_total_pages(&body);
         let page_names = parse_inat_species_counts(&body);
-        if page_names.is_empty() {
+        names.extend(page_names);
+        if names.is_empty() && page == 1 {
             break;
         }
-        names.extend(page_names);
-        let total = serde_json::from_str::<serde_json::Value>(&body)
-            .ok()
-            .and_then(|v| v.get("total_results").and_then(serde_json::Value::as_u64))
-            .unwrap_or_default();
-        let total_pages = total.div_ceil(PER_PAGE).max(1);
         if page >= total_pages {
             break;
         }
         page += 1;
+        if names.is_empty() {
+            empty_pages = empty_pages.saturating_add(1);
+            if empty_pages > 1 {
+                break;
+            }
+        }
     }
     names.sort();
     names.dedup();
     names
+}
+
+/// Computes the page count implied by an iNaturalist response's `total_results` field.
+///
+/// Returns at least `1` so a missing or malformed `total_results` still allows a single page.
+fn inat_total_pages(json_text: &str) -> u64 {
+    const PER_PAGE: u64 = 200;
+    let total = serde_json::from_str::<serde_json::Value>(json_text)
+        .ok()
+        .and_then(|v| v.get("total_results").and_then(serde_json::Value::as_u64))
+        .unwrap_or_default();
+    total.div_ceil(PER_PAGE).max(1)
 }
 
 /// A single taxonomy entry carrying the fields needed to resolve a scientific name to a taxon.
