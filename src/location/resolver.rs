@@ -295,14 +295,16 @@ pub fn resolve_from_override(
     }
 
     let matches = engine.search(override_str, 1);
-    if let Some((entry, _)) = matches.into_iter().next() {
-        return Some(ResolvedLocation {
-            name: entry.name,
-            region_code: entry.region_code,
-            latitude: entry.latitude,
-            longitude: entry.longitude,
-            source: "override_gazetteer".to_string(),
-        });
+    if let Some((entry, score)) = matches.into_iter().next() {
+        if score >= 0.50 {
+            return Some(ResolvedLocation {
+                name: entry.name,
+                region_code: entry.region_code,
+                latitude: entry.latitude,
+                longitude: entry.longitude,
+                source: "override_gazetteer".to_string(),
+            });
+        }
     }
 
     None
