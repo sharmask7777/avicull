@@ -2024,8 +2024,8 @@ pub fn fast_prior_checklists(
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
     if args.update_region_cache {
         if let Some(dir) = models_dir {
-            let engine = crate::location::gazetteer::GazetteerEngine::load_embedded()
-                .unwrap_or_default();
+            let engine =
+                crate::location::gazetteer::GazetteerEngine::load_embedded().unwrap_or_default();
             let coord = args.location.as_deref().and_then(|loc| {
                 crate::location::resolver::resolve_from_override(loc, &engine)
                     .map(|r| (r.latitude, r.longitude))
@@ -2056,14 +2056,10 @@ pub fn fast_prior_checklists(
                 if path.extension().is_none_or(|e| e != "json") {
                     continue;
                 }
-                if let Some(cached) =
-                    crate::classifier::load_cached_region(&path).filter(|c| {
-                        c.source != crate::classifier::REGION_SOURCE_STATIC
-                            && crate::classifier::is_region_cache_fresh_ensure_static(Some(
-                                c.clone(),
-                            ))
-                    })
-                {
+                if let Some(cached) = crate::classifier::load_cached_region(&path).filter(|c| {
+                    c.source != crate::classifier::REGION_SOURCE_STATIC
+                        && crate::classifier::is_region_cache_fresh_ensure_static(Some(c.clone()))
+                }) {
                     checklists
                         .entry(cached.region_code)
                         .or_default()

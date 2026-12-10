@@ -412,8 +412,7 @@ fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
     ];
     dec.frame_confidence = 0.6655;
     dec.final_confidence = 0.6655;
-    dec.classification =
-        Classification::granular(AssetCategory::Mammalia, "Saiga_Antelope");
+    dec.classification = Classification::granular(AssetCategory::Mammalia, "Saiga_Antelope");
     dec.routing_tier = RoutingTier::ConfirmedSpecies;
     dec.is_user_override = false;
     let dummy_embedding = vec![0.1f32; 512];
