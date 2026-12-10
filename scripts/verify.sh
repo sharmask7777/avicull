@@ -77,7 +77,7 @@ else
     exit 1
 fi
 
-# 5. Python Verification Suite (ruff, mypy, pytest with >= 80% coverage)
+# 5. Python Verification Suite (ruff, mypy, pytest with >= 95% coverage)
 echo -e "${BOLD}[5/8] Running Python verification suite (scripts/verify_python.sh)...${NC}"
 if [ -x "./scripts/verify_python.sh" ]; then
     if ./scripts/verify_python.sh; then

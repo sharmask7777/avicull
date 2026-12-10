@@ -31,11 +31,11 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
   cargo test --test test_suite -- <test_name>
   uv run pytest <test_file>
   ```
-- **Language & Asset Rules**: Follow `CODING_STANDARDS.md` and `CONTRIBUTING.md` (`Cargo.toml` denies `unsafe_code`, `pedantic`, `unwrap_used`, `panic`, `todo`, `redundant_clone`, `cognitive_complexity`; Python via `uv run` with `ruff`, `mypy scripts/`, `lint-imports`, `pytest --cov-fail-under=80`; taxonomy/gazetteer via `uv run python scripts/build_gazetteer.py` & `uv run pytest tests/test_build_gazetteer.py`).
+- **Language & Asset Rules**: Follow `CODING_STANDARDS.md` and `CONTRIBUTING.md` (`Cargo.toml` denies `unsafe_code`, `pedantic`, `unwrap_used`, `panic`, `todo`, `redundant_clone`, `cognitive_complexity`; Python via `uv run` with `ruff`, `mypy scripts/`, `lint-imports`, `pytest --cov-fail-under=95`; taxonomy/gazetteer via `uv run python scripts/build_gazetteer.py` & `uv run pytest tests/test_build_gazetteer.py`).
 - **Pre-Commit / Pre-Push Gates**:
   ```bash
   ./scripts/verify.sh          # 8-stage Rust, Python, cargo-deny, Playwright, and rustdoc gate
-  ./.githooks/pre-push         # Full gate including >=80% llvm-cov and real/mock binary E2E
+  ./.githooks/pre-push         # Full gate including llvm-cov thresholds (lines 84.1%, regions 78.6%, functions 79.8%) and real/mock binary E2E
   ```
 
 ## 4. Pre-Completion Review & Compounding
