@@ -317,6 +317,103 @@ pub fn write_region_cache(path: &Path, entry: &RegionCacheEntry) -> Result<()> {
     Ok(())
 }
 
+/// A single taxonomy entry carrying the fields needed to resolve a scientific name to a taxon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxonomyRecord {
+    /// Stable internal taxon identifier (e.g. `"mamm_tiger1"`).
+    pub taxon_id: String,
+    /// Taxonomic domain category (e.g. `"Mammalia"`, `"Bird"`).
+    pub category: String,
+    /// Human-readable common name.
+    pub common_name: String,
+    /// Binomial or trinomial scientific name.
+    pub scientific_name: String,
+}
+
+/// Parses the embedded taxonomy JSON into [`TaxonomyRecord`] values.
+///
+/// Records lacking a `taxon_id` or `scientific_name` are skipped. Returns an empty
+/// vector if the embedded payload fails to parse.
+pub fn load_embedded_taxonomy_records() -> Vec<TaxonomyRecord> {
+    let parsed: Vec<serde_json::Value> =
+        serde_json::from_str(crate::types::raw_taxonomy_json()).unwrap_or_default();
+    parsed
+        .into_iter()
+        .filter_map(|record| {
+            let text = |key: &str| {
+                record
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            Some(TaxonomyRecord {
+                taxon_id: text("taxon_id")?,
+                category: text("category").unwrap_or_default(),
+                common_name: text("common_name").unwrap_or_default(),
+                scientific_name: text("scientific_name")?,
+            })
+        })
+        .collect()
+}
+
+/// Normalises a scientific name: trims, collapses internal whitespace, lowercases.
+fn normalise_scientific_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Returns the lowercase first two whitespace-separated tokens (genus + species), if present.
+fn genus_species(name: &str) -> Option<String> {
+    let mut tokens = name.split_whitespace();
+    let genus = tokens.next()?;
+    let species = tokens.next()?;
+    Some(format!("{genus} {species}").to_lowercase())
+}
+
+/// Maps scientific names to taxon IDs using the supplied `taxonomy`.
+///
+/// Names are matched ignoring case and redundant whitespace, first on the full
+/// normalised scientific name and then on the genus + species pair (so a
+/// trinomial query matches a bibinomial entry and vice versa). The result is
+/// sorted and deduplicated for deterministic cache files.
+pub fn map_scientific_names_to_taxon_ids(
+    names: &[String],
+    taxonomy: &[TaxonomyRecord],
+) -> Vec<String> {
+    let mut by_full: HashMap<String, String> = HashMap::new();
+    let mut by_genus_species: HashMap<String, String> = HashMap::new();
+    for record in taxonomy {
+        let full = normalise_scientific_name(&record.scientific_name);
+        if full.is_empty() {
+            continue;
+        }
+        by_full
+            .entry(full.clone())
+            .or_insert_with(|| record.taxon_id.clone());
+        if let Some(key) = genus_species(&full) {
+            by_genus_species
+                .entry(key)
+                .or_insert_with(|| record.taxon_id.clone());
+        }
+    }
+
+    let mut matched = Vec::new();
+    for name in names {
+        let full = normalise_scientific_name(name);
+        let hit = by_full
+            .get(&full)
+            .or_else(|| genus_species(&full).and_then(|key| by_genus_species.get(&key)));
+        if let Some(taxon_id) = hit {
+            matched.push(taxon_id.clone());
+        }
+    }
+    matched.sort();
+    matched.dedup();
+    matched
+}
+
 /// Calculates the regional checklist prior multiplier for a taxon.
 ///
 /// Returns:

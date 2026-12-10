@@ -1,6 +1,44 @@
 use avicull::classifier::*;
 
 #[test]
+fn test_map_scientific_names_handles_subspecies_and_case() {
+    let tax = vec![
+        TaxonomyRecord {
+            taxon_id: "mamm_chinkara1".into(),
+            category: "Mammalia".into(),
+            common_name: "Chinkara".into(),
+            scientific_name: "Gazella bennettii".into(),
+        },
+        TaxonomyRecord {
+            taxon_id: "mamm_tiger1".into(),
+            category: "Mammalia".into(),
+            common_name: "Bengal Tiger".into(),
+            scientific_name: "Panthera tigris tigris".into(),
+        },
+    ];
+    let got = map_scientific_names_to_taxon_ids(
+        &[
+            "gazella  BENNETTII".into(),
+            "Panthera tigris".into(),
+            "Bogus bogus".into(),
+        ],
+        &tax,
+    );
+    assert_eq!(
+        got,
+        vec!["mamm_chinkara1".to_string(), "mamm_tiger1".to_string()]
+    );
+}
+
+#[test]
+fn test_impala_not_returned_for_rajasthan_names() {
+    let tax = load_embedded_taxonomy_records();
+    let got = map_scientific_names_to_taxon_ids(&["Gazella bennettii".into()], &tax);
+    assert!(got.contains(&"mamm_chinkara1".to_string()));
+    assert!(!got.contains(&"mamm_impala1".to_string()));
+}
+
+#[test]
 fn test_cache_fresh_within_ttl_and_stale_after() {
     let dir = tempfile::tempdir().unwrap();
     let path = region_cache_path(dir.path(), "IN-RJ");
