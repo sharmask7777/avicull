@@ -77,7 +77,8 @@ fn test_taxon_classifier_extensibility_non_avian_domains() {
         AssetCategory::Mammalia
     );
 
-    // Test Insecta classification with regional checklist (non-avian decoupling check)
+    // Test Insecta classification with regional checklist (non-avian prior parity check)
+    let insect_pred_score = insect_pred.combined_score;
     let insect_classifier = MockTaxonClassifier::new(vec![insect_pred]);
     let (emb_i, preds_i) = insect_classifier
         .classify_with_region(&dummy_img, coords, Some("IN-KL"), 0.5)
@@ -87,11 +88,14 @@ fn test_taxon_classifier_extensibility_non_avian_domains() {
         AssetCategory::from_slug(&preds_i[0].folder_slug),
         AssetCategory::Insecta
     );
-    // Non-avian taxon should not be penalized by avian checklist
+    // Non-avian biological taxon is subject to the same soft (0.05) regional prior as birds when
+    // absent from the checklist, and must exactly match the penalty applied to an unlisted bird.
+    let expected_insect_score = insect_pred_score * 0.05;
     assert!(
-        preds_i[0].combined_score >= 0.80,
-        "Non-avian taxon must not be zeroed/attenuated by avian checklist: score = {}",
-        preds_i[0].combined_score
+        (preds_i[0].combined_score - expected_insect_score).abs() < 1e-5,
+        "Non-avian taxon must receive the soft 0.05 regional penalty: got {} expected {}",
+        preds_i[0].combined_score,
+        expected_insect_score
     );
 
     // Test Scenery classification

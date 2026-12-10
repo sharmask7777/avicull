@@ -9,11 +9,13 @@ Executes:
 """
 
 import argparse
+import glob
 import json
 import logging
 import math
 import os
 import sys
+import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -86,6 +88,9 @@ class AssetCategory(str, Enum):
 
 
 CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
+
+# Mirror of the Rust REGION_CACHE_TTL_SECS freshness horizon for dynamic region cache files.
+REGION_CACHE_TTL_SECS = 90 * 86400
 
 
 class CategoryAnchorResult(NamedTuple):
@@ -517,6 +522,40 @@ class AvianInferenceEngine:
                         break
                 except (OSError, json.JSONDecodeError) as e:
                     logging.warning(f"Failed to load regional checklists from {path}: {e}")
+        self._overlay_dynamic_region_cache()
+
+    def _overlay_dynamic_region_cache(self) -> None:
+        """Unions fresh dynamically fetched region cache entries from AVICULL_REGION_CACHE_DIR.
+
+        Each ``*.json`` file is a RegionCacheEntry keyed by ``region_code``. An entry is applied
+        only when it is live (``source != "static"``) and younger than REGION_CACHE_TTL_SECS;
+        static echoes and expired entries are ignored so the curated static checklist wins.
+        Prior tensors for affected regions are invalidated so a refetch never leaves a stale
+        checklist behind.
+        """
+        cache_dir = os.environ.get("AVICULL_REGION_CACHE_DIR", "")
+        if not cache_dir or not os.path.isdir(cache_dir):
+            return
+        now = int(time.time())
+        for path in sorted(glob.glob(os.path.join(cache_dir, "*.json"))):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    entry = json.load(f)
+                region_code = str(entry.get("region_code", "")).strip()
+                taxon_ids = entry.get("taxon_ids", [])
+                source = str(entry.get("source", ""))
+                fetched_at = int(entry.get("fetched_at_unix_secs", 0))
+            except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as e:
+                logging.warning(f"Failed to load region cache entry {path}: {e}")
+                continue
+            if not region_code or not isinstance(taxon_ids, list):
+                continue
+            if source == "static" or now - fetched_at >= REGION_CACHE_TTL_SECS:
+                continue
+            self.regional_checklists.setdefault(region_code, set()).update(
+                str(taxon_id) for taxon_id in taxon_ids
+            )
+            self.regional_prior_tensors.pop(region_code, None)
 
     def get_regional_prior_tensor(self, region_code: str) -> torch.Tensor | None:
         """Returns or constructs a 11,167-dim prior tensor for the given eBird region code."""
@@ -885,10 +924,16 @@ class AvianInferenceEngine:
         max_in_region_prob = (
             float(visual_probs[in_region_mask].max().item()) if in_region_mask.any() else 0.0
         )
-        # Never grant visual-dominance bypass to an out-of-region sister species when a native
-        # congener exists in the regional checklist; preserve bypass for distinct zoo/vagrant taxa.
+        # Dominance bypass is restricted to taxa already proven locally present
+        # (prior >= threshold): an out-of-region top-1 keeps the soft penalty so a
+        # stale/incomplete checklist interaction cannot resurrect it (the Western
+        # Capercaillie-over-IN-RJ regression). The congener guard above additionally
+        # covers sister-species lookalikes (0.01x). Unlike #83's original rule, a
+        # distinct zoo/vagrant with exact visual dominance no longer bypasses.
+        top_prior = float(priors[top_vis_idx].item())
         if (
-            not top_has_in_region_congener
+            top_prior >= IN_REGION_PRIOR_THRESHOLD
+            and not top_has_in_region_congener
             and top_vis_prob >= 0.15
             and top_vis_prob > 5.0 * max_in_region_prob
         ):
@@ -918,7 +963,7 @@ class AvianInferenceEngine:
 
             regional_prior = (
                 self.get_regional_prior_tensor(region_code)
-                if (region_code and target_cat_str in BIOLOGICAL_PRIOR_CATEGORIES)
+                if region_code and target_cat_str in BIOLOGICAL_PRIOR_CATEGORIES
                 else None
             )
             if (
@@ -935,6 +980,8 @@ class AvianInferenceEngine:
                     visual_probs=visual_probs,
                     geo_prior_weight=geo_prior_weight,
                 )
+                # Visual dominance lives in _compute_effective_priors: in-region-only
+                # rescue (prior >= threshold) plus the #83 congener guard.
                 posterior_scores = visual_probs * effective_priors
             else:
                 effective_priors = torch.ones_like(visual_probs)

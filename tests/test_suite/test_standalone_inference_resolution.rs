@@ -220,7 +220,15 @@ fn test_build_inference_command_offline_invariants() {
     let batch_file = Path::new("/path/to/batch.json");
     let output_file = Path::new("/path/to/output.json");
 
-    let cmd = build_inference_command(infer_script, models_dir, batch_file, output_file, 0.25, 0.5);
+    let cmd = build_inference_command(
+        infer_script,
+        models_dir,
+        batch_file,
+        output_file,
+        0.25,
+        0.5,
+        None,
+    );
 
     assert_eq!(cmd.get_program(), "uv");
 

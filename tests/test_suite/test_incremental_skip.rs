@@ -43,6 +43,7 @@ fn build_test_organize_args(input: &std::path::Path) -> OrganizeArgs {
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     }
 }
 
@@ -267,6 +268,7 @@ fn test_organize_all_skips_unchanged_directories() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     // First invocation: organizes both child directories and parent rollup

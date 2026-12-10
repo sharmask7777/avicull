@@ -2,6 +2,7 @@ use avicull::classifier::{get_regional_prior_multiplier, EMBEDDED_REGIONAL_CHECK
 use avicull::db::ManifestDb;
 use avicull::location::gazetteer::GazetteerEngine;
 use avicull::location::resolver::resolve_trip_locations;
+use avicull::types::AssetCategory;
 use avicull::types::{GpsCoordinate, LocationSource};
 use std::fs::{self, File};
 use std::io::{Cursor, Write};
@@ -110,41 +111,46 @@ fn test_mock_pipeline_location_resolution_and_regional_priors() {
     // Verify Regional Prior Filtering:
     // In Karnataka (IN-KA):
     // - Brahminy Kite (brakit1) is native -> prior mult 1.0
-    // - Black Redstart (blared1) is Ladakh high-altitude native, not native to Bangalore -> prior mult 0.001
+    // - Black Redstart (blared1) is Ladakh high-altitude native, not native to Bangalore -> prior mult 0.05
     let mult_ka_native = get_regional_prior_multiplier(
         Some(&dir_loc_ka.region_code),
         "brakit1",
+        &AssetCategory::Bird,
         &EMBEDDED_REGIONAL_CHECKLISTS,
     );
     let mult_ka_out_of_range = get_regional_prior_multiplier(
         Some(&dir_loc_ka.region_code),
         "baleag",
+        &AssetCategory::Bird,
         &EMBEDDED_REGIONAL_CHECKLISTS,
     );
     assert_eq!(mult_ka_native, 1.0);
-    assert_eq!(mult_ka_out_of_range, 0.001);
+    assert_eq!(mult_ka_out_of_range, 0.05);
 
     // In Ladakh (IN-LA):
     // - Black Redstart (blared1) and Chukar (chukar) are native -> prior mult 1.0
-    // - Brahminy Kite (brakit1) is not native -> prior mult 0.001
+    // - Brahminy Kite (brakit1) is not native -> prior mult 0.05
     let mult_la_redstart = get_regional_prior_multiplier(
         Some(&dir_loc_la.region_code),
         "blared1",
+        &AssetCategory::Bird,
         &EMBEDDED_REGIONAL_CHECKLISTS,
     );
     let mult_la_chukar = get_regional_prior_multiplier(
         Some(&dir_loc_la.region_code),
         "chukar",
+        &AssetCategory::Bird,
         &EMBEDDED_REGIONAL_CHECKLISTS,
     );
     let mult_la_out_of_range = get_regional_prior_multiplier(
         Some(&dir_loc_la.region_code),
         "brakit1",
+        &AssetCategory::Bird,
         &EMBEDDED_REGIONAL_CHECKLISTS,
     );
     assert_eq!(mult_la_redstart, 1.0);
     assert_eq!(mult_la_chukar, 1.0);
-    assert_eq!(mult_la_out_of_range, 0.001);
+    assert_eq!(mult_la_out_of_range, 0.05);
 }
 
 #[test]

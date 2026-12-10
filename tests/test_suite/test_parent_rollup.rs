@@ -37,6 +37,7 @@ fn make_test_organize_args(input: std::path::PathBuf) -> OrganizeArgs {
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     }
 }
 
@@ -98,6 +99,7 @@ fn test_parent_rollup_zero_image_io() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     let child_dirs = vec![trip_a.clone(), trip_b.clone()];
@@ -153,6 +155,7 @@ fn test_parent_rollup_incremental_sync() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     let child_dirs = vec![trip_a.clone()];
@@ -216,6 +219,7 @@ fn test_parent_rollup_prunes_deleted_child() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     let child_dirs_initial = vec![trip_a.clone(), trip_b.clone()];
@@ -292,6 +296,7 @@ fn test_parent_rollup_preserves_nested_subdirectories_and_heals_missing_bundles(
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
 
     let child_dirs = vec![trip.clone()];

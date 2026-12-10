@@ -76,6 +76,7 @@ fn make_organize_args(
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     }
 }
 
@@ -619,6 +620,7 @@ fn test_moved_organize_all_view_only_rollup_rebases_paths() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
     run_organize_all(&all_args_a).expect("initial organize-all");
 
@@ -642,6 +644,7 @@ fn test_moved_organize_all_view_only_rollup_rebases_paths() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
     run_organize_all(&all_args_b).expect("organize-all --view-only after move");
 
@@ -688,6 +691,7 @@ fn test_moved_organize_all_inplace_rename_and_hierarchy_rollups_rebase_paths() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
     run_organize_all(&rename_args).expect("organize-all in-place-rename");
 
@@ -758,6 +762,7 @@ fn test_moved_organize_all_inplace_rename_and_hierarchy_rollups_rebase_paths() {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     };
     run_organize_all(&hier_args).expect("organize-all hierarchy");
 

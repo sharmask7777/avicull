@@ -41,6 +41,7 @@ fn make_test_organize_args(input: PathBuf) -> OrganizeArgs {
         no_prompt: true,
         max_cache_size: "5GB".to_string(),
         verbose: false,
+        update_region_cache: false,
     }
 }
 
@@ -62,6 +63,7 @@ fn make_test_organize_all_args(input: PathBuf) -> OrganizeAllArgs {
         locations_file: None,
         min_confidence: 0.65,
         min_detect: 0.25,
+        update_region_cache: false,
     }
 }
 

@@ -187,6 +187,7 @@ pub fn build_inference_command(
     output_file: &Path,
     min_detect: f32,
     geo_prior_weight: f32,
+    region_cache_dir: Option<&Path>,
 ) -> std::process::Command {
     let mut cmd = std::process::Command::new("uv");
     cmd.args([
@@ -213,6 +214,9 @@ pub fn build_inference_command(
         ("TRANSFORMERS_VERBOSITY", "error"),
         ("HF_HUB_DISABLE_SYMLINKS_WARNING", "1"),
     ]);
+    if let Some(dir) = region_cache_dir {
+        cmd.env("AVICULL_REGION_CACHE_DIR", dir);
+    }
     cmd
 }
 
@@ -249,6 +253,7 @@ fn run_batch_inference(
     min_detect: f32,
     geo_prior_weight: f32,
     bundle_regions: &std::collections::HashMap<String, String>,
+    region_cache_dir: Option<&Path>,
 ) -> Result<std::collections::HashMap<String, ClassifiedBundleItem>> {
     let infer_script = crate::classifier::resolve_inference_script()?;
     let embeddings_file = models_dir.join("species_embeddings.safetensors");
@@ -293,6 +298,7 @@ fn run_batch_inference(
         &output_file,
         min_detect,
         geo_prior_weight,
+        region_cache_dir,
     )
     .stdout(std::process::Stdio::null())
     .stderr(std::process::Stdio::piped())
@@ -477,6 +483,225 @@ fn run_fallback_parallel_classification(
             (bundle.bundle_id.clone(), item)
         })
         .collect()
+}
+
+/// Returns `true` when the recorded directory signature and run mode match the current directory.
+///
+/// Used to short-circuit organize runs that would find nothing new.
+fn directory_signature_matches(db: &crate::db::ManifestDb, args: &OrganizeArgs) -> bool {
+    let Ok(Some(saved_sig)) = db.get_directory_sync_state(".") else {
+        return false;
+    };
+    let Ok(current_sig) = crate::scanner::probe::compute_directory_signature(&args.input) else {
+        return false;
+    };
+    let mode_matches = db
+        .get_latest_run_mode()
+        .unwrap_or(None)
+        .is_none_or(|m| m == args.mode);
+    current_sig == saved_sig && mode_matches
+}
+
+/// Resolves the region code for `bundle` for region-cache purposes only.
+///
+/// Prefers the location resolution, then the persisted bundle/directory locations, then the
+/// gazetteer match within 300 km of the bundle's own GPS. Never written back: the bio priors keep
+/// their existing provenance rules.
+fn regions_for_bundle(
+    bundle: &AssetBundle,
+    bundle_regions: &std::collections::HashMap<String, String>,
+    gazetteer: &GazetteerEngine,
+    db: &crate::db::ManifestDb,
+) -> Option<String> {
+    if let Some(region) = bundle_regions
+        .get(&bundle.bundle_id)
+        .filter(|r| !r.is_empty())
+    {
+        return Some(region.clone());
+    }
+    let relative = bundle
+        .relative_path
+        .as_deref()
+        .unwrap_or(&bundle.primary_image);
+    let persisted = db
+        .get_bundle_location(&bundle.bundle_id)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            db.get_hierarchical_directory_location(relative)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| {
+            db.get_directory_location(&bundle.trip_folder_name)
+                .ok()
+                .flatten()
+        });
+    if let Some(region) = persisted
+        .map(|loc| loc.region_code)
+        .filter(|r| !r.is_empty())
+    {
+        return Some(region);
+    }
+    let coords = bundle.gps_coords?;
+    gazetteer
+        .find_nearest(coords.latitude, coords.longitude, Some(300.0))
+        .map(|(entry, _dist)| entry.region_code.clone())
+        .filter(|r| !r.is_empty())
+}
+
+/// Region lookup keyed by bundle id, including bundles that are not being reclassified.
+pub type TripRegionMap = std::collections::HashMap<String, String>;
+
+/// Per-run region refresh inputs and the regions they cover.
+///
+/// Region codes only steer the region cache and the embedded checklists; they are never written
+/// back to bundle decisions.
+pub struct RegionCollection<'a> {
+    /// Region code for every discovered bundle (bio priors keep their own provenance rules).
+    pub regions_for: &'a TripRegionMap,
+    /// One representative coordinate per region; `0.0`/`0.0` when the region has no GPS.
+    pub representatives: std::collections::BTreeMap<String, (f64, f64)>,
+}
+
+impl<'a> RegionCollection<'a> {
+    /// Collects representative coordinates for the `selected` bundles that carry a region code.
+    #[must_use]
+    pub fn collect(selected: &[&AssetBundle], regions_for: &'a TripRegionMap) -> Self {
+        let mut representatives = std::collections::BTreeMap::new();
+        for bundle in selected {
+            let Some(region) = regions_for.get(&bundle.bundle_id).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            let coord = bundle
+                .gps_coords
+                .map_or((0.0, 0.0), |gps| (gps.latitude, gps.longitude));
+            let current = representatives.entry(region.clone()).or_insert(coord);
+            // Prefer the first finite non-zero GPS; (0,0) is only a fallback.
+            if *current == (0.0, 0.0)
+                && coord != (0.0, 0.0)
+                && coord.0.is_finite()
+                && coord.1.is_finite()
+            {
+                *current = coord;
+            }
+        }
+        Self {
+            regions_for,
+            representatives,
+        }
+    }
+
+    /// Region codes (sorted) without a fresh live cache entry under `models_dir`.
+    #[must_use]
+    pub fn due_regions(&self, models_dir: &Path) -> Vec<String> {
+        self.representatives
+            .keys()
+            .filter(|region| {
+                let cached = crate::classifier::load_cached_region(
+                    &crate::classifier::region_cache_path(models_dir, region),
+                );
+                !crate::classifier::is_region_cache_fresh_ensure_static(cached)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `seed` plus every region sharing a trip folder with it, sorted.
+    #[must_use]
+    pub fn sibling_regions(&self, seed: &[String]) -> Vec<String> {
+        let families: std::collections::BTreeSet<&String> = seed
+            .iter()
+            .filter_map(|id| self.regions_for.get(id))
+            .collect();
+        let mut out: std::collections::BTreeSet<String> = seed.iter().cloned().collect();
+        for (id, family) in self.regions_for {
+            if families.contains(family) {
+                out.insert(id.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Regions to refresh, in order and capped at [`crate::classifier::REGION_FETCH_MAX_PER_RUN`].
+    ///
+    /// `--update-region-cache` refreshes every region uncapped. Otherwise due regions come first,
+    /// then their trip-folder siblings, then other regions until the cap; an all-fresh set
+    /// refreshes nothing.
+    #[must_use]
+    pub fn plan(&self, models_dir: &Path, args: &OrganizeArgs) -> Vec<String> {
+        if args.update_region_cache {
+            return self.representatives.keys().cloned().collect();
+        }
+        let cap = crate::classifier::REGION_FETCH_MAX_PER_RUN;
+        let due = self.due_regions(models_dir);
+        let mut budgeted = self.sibling_regions(&due);
+        for region in self.representatives.keys() {
+            if budgeted.len() >= cap {
+                break;
+            }
+            if !budgeted.contains(region) {
+                budgeted.push(region.clone());
+            }
+        }
+        budgeted.truncate(cap);
+        budgeted
+    }
+}
+
+/// Chooses the region codes to refresh and refreshes their checklists.
+///
+/// Prints the eBird hint once when no API key is set and returns `models_dir/region_cache` for
+/// `infer.py`. Selection and budgeting live in [`RegionCollection::plan`]. Prints one
+/// summary line per run (`fetched/skipped-fresh/failed/over-cap`) so the 15-region cap
+/// truncation is never silent.
+fn refresh_region_checklists(
+    args: &OrganizeArgs,
+    models_dir: Option<&Path>,
+    selected: &[&AssetBundle],
+    regions_for: &TripRegionMap,
+) -> Option<PathBuf> {
+    let models_dir = models_dir?;
+    let collection = RegionCollection::collect(selected, regions_for);
+    if collection.representatives.is_empty() {
+        println!(
+            "[avicull] {}",
+            crate::classifier::RegionRefreshSummary::default().line()
+        );
+        return Some(crate::classifier::region_cache_dir(models_dir));
+    }
+
+    if std::env::var("EBIRD_API_KEY").is_err() {
+        println!(
+            "[avicull] Note: set EBIRD_API_KEY to fetch live eBird regional bird lists; using bundled checklist for birds."
+        );
+    }
+
+    let planned = collection.plan(models_dir, args);
+    let mut summary = crate::classifier::RegionRefreshSummary {
+        over_cap: collection
+            .representatives
+            .len()
+            .saturating_sub(planned.len()),
+        ..crate::classifier::RegionRefreshSummary::default()
+    };
+    for region in &planned {
+        if let Some((lat, lng)) = collection.representatives.get(region) {
+            let (_, outcome) = crate::classifier::ensure_region_checklist_outcome(
+                region,
+                *lat,
+                *lng,
+                models_dir,
+                args.update_region_cache,
+                crate::classifier::REGION_CACHE_TTL_SECS,
+                None,
+            );
+            summary.record(outcome);
+        }
+    }
+    println!("[avicull] {}", summary.line());
+
+    Some(crate::classifier::region_cache_dir(models_dir))
 }
 
 /// Resolves the models directory from user flag, local workspace, or global cache, prompting if interactive.
@@ -665,24 +890,20 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         return Ok(());
     }
 
+    // `--update-region-cache` deliberately falls through so the refresh below runs for every
+    // bundle; the manifest, catalog and directory signature are still rewritten by normal flow.
     let catalog_path = operating_root.join(DEFAULT_CATALOG_FILENAME);
-    if !args.force && !args.reclassify && catalog_path.exists() {
-        if let Ok(Some(saved_sig)) = db.get_directory_sync_state(".") {
-            if let Ok(current_sig) = crate::scanner::probe::compute_directory_signature(&args.input)
-            {
-                let mode_matches = db
-                    .get_latest_run_mode()
-                    .unwrap_or(None)
-                    .is_none_or(|m| m == args.mode);
-                if current_sig == saved_sig && mode_matches {
-                    println!(
-                        "⚡ Directory '{}' is already up to date (unchanged signature). Skipping.",
-                        args.input.display()
-                    );
-                    return Ok(());
-                }
-            }
-        }
+    if !args.force
+        && !args.reclassify
+        && !args.update_region_cache
+        && catalog_path.exists()
+        && directory_signature_matches(&db, args)
+    {
+        println!(
+            "⚡ Directory '{}' is already up to date (unchanged signature). Skipping.",
+            args.input.display()
+        );
+        return Ok(());
     }
 
     // Discover and import child manifests from subdirectories if any exist
@@ -922,6 +1143,17 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         }
     }
 
+    // Regions keyed by bundle id for every discovered bundle. Bio priors still use `bundle_regions`
+    // only; this map exists so region refreshes are neither confined to new bundles nor to the
+    // EXIF-less ones the gazetteer pass above walks.
+    let regions_for_all_bundles: std::collections::HashMap<String, String> = all_discovered
+        .iter()
+        .filter_map(|bundle| {
+            regions_for_bundle(bundle, &bundle_regions, &gazetteer_engine, &db)
+                .map(|r| (bundle.bundle_id.clone(), r))
+        })
+        .collect();
+
     // Reconcile any manual filesystem moves in the output directory (hierarchy mode)
     if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy
         && operating_root.exists()
@@ -999,6 +1231,27 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         None => true,
     };
 
+    // A forced region refresh must fetch even on a fully cached trip (the Ranthambore
+    // scenario): run it before the early return, covering every discovered bundle's
+    // region. Classification is not re-run; catalog regeneration below stays.
+    let pre_refresh_models_dir =
+        resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let mut region_cache_directory: Option<PathBuf> = None;
+    if args.update_region_cache {
+        let all_selected: Vec<&AssetBundle> = all_discovered.iter().collect();
+        region_cache_directory = refresh_region_checklists(
+            args,
+            pre_refresh_models_dir.as_deref(),
+            &all_selected,
+            &regions_for_all_bundles,
+        );
+        if new_bundles.is_empty() && !existing_bundle_map.is_empty() && mode_matches {
+            println!(
+                "[avicull] Region cache refreshed; cached bundles were not reclassified. Pair with --reclassify to relabel cached bundles using the refreshed lists."
+            );
+        }
+    }
+
     if !existing_bundle_map.is_empty() && new_bundles.is_empty() && mode_matches {
         let trip_name = args
             .input
@@ -1038,7 +1291,28 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         return Ok(());
     }
 
-    let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let models_dir = pre_refresh_models_dir;
+
+    // Forces refresh every region; otherwise only the regions of the bundles about to classify.
+    // The forced case already refreshed above (before the fully-cached early return).
+    let selected: Vec<&AssetBundle> = if args.update_region_cache {
+        all_discovered.iter().collect()
+    } else {
+        let new_ids: std::collections::HashSet<&str> =
+            new_bundles.iter().map(|b| b.bundle_id.as_str()).collect();
+        all_discovered
+            .iter()
+            .filter(|bundle| new_ids.contains(bundle.bundle_id.as_str()))
+            .collect()
+    };
+    let region_cache_directory = region_cache_directory.or_else(|| {
+        refresh_region_checklists(
+            args,
+            models_dir.as_deref(),
+            &selected,
+            &regions_for_all_bundles,
+        )
+    });
 
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
 
@@ -1156,6 +1430,7 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
                     args.min_detect,
                     args.geo_prior_weight,
                     &bundle_regions,
+                    region_cache_directory.as_deref(),
                 ) {
                     Ok(res) => res,
                     Err(e) => {
@@ -1596,6 +1871,24 @@ pub fn reclassify_from_cached_embeddings(
         existing_records.len()
     );
 
+    // Fast reclassification must not silently ignore refreshed geographic priors:
+    // `--update-region-cache` (or a stale cache) has to re-rank stored visual
+    // probabilities under the current lists. Per documented precedence
+    // (CODING_STANDARDS.md §Reclassification Precedence) this entry point is only
+    // reached via explicit `--reclassify`, which resets user overrides — surface
+    // that loudly instead of clobbering silently.
+    let fast_models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let fast_checklists = fast_prior_checklists(fast_models_dir.as_deref(), args);
+    let override_count = existing_records
+        .iter()
+        .filter(|(dec, _)| dec.is_user_override)
+        .count();
+    if override_count > 0 {
+        println!(
+            "[avicull] Fast reclassification will reset {override_count} user override(s) (--reclassify semantics); run without --reclassify to preserve them."
+        );
+    }
+
     // Retrieve stored visual embeddings
     let queried_decisions = db.query_decisions().unwrap_or_default();
     let mut embedding_map: std::collections::HashMap<String, Vec<f32>> =
@@ -1606,11 +1899,25 @@ pub fn reclassify_from_cached_embeddings(
         }
     }
 
-    // Build intermediate ClassifiedBundleItem structures
+    // Build intermediate ClassifiedBundleItem structures. Override bundles are
+    // re-scored here because explicit --reclassify is a full reset (documented
+    // precedence); the loud warning above makes that visible. Other bundles get
+    // stored visual probabilities fused with the refreshed prior.
     let mut classified_items = Vec::with_capacity(existing_records.len());
     for (dec, bundle) in &existing_records {
-        let posteriors: Vec<(String, f32)> = dec
-            .top_predictions
+        let mut reranked = dec.top_predictions.clone();
+        apply_refreshed_prior_to_predictions(
+            &mut reranked,
+            bundle,
+            &fast_checklists,
+            args.geo_prior_weight,
+        );
+        reranked.sort_by(|a, b| {
+            b.combined_score
+                .partial_cmp(&a.combined_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let posteriors: Vec<(String, f32)> = reranked
             .iter()
             .map(|p| (p.taxon_id.clone(), p.combined_score))
             .collect();
@@ -1626,7 +1933,7 @@ pub fn reclassify_from_cached_embeddings(
             detection_confidence: dec.detection_confidence,
             bbox_norm: dec.bbox_xyxy_norm,
             embedding: emb,
-            top_predictions: dec.top_predictions.clone(),
+            top_predictions: reranked,
             posteriors,
         });
     }
@@ -1693,4 +2000,162 @@ pub fn reclassify_from_cached_embeddings(
     println!("✓ Done! Confirmed: {confirmed}, Needs Review: {review}, No Bird: {no_bird}.");
 
     Ok(())
+}
+
+/// Loads the checklist map used by fast reclassification: embedded static lists
+/// overlaid with any fresh dynamic region-cache files under `models_dir`.
+///
+/// When `args.update_region_cache` is set, each region present in the trip is
+/// first refreshed via [`crate::classifier::ensure_region_checklist_outcome`]
+/// (explicit coords from the gazetteer lookup in `args.location`, else `None`
+/// coords which still allow the eBird/static legs). Failures degrade to the
+/// static lists instead of aborting the re-score.
+///
+/// # Arguments
+/// * `models_dir` - Resolved models directory containing `region_cache/`, if any.
+/// * `args` - Organize arguments (`update_region_cache`, `no_prompt`).
+///
+/// # Returns
+/// Region code → taxon-id sets (static ∪ fresh cache).
+#[must_use]
+pub fn fast_prior_checklists(
+    models_dir: Option<&Path>,
+    args: &crate::types::OrganizeArgs,
+) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
+    if args.update_region_cache {
+        if let Some(dir) = models_dir {
+            let engine =
+                crate::location::gazetteer::GazetteerEngine::load_embedded().unwrap_or_default();
+            let coord = args.location.as_deref().and_then(|loc| {
+                crate::location::resolver::resolve_from_override(loc, &engine)
+                    .map(|r| (r.latitude, r.longitude))
+            });
+            let (lat, lng) = coord.unwrap_or((0.0, 0.0));
+            for region in crate::classifier::EMBEDDED_REGIONAL_CHECKLISTS.keys() {
+                let _ = crate::classifier::ensure_region_checklist_outcome(
+                    region,
+                    lat,
+                    lng,
+                    dir,
+                    true,
+                    crate::classifier::REGION_CACHE_TTL_SECS,
+                    None,
+                );
+            }
+            println!(
+                "[avicull] Region cache refresh requested; re-ranking stored posteriors under refreshed priors."
+            );
+        }
+    }
+    let mut checklists = crate::classifier::load_embedded_regional_checklists();
+    if let Some(dir) = models_dir {
+        let cache_dir = crate::classifier::region_cache_dir(dir);
+        if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().is_none_or(|e| e != "json") {
+                    continue;
+                }
+                if let Some(cached) = crate::classifier::load_cached_region(&path).filter(|c| {
+                    c.source != crate::classifier::REGION_SOURCE_STATIC
+                        && crate::classifier::is_region_cache_fresh_ensure_static(Some(c.clone()))
+                }) {
+                    checklists
+                        .entry(cached.region_code)
+                        .or_default()
+                        .extend(cached.taxon_ids);
+                }
+            }
+        }
+    }
+    checklists
+}
+
+/// Re-fuses stored visual probabilities with current regional priors (fast path).
+///
+/// For each prediction the stored `visual_prob` is multiplied by
+/// `get_regional_prior_multiplier(region, taxon, category, checklists)`
+/// raised to `geo_prior_weight`, then the top-5 set is renormalised to the
+/// stored combined mass so score calibration (and therefore routing tiers
+/// downstream in burst consensus) stays comparable to a fresh inference.
+/// Bundles without a resolvable region keep their stored scores verbatim.
+///
+/// # Arguments
+/// * `predictions` - Stored top-5 predictions (mutated in place).
+/// * `bundle` - Bundle carrying `gps_coords`/`trip_folder_name` for region lookup.
+/// * `checklists` - Static ∪ fresh-cache checklist map.
+/// * `geo_weight` - Prior exponent $\alpha$ (`args.geo_prior_weight`).
+pub fn apply_refreshed_prior_to_predictions(
+    predictions: &mut [crate::types::SpeciesPrediction],
+    bundle: &AssetBundle,
+    checklists: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    geo_weight: f32,
+) {
+    let region = bundle_region_code(bundle);
+    let Some(region) = region else {
+        return;
+    };
+    if !checklists.contains_key(&region) {
+        return;
+    }
+    let stored_mass: f32 = predictions.iter().map(|p| p.combined_score).sum();
+    let mut raw: Vec<f32> = Vec::with_capacity(predictions.len());
+    for pred in predictions.iter_mut() {
+        let category = pred.category();
+        let mult = crate::classifier::get_regional_prior_multiplier(
+            Some(&region),
+            &pred.taxon_id,
+            &category,
+            checklists,
+        ) as f32;
+        pred.geo_prior = mult;
+        let factor = if geo_weight.abs() < f32::EPSILON {
+            1.0
+        } else {
+            mult.powf(geo_weight)
+        };
+        let score = pred.visual_prob * factor;
+        pred.combined_score = score;
+        raw.push(score);
+    }
+    let raw_sum: f32 = raw.iter().sum();
+    if raw_sum > 1e-12 && stored_mass > 1e-12 {
+        let scale = stored_mass / raw_sum;
+        for pred in predictions.iter_mut() {
+            pred.combined_score *= scale;
+        }
+    }
+}
+
+/// Resolves a bundle's checklist region code from its persisted location
+/// (EXIF/gazetteer coords via nearest gazetteer entry, else trip folder name).
+///
+/// # Arguments
+/// * `bundle` - Bundle whose region code is needed.
+///
+/// # Returns
+/// `Some(region_code)` such as `"IN-RJ"`, or `None` when unresolvable.
+#[must_use]
+pub fn bundle_region_code(bundle: &AssetBundle) -> Option<String> {
+    if let Some(name) = bundle.resolved_location_name.as_deref() {
+        if let Ok(engine) = crate::location::gazetteer::GazetteerEngine::get_embedded() {
+            if let Some(matches) = engine.search(name, 1).first() {
+                if !matches.0.region_code.is_empty() {
+                    return Some(matches.0.region_code.clone());
+                }
+            }
+        }
+    }
+    if let Some(coords) = bundle.gps_coords {
+        if let Ok(engine) = crate::location::gazetteer::GazetteerEngine::get_embedded() {
+            if let Some((entry, _)) =
+                engine.find_nearest(coords.latitude, coords.longitude, Some(300.0))
+            {
+                if !entry.region_code.is_empty() {
+                    return Some(entry.region_code.clone());
+                }
+            }
+        }
+    }
+    None
 }

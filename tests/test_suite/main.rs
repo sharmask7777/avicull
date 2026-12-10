@@ -73,6 +73,7 @@ mod test_preview_extractor;
 mod test_property_invariants;
 mod test_reclassify_unclassified_bundles;
 mod test_reconcile_moves;
+mod test_region_cache;
 mod test_regional_prior;
 mod test_remote_cache;
 mod test_remote_opendal;

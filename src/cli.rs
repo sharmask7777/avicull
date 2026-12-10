@@ -280,6 +280,10 @@ pub struct ReclassifyArgs {
     /// Enable verbose progress output
     #[arg(short, long, default_value_t = false)]
     pub verbose: bool,
+
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
+    #[arg(long, default_value_t = false)]
+    pub update_region_cache: bool,
 }
 
 impl From<ReclassifyArgs> for OrganizeArgs {
@@ -307,6 +311,7 @@ impl From<ReclassifyArgs> for OrganizeArgs {
             no_prompt: args.no_prompt,
             max_cache_size: "5GB".to_string(),
             verbose: args.verbose,
+            update_region_cache: args.update_region_cache,
         }
     }
 }

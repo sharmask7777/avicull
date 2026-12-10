@@ -131,7 +131,13 @@ impl HelpTopic {
                     - Extracts hardware GPS from EXIF tags.\n\
                     - If GPS is absent, extracts location tokens from directory paths and queries\n\
                       the embedded offline gazetteer to resolve geographic coordinates.\n\
-                    - Applies eBird regional species checklists as Bayesian priors.\n\n\
+                    - Applies eBird regional species checklists as Bayesian priors.\n\
+                    - Checklists are fetched lazily (eBird + iNaturalist), cached 90 days under\n\
+                      ~/.cache/avicull/models/region_cache/; '--update-region-cache' forces a refresh and\n\
+                      the bundled static checklist is the offline fallback (EBIRD_API_KEY is optional).\n\
+                      Pair '--update-region-cache' with '--reclassify --reclassify-mode forced' to relabel cached bundles;\n\
+                      a refresh alone only updates the cache files. Fast '--reclassify' re-ranks stored\n\
+                      visual probabilities under refreshed priors but resets user overrides.\n\n\
                  3. YOLO11 Bird Detection & BioCLIP Classification:\n\
                     - Cropped bird detections are scored against 11,167 eBird species.\n\
                     - Bayesian visual + regional posterior combines visual confidence with regional priors.\n\n\

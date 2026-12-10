@@ -285,6 +285,18 @@ impl AssetCategory {
         }
     }
 
+    /// Returns whether this category denotes a biological taxon subject to regional occurrence priors.
+    ///
+    /// True for [`Self::Bird`], [`Self::Mammalia`], [`Self::Insecta`], [`Self::Reptilia`], and
+    /// [`Self::Amphibia`]; false for photographic genres and [`Self::NoSubjectDetected`].
+    #[must_use]
+    pub fn is_biological(&self) -> bool {
+        matches!(
+            self,
+            Self::Bird | Self::Mammalia | Self::Insecta | Self::Reptilia | Self::Amphibia
+        )
+    }
+
     /// Resolves an asset category from an assigned species or entity slug.
     ///
     /// # Arguments
@@ -1058,6 +1070,10 @@ pub struct OrganizeArgs {
     /// Enable verbose progress output
     #[arg(short, long, default_value_t = false)]
     pub verbose: bool,
+
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
+    #[arg(long, default_value_t = false)]
+    pub update_region_cache: bool,
 }
 
 /// Arguments for the `organize-all` batch subcommand.
@@ -1126,6 +1142,10 @@ pub struct OrganizeAllArgs {
     /// YOLO11 bird detection confidence floor (default: 0.25)
     #[arg(long, default_value_t = 0.25)]
     pub min_detect: f32,
+
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
+    #[arg(long, default_value_t = false)]
+    pub update_region_cache: bool,
 }
 
 /// Arguments for the `render-catalog` (alias `catalog`) standalone view generator subcommand.

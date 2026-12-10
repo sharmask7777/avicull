@@ -3,9 +3,31 @@ use avicull::types::*;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
+
+fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let dst = host.join("models_copy");
+    std::fs::create_dir_all(&dst).unwrap();
+    let mut stack = vec![src_root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
+            let to = dst.join(&rel);
+            if from.is_dir() {
+                std::fs::create_dir_all(&to).unwrap();
+                stack.push(from);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    dst
+}
 
 #[test]
 fn test_cli_correct_subcommand_updates_manifest_and_hardlink() {
@@ -28,7 +50,7 @@ fn test_cli_correct_subcommand_updates_manifest_and_hardlink() {
     let src_meta = fs::metadata(&photo).unwrap();
     let src_ino = src_meta.ino();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Run avicull organize in hierarchy mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -156,7 +178,7 @@ fn test_cli_correct_preserves_override_on_subsequent_organize_rerun() {
         .write_all(b"JPEG DSC_0002 DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Initial organize
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -247,7 +269,7 @@ fn test_cli_correct_nonexistent_file_exits_with_error() {
     let photo = input_dir.join("DSC_0001.JPG");
     File::create(&photo).unwrap().write_all(b"JPEG").unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // Organize
     Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -308,7 +330,7 @@ fn test_cli_correct_inplace_mode_updates_manifest_and_renames() {
         .write_all(b"<xmp>DSC_0005 SIDECAR</xmp>")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Initial organize in in-place mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -404,7 +426,7 @@ fn test_cli_correct_inplace_rename_mode() {
     File::create(&f1).unwrap().write_all(b"JPEG DATA").unwrap();
     File::create(&s1).unwrap().write_all(b"XMP DATA").unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Initial organize in in-place-rename mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -512,7 +534,7 @@ fn test_cli_correct_ambiguous_file_fails_with_choices() {
         .write_all(b"JPEG DSC_0001 TRIP 2")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in hierarchy mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -629,7 +651,7 @@ fn test_cli_correct_duplicate_stem_across_subdirectories_in_place_mode() {
         .write_all(b"JPEG DUBARE 19 TRIP 2")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in default in-place mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -754,7 +776,7 @@ fn test_cli_correct_does_not_falsely_match_prefix_stem_photo() {
         .write_all(b"JPEG DUBARE NUM 19")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in-place
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -834,7 +856,7 @@ fn test_cli_correct_root_file_disambiguation_with_dot_slash() {
         .write_all(b"JPEG SUB PHOTO")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in-place
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1007,7 +1029,7 @@ fn test_cli_correct_nonexistent_file_in_renamed_subdirectory_returns_not_found()
         .write_all(b"JPEG DATA 2")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // Organize in in-place-rename mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1111,7 +1133,7 @@ fn test_cli_correct_burst_propagation() {
     let ino2 = fs::metadata(&photo2).unwrap().ino();
     let ino3 = fs::metadata(&photo3).unwrap().ino();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in hierarchy mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1277,7 +1299,7 @@ fn test_cli_correct_burst_not_propagated_without_flag_in_non_interactive() {
     File::create(&photo1).unwrap().write_all(b"JPEG 1").unwrap();
     File::create(&photo2).unwrap().write_all(b"JPEG 2").unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
@@ -1358,7 +1380,7 @@ fn test_cli_correct_burst_propagation_inplace_mode() {
         .write_all(b"XMP 2")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
@@ -1473,7 +1495,7 @@ fn test_cli_correct_fuzzy_species_matching() {
         .write_all(b"JPEG DSC_0001 DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in hierarchy mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1584,7 +1606,7 @@ fn test_cli_correct_evicts_renamed_file_if_dataless() {
         .write_all(b"JPEG DSC_0099 DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in in-place mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1638,7 +1660,7 @@ fn test_cli_correct_no_bird_detected_variants() {
         .write_all(b"JPEG 20")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
@@ -1765,7 +1787,7 @@ fn test_cli_correct_subcommand_overrides_category_and_species_simultaneously() {
     let src_meta = fs::metadata(&photo).unwrap();
     let src_ino = src_meta.ino();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Organize in hierarchy mode initially
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1861,7 +1883,7 @@ fn test_cli_correct_without_input_flag_resolves_root_not_avicull_dir() {
         .write_all(b"JPEG IMG_0100 TEST DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // 1. Run avicull organize in in-place mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))

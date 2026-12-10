@@ -22,13 +22,15 @@
 //! ## Regional Checklist Attenuation
 //!
 //! When a trip or image is mapped to a specific ISO 3166-2 regional checklist code (e.g. `"IN-RJ"` for Rajasthan, India),
-//! non-occurring taxa are penalized by a multiplier of $10^{-3}$ ($0.001$), while native species retain a neutral $1.0\times$ multiplier.
+//! any biological taxon (bird, mammal, insect, reptile, amphibian) absent from that region's checklist receives a soft
+//! $0.05\times$ multiplier, while listed taxa and photographic genres (scenery, architecture, portrait, abstract) keep
+//! a neutral $1.0\times$ multiplier. Missing or unrecognized regions are always neutral.
 
 pub use crate::types::TaxonPrediction;
 use crate::types::{AssetCategory, GpsCoordinate, SpeciesPrediction};
 use anyhow::Result;
 use image::DynamicImage;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -256,24 +258,750 @@ pub fn load_embedded_regional_checklists() -> HashMap<String, HashSet<String>> {
 pub static EMBEDDED_REGIONAL_CHECKLISTS: LazyLock<HashMap<String, HashSet<String>>> =
     LazyLock::new(load_embedded_regional_checklists);
 
-/// Calculates the regional checklist prior multiplier for a taxon.
+/// Time-to-live in seconds (90 days) for a dynamically fetched region checklist cache entry.
+pub const REGION_CACHE_TTL_SECS: u64 = 90 * 86400;
+
+/// A cached regional checklist entry fetched from a remote taxonomy source.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RegionCacheEntry {
+    /// ISO 3166-2 region code the checklist applies to (e.g. `"IN-RJ"`).
+    pub region_code: String,
+    /// Taxon IDs documented on the region's checklist.
+    pub taxon_ids: Vec<String>,
+    /// Provenance of the entry (e.g. `"merged"`, `"remote"`).
+    pub source: String,
+    /// Unix timestamp (seconds) when the entry was fetched.
+    pub fetched_at_unix_secs: u64,
+}
+
+/// Returns the directory holding dynamically cached region checklists under `models_dir`.
+pub fn region_cache_dir(models_dir: &Path) -> PathBuf {
+    models_dir.join("region_cache")
+}
+
+/// Returns the cache file path for a specific `region` code under `models_dir`.
+pub fn region_cache_path(models_dir: &Path, region: &str) -> PathBuf {
+    region_cache_dir(models_dir).join(format!("{region}.json"))
+}
+
+/// Returns `true` if the cache file at `path` parses and its age is strictly below `ttl_secs`
+/// relative to `now` (Unix seconds).
+pub fn is_region_cache_fresh(path: &Path, ttl_secs: u64, now: u64) -> bool {
+    match load_cached_region(path) {
+        Some(entry) => now.saturating_sub(entry.fetched_at_unix_secs) < ttl_secs,
+        None => false,
+    }
+}
+
+/// Loads a cached region checklist entry from `path`.
+///
+/// Returns `None` if the file is missing, unreadable, or malformed.
+pub fn load_cached_region(path: &Path) -> Option<RegionCacheEntry> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&contents).ok()
+}
+
+/// Serialises `entry` to `path`, creating the parent directory and writing via a temp file + rename.
+///
+/// # Errors
+/// Returns an error if directory creation, serialisation, or the atomic write fails.
+pub fn write_region_cache(path: &Path, entry: &RegionCacheEntry) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path.file_name().map_or_else(
+        || "region_cache.json".to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let temp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    std::fs::write(&temp_path, serde_json::to_string(entry)?)?;
+    std::fs::rename(&temp_path, path)?;
+    Ok(())
+}
+
+/// Executes `curl` with a short-circuiting fetch policy and returns the response body.
+///
+/// Invokes `curl -sL --fail-with-body --max-time <timeout_secs> -H "User-Agent: avicull" [-H <header>...] <url>`,
+/// discarding progress output and following redirects. `--fail-with-body` makes HTTP error
+/// statuses (e.g. eBird 403 for a bad API key) fail the command instead of surfacing the
+/// error body as a parseable payload; supported by macOS curl 8.x and GNU curl >= 7.76.
+///
+/// # Arguments
+/// * `url` - Absolute HTTP(S) URL to retrieve.
+/// * `extra_headers` - Additional raw request headers such as `"X-eBirdApiToken: abc"`.
+/// * `timeout_secs` - Maximum wall-clock seconds curl may spend on the request.
+///
+/// # Returns
+/// The UTF-8 decoded response body, or `None` if `curl` cannot be spawned, exits non-zero, or echoes
+/// an empty body.
+pub fn fetch_url_text(url: &str, extra_headers: &[String], timeout_secs: u32) -> Option<String> {
+    let timeout = timeout_secs.to_string();
+    let mut args: Vec<String> = vec![
+        "-sL".to_string(),
+        "--fail-with-body".to_string(),
+        "--max-time".to_string(),
+        timeout,
+        "-H".to_string(),
+        "User-Agent: avicull".to_string(),
+    ];
+    for header in extra_headers {
+        args.push("-H".to_string());
+        args.push(header.clone());
+    }
+    args.push(url.to_string());
+
+    let output = std::process::Command::new("curl")
+        .args(&args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if body.is_empty() {
+        None
+    } else {
+        Some(body)
+    }
+}
+
+/// Parses an eBird `product/spplist` response into a sorted, de-duplicated list of taxon codes.
+///
+/// # Arguments
+/// * `json_text` - Raw JSON array of eBird species codes (e.g. `["crseag1","brakit1"]`).
+///
+/// # Returns
+/// Sorted species codes, or an empty vector if the payload is not a JSON string array.
+pub fn parse_ebird_spplist(json_text: &str) -> Vec<String> {
+    let parsed: Vec<String> = serde_json::from_str(json_text).unwrap_or_default();
+    let mut codes = parsed;
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// Parses an iNaturalist `observations/species_counts` response into scientific names.
+///
+/// Extracts `results[].taxon.name`, preserving API order and skipping entries without a name.
+///
+/// # Arguments
+/// * `json_text` - Raw JSON response body.
+///
+/// # Returns
+/// Scientific names in response order, or an empty vector if the payload is malformed.
+pub fn parse_inat_species_counts(json_text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json_text) else {
+        return Vec::new();
+    };
+    value
+        .get("results")
+        .and_then(|r| r.as_array())
+        .map_or_else(Vec::new, |results| {
+            results
+                .iter()
+                .filter_map(|item| item.get("taxon")?.get("name")?.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+/// Fetches the eBird species checklist for an ISO 3166-2 `region`.
+///
+/// # Arguments
+/// * `region` - eBird region code (e.g. `"IN-RJ"`).
+/// * `api_key` - eBird API token sent as the `X-eBirdApiToken` header.
+/// * `timeout_secs` - Maximum request duration in seconds.
+///
+/// # Returns
+/// Sorted taxon codes (possibly empty when the region has no documented species), or `None` when
+/// `api_key` is empty or the request fails.
+pub fn fetch_ebird_region_checklist(
+    region: &str,
+    api_key: &str,
+    timeout_secs: u32,
+) -> Option<Vec<String>> {
+    if api_key.is_empty() {
+        return None;
+    }
+    let url = format!("https://api.ebird.org/v2/product/spplist/{region}");
+    let headers = [format!("X-eBirdApiToken: {api_key}")];
+    let body = fetch_url_text(&url, &headers, timeout_secs)?;
+    Some(parse_ebird_spplist(&body))
+}
+
+/// Fetches research-grade iNaturalist species observations around a coordinate.
+///
+/// Pages through `observations/species_counts` within a 50 km radius until `total_results` implies
+/// no further pages. Pagination also stops on any page failure, on an empty first page, and after
+/// two consecutive pages that yield no names (runaway guard). Names collected so far are returned
+/// when stopping early.
+///
+/// # Arguments
+/// * `lat` - WGS84 latitude in decimal degrees.
+/// * `lng` - WGS84 longitude in decimal degrees.
+/// * `taxon_id` - iNaturalist ancestor taxon id restricting the query (e.g. `"3"` for Aves).
+/// * `timeout_secs` - Maximum duration in seconds for each page request.
+///
+/// # Returns
+/// Deduplicated scientific names in retrieval order; empty if the first page fails.
+pub fn fetch_inat_species_names(
+    lat: f64,
+    lng: f64,
+    taxon_id: u32,
+    timeout_secs: u32,
+) -> Vec<String> {
+    fetch_inat_species_names_guarded_checked(lat, lng, taxon_id, timeout_secs, true).0
+}
+
+/// Body of [`fetch_inat_species_names`]; `use_gateway` consults the per-process reachability
+/// gate (disabled for the probe itself). Returns `(names, page_failed)` where `page_failed`
+/// is true only when a page request could not be completed (gateway closed or curl failure);
+/// a legitimately empty/`total_results=0` first page is a successful empty response, not a failure.
+fn fetch_inat_species_names_guarded_checked(
+    lat: f64,
+    lng: f64,
+    taxon_id: u32,
+    timeout_secs: u32,
+    use_gateway: bool,
+) -> (Vec<String>, bool) {
+    const PER_PAGE: u64 = 200;
+    if use_gateway && !inat_gateway_open() {
+        return (Vec::new(), true);
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut page = 1u64;
+    let mut empty_pages = 0u8;
+    let mut page_failed = false;
+    loop {
+        let url = format!(
+            "https://api.inaturalist.org/v1/observations/species_counts?lat={lat}&lng={lng}\
+             &radius=50&taxon_id={taxon_id}&quality_grade=research&per_page={PER_PAGE}&page={page}"
+        );
+        let Some(body) = fetch_url_text(&url, &[], timeout_secs) else {
+            page_failed = true;
+            break;
+        };
+        let total_pages = inat_total_pages(&body);
+        let page_names = parse_inat_species_counts(&body);
+        names.extend(page_names);
+        if names.is_empty() && page == 1 {
+            break;
+        }
+        if page >= total_pages {
+            break;
+        }
+        page += 1;
+        if names.is_empty() {
+            empty_pages = empty_pages.saturating_add(1);
+            if empty_pages > 1 {
+                break;
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    (names, page_failed)
+}
+
+/// Locks the process-wide iNaturalist reachability gate.
+fn inat_gate() -> std::sync::MutexGuard<'static, InatReach> {
+    INAT_REACHABILITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Returns `true` when iNaturalist lookups should be attempted.
+///
+/// The first call probes iNaturalist once (single 3 s request) and latches the result for the
+/// rest of the process, so a dead network costs at most one short probe per run instead of a
+/// timeout per source per region.
+pub fn inat_gateway_open() -> bool {
+    if let InatReach::Unreachable = *inat_gate() {
+        return false;
+    }
+    let mut state = inat_gate();
+    if let InatReach::Unknown = *state {
+        *state = if fetch_url_text(INAT_PROBE_URL, &[], INAT_PROBE_TIMEOUT_SECS).is_some() {
+            InatReach::Reachable
+        } else {
+            InatReach::Unreachable
+        };
+    }
+    !matches!(*state, InatReach::Unreachable)
+}
+
+/// Test-only twin of [`inat_gateway_open`] with an injected first-probe result.
+pub fn inat_gateway_open_with(probe_reachable: bool) -> bool {
+    let mut state = inat_gate();
+    if let InatReach::Unknown = *state {
+        *state = if probe_reachable {
+            InatReach::Reachable
+        } else {
+            InatReach::Unreachable
+        };
+    }
+    !matches!(*state, InatReach::Unreachable)
+}
+
+/// Resets the process-wide iNaturalist gate (used by tests).
+pub fn reset_inat_gateway() {
+    *inat_gate() = InatReach::Unknown;
+}
+
+/// Computes the page count implied by an iNaturalist response's `total_results` field.
+///
+/// Returns at least `1` so a missing or malformed `total_results` still allows a single page.
+fn inat_total_pages(json_text: &str) -> u64 {
+    const PER_PAGE: u64 = 200;
+    let total = serde_json::from_str::<serde_json::Value>(json_text)
+        .ok()
+        .and_then(|v| v.get("total_results").and_then(serde_json::Value::as_u64))
+        .unwrap_or_default();
+    total.div_ceil(PER_PAGE).max(1)
+}
+
+/// A single taxonomy entry carrying the fields needed to resolve a scientific name to a taxon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaxonomyRecord {
+    /// Stable internal taxon identifier (e.g. `"mamm_tiger1"`).
+    pub taxon_id: String,
+    /// Taxonomic domain category (e.g. `"Mammalia"`, `"Bird"`).
+    pub category: String,
+    /// Human-readable common name.
+    pub common_name: String,
+    /// Binomial or trinomial scientific name.
+    pub scientific_name: String,
+}
+
+/// Parses the embedded taxonomy JSON into [`TaxonomyRecord`] values.
+///
+/// Records lacking a `taxon_id` or `scientific_name` are skipped. Returns an empty
+/// vector if the embedded payload fails to parse.
+pub fn load_embedded_taxonomy_records() -> Vec<TaxonomyRecord> {
+    let parsed: Vec<serde_json::Value> =
+        serde_json::from_str(crate::types::raw_taxonomy_json()).unwrap_or_default();
+    parsed
+        .into_iter()
+        .filter_map(|record| {
+            let text = |key: &str| {
+                record
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            Some(TaxonomyRecord {
+                taxon_id: text("taxon_id")?,
+                category: text("category").unwrap_or_default(),
+                common_name: text("common_name").unwrap_or_default(),
+                scientific_name: text("scientific_name")?,
+            })
+        })
+        .collect()
+}
+
+/// Normalises a scientific name: trims, collapses internal whitespace, lowercases.
+fn normalise_scientific_name(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Returns the lowercase first two whitespace-separated tokens (genus + species), if present.
+fn genus_species(name: &str) -> Option<String> {
+    let mut tokens = name.split_whitespace();
+    let genus = tokens.next()?;
+    let species = tokens.next()?;
+    Some(format!("{genus} {species}").to_lowercase())
+}
+
+/// Maps scientific names to taxon IDs using the supplied `taxonomy`.
+///
+/// Names are matched ignoring case and redundant whitespace, first on the full
+/// normalised scientific name and then on the genus + species pair (so a
+/// trinomial query matches a binomial entry and vice versa). The result is
+/// sorted and deduplicated for deterministic cache files.
+pub fn map_scientific_names_to_taxon_ids(
+    names: &[String],
+    taxonomy: &[TaxonomyRecord],
+) -> Vec<String> {
+    let mut by_full: HashMap<String, String> = HashMap::new();
+    let mut by_genus_species: HashMap<String, String> = HashMap::new();
+    for record in taxonomy {
+        let full = normalise_scientific_name(&record.scientific_name);
+        if full.is_empty() {
+            continue;
+        }
+        by_full
+            .entry(full.clone())
+            .or_insert_with(|| record.taxon_id.clone());
+        if let Some(key) = genus_species(&full) {
+            by_genus_species
+                .entry(key)
+                .or_insert_with(|| record.taxon_id.clone());
+        }
+    }
+
+    let mut matched = Vec::new();
+    for name in names {
+        let full = normalise_scientific_name(name);
+        let hit = by_full
+            .get(&full)
+            .or_else(|| genus_species(&full).and_then(|key| by_genus_species.get(&key)));
+        if let Some(taxon_id) = hit {
+            matched.push(taxon_id.clone());
+        }
+    }
+    matched.sort();
+    matched.dedup();
+    matched
+}
+
+/// Unions the static, eBird and iNaturalist sources into one sorted, de-duplicated taxon ID list.
+///
+/// # Arguments
+/// * `static_ids` - Taxon IDs from the embedded checklist for the region.
+/// * `ebird_ids` - Live eBird species codes (possibly empty when unfetched).
+/// * `inat_ids` - Live iNaturalist taxon IDs already mapped through the taxonomy.
+///
+/// # Returns
+/// The union of all three sources in ascending order. An empty union means the static subset is
+/// the whole answer and the caller must keep the entry marked as un-fetched.
+pub fn merge_region_sources(
+    static_ids: &[String],
+    ebird_ids: &[String],
+    inat_ids: &[String],
+) -> Vec<String> {
+    let union: BTreeSet<&String> = static_ids.iter().chain(ebird_ids).chain(inat_ids).collect();
+    union.into_iter().cloned().collect()
+}
+
+/// iNaturalist iconic taxon ids queried for non-avian regional checklists (Mammalia, Reptilia,
+/// Amphibia, Insecta).
+const INAT_ICONIC_TAXON_IDS: [u32; 4] = [40151, 26036, 20978, 47158];
+
+/// Per-request timeout in seconds for the remote checklist fetchers.
+const REGION_FETCH_TIMEOUT_SECS: u32 = 15;
+
+/// Short per-request timeout for the iNaturalist reachability probe.
+const INAT_PROBE_TIMEOUT_SECS: u32 = 3;
+
+/// iNaturalist probe URL: a single tiny species-count request that only checks reachability.
+const INAT_PROBE_URL: &str = "https://api.inaturalist.org/v1/observations/species_counts\
+                             ?lat=0&lng=0&radius=5&taxon_id=1&quality_grade=research&per_page=1&page=1";
+
+/// Maximum number of regions whose checklist is refreshed from the network in one run.
+///
+/// Bounds worst-case latency; remaining regions keep their static checklist. `--update-region-cache`
+/// bypasses the cap.
+pub const REGION_FETCH_MAX_PER_RUN: usize = 15;
+
+/// Outcome of the first live fetch attempt in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InatReach {
+    /// Not probed yet.
+    Unknown,
+    /// The probe reached iNaturalist.
+    Reachable,
+    /// The probe failed; remaining iNaturalist lookups are skipped (also makes retries lazy).
+    Unreachable,
+}
+
+static INAT_REACHABILITY: std::sync::Mutex<InatReach> = std::sync::Mutex::new(InatReach::Unknown);
+
+/// Provenance marker for cache entries built purely from the embedded checklist.
+pub const REGION_SOURCE_STATIC: &str = "static";
+
+/// Per-run outcome of [`ensure_region_checklist`] for the refresh summary line.
+///
+/// `Skipped` covers fresh-cache hits where no fetch ran; `Failed` covers
+/// partial-source failures that must not pin fresh (source forced static-equivalent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionRefreshOutcome {
+    /// Live fetch succeeded for every configured source.
+    Fetched,
+    /// A configured source failed; result kept in-memory but not pinned fresh.
+    Failed,
+    /// Fresh cache reused; no network fetch attempted.
+    SkippedFresh,
+}
+
+impl RegionRefreshOutcome {
+    /// Stable lowercase tag for log lines.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RegionRefreshOutcome::Fetched => "fetched",
+            RegionRefreshOutcome::Failed => "failed",
+            RegionRefreshOutcome::SkippedFresh => "skipped-fresh",
+        }
+    }
+}
+
+/// Tallies per-region refresh outcomes for the one-line-per-run summary.
+///
+/// `over_cap` regions are counted by the engine (`plan` truncation) rather than
+/// returned as [`RegionRefreshOutcome`] entries, since they were never fetched.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct RegionRefreshSummary {
+    /// Regions whose live fetch completed for every configured source.
+    pub fetched: usize,
+    /// Regions with a partial-source failure.
+    pub failed: usize,
+    /// Regions reused from a fresh cache entry without fetching.
+    pub skipped_fresh: usize,
+    /// Regions in the trip beyond the per-run fetch cap (forced refresh bypasses).
+    pub over_cap: usize,
+}
+
+impl RegionRefreshSummary {
+    /// Records one region outcome.
+    pub fn record(&mut self, outcome: RegionRefreshOutcome) {
+        match outcome {
+            RegionRefreshOutcome::Fetched => self.fetched += 1,
+            RegionRefreshOutcome::Failed => self.failed += 1,
+            RegionRefreshOutcome::SkippedFresh => self.skipped_fresh += 1,
+        }
+    }
+
+    /// One-line summary, e.g. `fetched=1 skipped-fresh=0 failed=0 over-cap=0`.
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!(
+            "region cache refresh: fetched={} skipped-fresh={} failed={} over-cap={}",
+            self.fetched, self.skipped_fresh, self.failed, self.over_cap
+        )
+    }
+}
+
+/// Returns the current Unix time in seconds, or `0` if the system clock predates the epoch.
+fn unix_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Returns the static embedded checklist for `region` as a vector, or empty when unknown.
+fn static_region_ids(region: &str) -> Vec<String> {
+    EMBEDDED_REGIONAL_CHECKLISTS
+        .get(region)
+        .map_or_else(Vec::new, |set| {
+            let mut ids: Vec<String> = set.iter().cloned().collect();
+            ids.sort();
+            ids
+        })
+}
+
+/// Returns `true` when a cached entry should be treated as stale: missing, older than `ttl_secs`, or
+/// sourced purely from the static checklist.
+///
+/// Static entries never pin a snapshot, so the next run retries the live fetchers.
+pub fn is_region_cache_fresh_ensure_static(entry: Option<RegionCacheEntry>) -> bool {
+    is_region_cache_fresh_ensure_static_at(entry, unix_now_secs(), REGION_CACHE_TTL_SECS)
+}
+
+/// Testable core of [`is_region_cache_fresh_ensure_static`] with an explicit clock and TTL.
+fn is_region_cache_fresh_ensure_static_at(
+    entry: Option<RegionCacheEntry>,
+    now: u64,
+    ttl_secs: u64,
+) -> bool {
+    match entry {
+        Some(entry) => {
+            entry.source != REGION_SOURCE_STATIC
+                && now.saturating_sub(entry.fetched_at_unix_secs) < ttl_secs
+        }
+        None => false,
+    }
+}
+
+/// Returns live non-avian taxon IDs via iNaturalist and whether any iconic-taxon
+/// request failed (including the gateway probe failing), so the caller can avoid
+/// pinning a partial result as fresh for the TTL.
+///
+/// The embedded taxonomy is only decoded when the caller already knows a checklist source is
+/// available (`needs_taxonomy`) or the gate is open, so offline runs skip the decode entirely.
+fn fetch_non_avian_ids_checked(lat: f64, lng: f64, needs_taxonomy: bool) -> (Vec<String>, bool) {
+    if !(lat.is_finite() && lng.is_finite()) || (lat == 0.0 && lng == 0.0) {
+        return (Vec::new(), false);
+    }
+    let taxonomy = if needs_taxonomy || inat_gateway_open() {
+        load_embedded_taxonomy_records()
+    } else {
+        return (Vec::new(), true);
+    };
+    fetch_inat_taxon_ids_checked(lat, lng, &taxonomy)
+}
+
+/// Resolves the eBird API key from an explicit argument or the `EBIRD_API_KEY` environment variable.
+fn resolve_ebird_api_key(explicit: Option<&str>) -> Option<String> {
+    explicit
+        .map(str::to_string)
+        .filter(|key| !key.is_empty())
+        .or_else(|| std::env::var("EBIRD_API_KEY").ok())
+        .filter(|key| !key.is_empty())
+}
+
+/// Fetches and maps the live non-avian taxon IDs for a coordinate, empty when offline or when
+/// `lat`/`lng` are not finite and non-zero. Second element is `true` when any iconic-taxon
+/// request failed, so partial live unions must not be pinned fresh.
+fn fetch_inat_taxon_ids_checked(
+    lat: f64,
+    lng: f64,
+    taxonomy: &[TaxonomyRecord],
+) -> (Vec<String>, bool) {
+    if !(lat.is_finite() && lng.is_finite()) || (lat == 0.0 && lng == 0.0) {
+        return (Vec::new(), false);
+    }
+    let mut names: Vec<String> = Vec::new();
+    let mut any_failed = false;
+    for taxon_id in INAT_ICONIC_TAXON_IDS {
+        let (page_names, failed) = fetch_inat_species_names_guarded_checked(
+            lat,
+            lng,
+            taxon_id,
+            REGION_FETCH_TIMEOUT_SECS,
+            true,
+        );
+        any_failed = any_failed || failed;
+        names.extend(page_names);
+    }
+    (
+        map_scientific_names_to_taxon_ids(&names, taxonomy),
+        any_failed,
+    )
+}
+
+/// Returns a usable checklist for `region`, refreshing the cache when stale or `force` is set.
+///
+/// A fresh, non-static cache entry is returned unchanged. Otherwise the embedded checklist is unioned
+/// with live eBird (when an API key is available) and iNaturalist (when the coordinate is usable)
+/// results; a non-empty live union is persisted to the region cache. When every source is empty or
+/// the fetch yields only the static echo, the static subset is returned with
+/// [`REGION_SOURCE_STATIC`] and nothing is written, so the next run retries the network.
+///
+/// # Arguments
+/// * `region` - ISO 3166-2 region code (e.g. `"IN-RJ"`).
+/// * `lat` - WGS84 latitude in decimal degrees; `0.0` disables the iNaturalist lookup.
+/// * `lng` - WGS84 longitude in decimal degrees; `0.0` disables the iNaturalist lookup.
+/// * `models_dir` - Directory receiving `region_cache/`.
+/// * `force` - Ignore any fresh cache entry.
+/// * `ttl_secs` - Freshness horizon in seconds for dynamically fetched entries.
+/// * `ebird_api_key` - Optional eBird token; falls back to `EBIRD_API_KEY`.
+///
+/// # Returns
+/// The checklist entry, with `source` set to `"ebird+inat"`, `"inat"` or [`REGION_SOURCE_STATIC`].
+pub fn ensure_region_checklist(
+    region: &str,
+    lat: f64,
+    lng: f64,
+    models_dir: &Path,
+    force: bool,
+    ttl_secs: u64,
+    ebird_api_key: Option<&str>,
+) -> RegionCacheEntry {
+    ensure_region_checklist_outcome(region, lat, lng, models_dir, force, ttl_secs, ebird_api_key).0
+}
+
+/// [`ensure_region_checklist`] plus the per-region outcome for the refresh summary.
+///
+/// A configured source that fails (eBird fetch error such as a 403 for a bad key, or an
+/// iNaturalist page/gateway failure) yields [`RegionRefreshOutcome::Failed`] and forces
+/// `source` to the static-equivalent marker so the entry is never pinned fresh; live
+/// results are still returned in-memory for this run.
+pub fn ensure_region_checklist_outcome(
+    region: &str,
+    lat: f64,
+    lng: f64,
+    models_dir: &Path,
+    force: bool,
+    ttl_secs: u64,
+    ebird_api_key: Option<&str>,
+) -> (RegionCacheEntry, RegionRefreshOutcome) {
+    let cache_path = region_cache_path(models_dir, region);
+    let now = unix_now_secs();
+
+    if !force {
+        let cached = load_cached_region(&cache_path);
+        let stale = is_region_cache_fresh_ensure_static_at(cached.clone(), now, ttl_secs);
+        if let (Some(entry), false) = (cached, stale) {
+            return (entry, RegionRefreshOutcome::SkippedFresh);
+        }
+    }
+
+    let static_ids = static_region_ids(region);
+    // eBird is only attempted with a configured key; a failed/absent fetch is None.
+    // A bad key must not collapse into an empty "success" that pins fresh below.
+    let ebird_key = resolve_ebird_api_key(ebird_api_key);
+    let ebird_result: Option<Vec<String>> = ebird_key
+        .as_deref()
+        .and_then(|key| fetch_ebird_region_checklist(region, key, REGION_FETCH_TIMEOUT_SECS));
+    // Configured (key present) but the fetch failed (e.g. 403 for a bad key): partial failure.
+    let ebird_failed = ebird_key.is_some() && ebird_result.is_none();
+    let ebird_ids = ebird_result.unwrap_or_default();
+    let (inat_ids, inat_failed) =
+        fetch_non_avian_ids_checked(lat, lng, !ebird_ids.is_empty() || !static_ids.is_empty());
+
+    let fetched_live = !(ebird_ids.is_empty() && inat_ids.is_empty());
+    // Never pin a partial union fresh for the TTL when a configured source failed:
+    // mark it static-equivalent (always stale) so the next run retries.
+    let partial_failure = ebird_failed || inat_failed;
+    let taxon_ids = merge_region_sources(&static_ids, &ebird_ids, &inat_ids);
+
+    let source = if partial_failure {
+        REGION_SOURCE_STATIC.to_string()
+    } else {
+        match (ebird_ids.is_empty(), inat_ids.is_empty()) {
+            (true, true) => REGION_SOURCE_STATIC.to_string(),
+            (true, false) => "inat".to_string(),
+            (false, true) => "ebird".to_string(),
+            (false, false) => "ebird+inat".to_string(),
+        }
+    };
+
+    let entry = RegionCacheEntry {
+        region_code: region.to_string(),
+        taxon_ids,
+        source,
+        fetched_at_unix_secs: now,
+    };
+
+    if fetched_live && !entry.taxon_ids.is_empty() && !partial_failure {
+        // A failed write keeps the freshly fetched entry usable for this run.
+        let _ = write_region_cache(&cache_path, &entry);
+    }
+    let outcome = if partial_failure {
+        RegionRefreshOutcome::Failed
+    } else if fetched_live {
+        RegionRefreshOutcome::Fetched
+    } else {
+        RegionRefreshOutcome::SkippedFresh
+    };
+    (entry, outcome)
+}
+
+/// Soft regional checklist prior multiplier for a taxon of a given category.
+///
+/// Biological categories ([`AssetCategory::Bird`], [`AssetCategory::Mammalia`],
+/// [`AssetCategory::Insecta`], [`AssetCategory::Reptilia`], [`AssetCategory::Amphibia`])
+/// are all subject to checklist membership; photographic genres
+/// (Scenery, Architecture, Portrait, Abstract, [`AssetCategory::NoSubjectDetected`]) are ignored.
 ///
 /// Returns:
-/// - `1.0` if `region_code` is `None`, empty, unrecognized, if the taxon is documented on that region's checklist,
-///   or if the taxon belongs to a non-avian domain (Mammalia, Insecta, Scenery, Other).
-/// - `0.001` if an avian taxon is absent from a recognized regional checklist.
+/// - `1.0` for genre categories, or when `region_code` is `None`, empty, or unrecognized,
+///   or when the taxon is documented on that region's checklist.
+/// - `0.05` for a biological taxon absent from a recognized regional checklist
+///   (including a recognized region whose list is empty).
 #[inline]
+#[must_use]
 pub fn get_regional_prior_multiplier(
     region_code: Option<&str>,
     taxon_id: &str,
+    category: &AssetCategory,
     checklists: &HashMap<String, HashSet<String>>,
 ) -> f64 {
-    let lower = taxon_id.to_lowercase();
-    if lower.starts_with("mammal")
-        || lower.starts_with("insect")
-        || lower.starts_with("scen")
-        || lower.starts_with("port")
-    {
+    if !category.is_biological() {
         return 1.0;
     }
     match region_code {
@@ -282,7 +1010,7 @@ pub fn get_regional_prior_multiplier(
                 if species_set.contains(taxon_id) {
                     1.0
                 } else {
-                    0.001
+                    0.05
                 }
             } else {
                 1.0
@@ -465,13 +1193,12 @@ impl TaxonClassifier for MockSpeciesClassifier {
             let mut adjusted = self.predictions.clone();
             for pred in &mut adjusted {
                 let category = pred.category();
-                let mult = if category == AssetCategory::Bird {
-                    get_regional_prior_multiplier(Some(region), &pred.taxon_id, &self.checklists)
-                        as f32
-                } else {
-                    1.0
-                };
-                pred.combined_score *= mult;
+                pred.combined_score *= get_regional_prior_multiplier(
+                    Some(region),
+                    &pred.taxon_id,
+                    &category,
+                    &self.checklists,
+                ) as f32;
             }
             adjusted.sort_by(|a, b| {
                 b.combined_score
@@ -555,9 +1282,11 @@ impl TaxonClassifier for OrtSpeciesClassifier {
 
         if let Some(region) = region_code {
             for (i, p) in mock_preds.iter().enumerate() {
+                let category = p.category();
                 let multiplier = get_regional_prior_multiplier(
                     Some(region),
                     &p.taxon_id,
+                    &category,
                     &self.regional_checklists,
                 ) as f32;
                 geo_priors[i] *= multiplier;
