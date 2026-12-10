@@ -603,13 +603,6 @@ fn test_confirm_location_reports_the_applied_override() {
     let project_root = seed_project_input(&dir.path().join("Project/Trip_A"));
     let db_path = project_root.join("manifest.sqlite");
     let db = ManifestDb::open_or_create(&db_path).unwrap();
-    let resolved = avicull::location::resolver::ResolvedLocation {
-        name: "Keoladeo".to_string(),
-        region_code: "IN-RJ".to_string(),
-        latitude: 27.16,
-        longitude: 77.52,
-        source: "override_coord".to_string(),
-    };
     let args = LocationArgs {
         input: None,
         output: None,
@@ -620,10 +613,13 @@ fn test_confirm_location_reports_the_applied_override() {
         reclassify: false,
     };
 
-    let confirmation =
-        avicull::cli_runtime::confirm_location(&db, &db_path, args, &resolved).unwrap();
+    let confirmation = avicull::cli_runtime::confirm_location(&db, &db_path, args).unwrap();
 
-    assert!(confirmation.starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo'"));
+    assert!(
+        confirmation.starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo"),
+        "{confirmation}"
+    );
+    assert!(confirmation.contains("(region: 'IN-RJ')"), "{confirmation}");
     assert!(
         confirmation.contains("Regenerated photo catalog"),
         "{confirmation}"

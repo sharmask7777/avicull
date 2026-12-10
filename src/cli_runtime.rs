@@ -495,31 +495,33 @@ fn run_location(args: LocationArgs) -> Result<()> {
         args.input.as_deref(),
         None,
     )?;
-    let engine = GazetteerEngine::load_embedded()?;
-    let resolved = crate::location::resolver::resolve_from_override(&args.location, &engine)
-        .ok_or_else(|| {
-            anyhow!(
-                "Could not resolve location '{}'. Specify 'lat, lon' (e.g. '34.1526, 77.5771') or a known place name.",
-                args.location
-            )
-        })?;
-
     // The whole confirmation block is built in a function that never holds the resolved
     // coordinates, so no printing path can carry latitude or longitude.
-    let confirmation = confirm_location(&db, &db_path, args, &resolved)?;
+    let confirmation = confirm_location(&db, &db_path, args)?;
     println!("{confirmation}");
     Ok(())
 }
 
+/// Resolves a `--location` value (place name or coordinates) through the embedded gazetteer.
+///
+/// # Errors
+/// Returns an error naming the offending input when neither coordinates nor a place match.
+pub fn resolve_location_override(
+    location: &str,
+) -> Result<crate::location::resolver::ResolvedLocation> {
+    let engine = GazetteerEngine::load_embedded()?;
+    crate::location::resolver::resolve_from_override(location, &engine).ok_or_else(|| {
+        anyhow!(
+            "Could not resolve location '{location}'. Specify 'lat, lon' (e.g. '34.1526, 77.5771') or a known place name."
+        )
+    })
+}
+
 /// Applies the override and builds the confirmation block for the `location` command.
-pub fn confirm_location(
-    db: &ManifestDb,
-    db_path: &Path,
-    args: LocationArgs,
-    resolved: &crate::location::resolver::ResolvedLocation,
-) -> Result<String> {
+pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> Result<String> {
+    let resolved = resolve_location_override(&args.location)?;
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
-    let outcome = apply_location(db, &directory_key, &args.file, resolved)?;
+    let outcome = apply_location(db, &directory_key, &args.file, &resolved)?;
     let refreshed = refresh_catalog_after_location(db, &resolve_operating_root(db_path));
 
     let mut confirmation = outcome.summary;
