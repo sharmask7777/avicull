@@ -1,6 +1,6 @@
 [package]
 name = "avicull"
-version = "0.2.61"
+version = "0.2.62"
 edition = "2021"
 authors = ["avicull contributors"]
 description = "Local AI Bird Photo Organizer for macOS Apple Silicon"
