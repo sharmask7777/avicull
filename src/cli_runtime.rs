@@ -505,7 +505,8 @@ fn run_location(args: LocationArgs) -> Result<()> {
         })?;
 
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
-    let catalog_path = apply_location(&db, &directory_key, &args.file, &resolved)?;
+    let outcome = apply_location(&db, &directory_key, &args.file, &resolved)?;
+    println!("{}", outcome.summary);
 
     let operating_root = resolve_operating_root(&db_path);
     if operating_root.exists() {
@@ -519,7 +520,7 @@ fn run_location(args: LocationArgs) -> Result<()> {
         }
     }
 
-    if let Some(path) = catalog_path {
+    if let Some(path) = outcome.catalog_path {
         println!(
             "✓ Wrote catalog with updated locations to '{}'",
             path.display()
@@ -528,10 +529,17 @@ fn run_location(args: LocationArgs) -> Result<()> {
     Ok(())
 }
 
+/// Outcome of [`apply_location`]: the confirmation line, plus the catalog written by a
+/// per-photo update.
+pub struct LocationOutcome {
+    /// User-facing confirmation naming the subject, the resolved place, and the region.
+    pub summary: String,
+    /// Catalog regenerated for a per-photo update, if the project directory exists.
+    pub catalog_path: Option<PathBuf>,
+}
+
 /// Applies a resolved location to one photo bundle (when `file_target` is set) or to a directory
 /// key, and writes the updated catalog into the bundle's project directory.
-///
-/// Returns the catalog path written by the per-bundle update, if any.
 ///
 /// # Errors
 /// Returns an error when the named bundle is absent from the manifest, the manifest write fails,
@@ -541,25 +549,31 @@ pub fn apply_location(
     directory_key: &str,
     file_target: &Option<String>,
     resolved: &crate::location::resolver::ResolvedLocation,
-) -> Result<Option<PathBuf>> {
+) -> Result<LocationOutcome> {
     if let Some(target) = file_target {
         let bundle = db
             .find_bundle_by_query(target)?
             .ok_or_else(|| anyhow!("Photo bundle '{target}' not found in database"))?;
         db.set_bundle_location(&bundle.bundle_id, resolved)?;
-        println!(
+        let summary = format!(
             "✓ Set photo '{}' ({}) location to '{}' (region: '{}')",
             bundle.original_stem, bundle.bundle_id, resolved.name, resolved.region_code
         );
-        return write_catalog_for_bundle(db, &bundle);
+        let catalog_path = write_catalog_for_bundle(db, &bundle)?;
+        return Ok(LocationOutcome {
+            summary,
+            catalog_path,
+        });
     }
 
     db.set_directory_location(directory_key, resolved)?;
-    println!(
-        "✓ Set directory '{}' location to '{}' (region: '{}')",
-        directory_key, resolved.name, resolved.region_code
-    );
-    Ok(None)
+    Ok(LocationOutcome {
+        summary: format!(
+            "✓ Set directory '{directory_key}' location to '{}' (region: '{}')",
+            resolved.name, resolved.region_code
+        ),
+        catalog_path: None,
+    })
 }
 
 /// Regenerates the catalog inside the bundle's project directory, if that directory exists.

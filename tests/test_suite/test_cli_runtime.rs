@@ -555,11 +555,20 @@ fn test_apply_location_assigns_photo_and_rewrites_project_catalog() {
         source: "override_coord".to_string(),
     };
 
-    let catalog =
+    let outcome =
         avicull::cli_runtime::apply_location(&db, ".", &Some("DSC_0001".to_string()), &resolved)
             .expect("photo override must succeed");
 
-    let catalog = catalog.expect("the project directory exists, so a catalog must be written");
+    assert!(
+        outcome.summary.starts_with("✓ Set photo 'DSC_0001'"),
+        "summary must name the photo: {}",
+        outcome.summary
+    );
+    assert!(outcome.summary.contains("Keoladeo"), "{}", outcome.summary);
+    assert!(outcome.summary.contains("IN-RJ"), "{}", outcome.summary);
+    let catalog = outcome
+        .catalog_path
+        .expect("the project directory exists, so a catalog must be written");
     assert!(
         catalog.exists(),
         "catalog must be written at {}",
@@ -591,11 +600,15 @@ fn test_apply_location_to_directory_writes_no_catalog() {
         source: "override_coord".to_string(),
     };
 
-    let catalog = avicull::cli_runtime::apply_location(&db, "Trip_A", &None, &resolved)
+    let outcome = avicull::cli_runtime::apply_location(&db, "Trip_A", &None, &resolved)
         .expect("directory override must succeed");
 
     assert_eq!(
-        catalog, None,
+        outcome.summary,
+        "✓ Set directory 'Trip_A' location to 'Keoladeo' (region: 'IN-RJ')"
+    );
+    assert_eq!(
+        outcome.catalog_path, None,
         "directory overrides do not rewrite a bundle catalog"
     );
     let stored = db
