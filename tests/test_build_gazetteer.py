@@ -462,3 +462,38 @@ def test_ladakh_wildlife_and_scenery_in_checklist():
     ]
     for o in expected_other:
         assert o in ladakh, f"Taxon {o} must be in Ladakh checklist"
+
+
+def test_rajasthan_wildlife_checklists_include_reptilia_mammalia_and_common_birds():
+    checklists_path = os.path.join(
+        os.path.dirname(__file__), "..", "data", "regional_checklists.json"
+    )
+    with open(checklists_path, encoding="utf-8") as f:
+        checklists = json.load(f)
+
+    rj = set(checklists["IN-RJ"])
+    expected_native = [
+        "blhibi1",  # Black-headed Ibis
+        "eurspo1",  # Eurasian Spoonbill
+        "darter2",  # Oriental Darter
+        "plhpar1",  # Plum-headed Parakeet
+        "rorpar",  # Rose-ringed Parakeet
+        "alepar2",  # Alexandrine Parakeet
+        "litgre1",  # Little Grebe
+        "blasto1",  # Black Stork
+        "brnhao1",  # Brown Boobook
+        "litter1",  # Little Tern
+        "mamm_tiger1",  # Bengal Tiger
+        "mamm_sloth_bear1",  # Sloth Bear
+        "mamm_nilgai1",  # Nilgai
+        "mamm_wild_boar1",  # Wild Boar
+        "mamm_gold_jackal1",  # Golden Jackal
+        "rept_mugger_croc",  # Mugger Crocodile
+        "rept_bengal_monitor",  # Bengal Monitor
+        "rept_indian_rock_python",  # Indian Rock Python
+    ]
+    for tid in expected_native:
+        assert tid in rj, f"Native Rajasthan taxon {tid} must be in IN-RJ checklist"
+
+    for alien in ("sacibi2", "blfspo1", "mamm_hippo1", "mamm_eur_otter1", "mamm_sea_otter1"):
+        assert alien not in rj, f"Out-of-range taxon {alien} must not be in IN-RJ checklist"
