@@ -41,6 +41,16 @@ from ultralytics import YOLO
 COCO_PERSON_CLASS_ID = 0
 COCO_BIRD_CLASS_ID = 14
 COCO_MAMMAL_CLASS_IDS: frozenset[int] = frozenset({15, 16, 17, 18, 19, 20, 21, 22, 23})
+NON_COCO_ANIMAL_CATEGORIES: frozenset[str] = frozenset({"Reptilia", "Amphibia", "Insecta"})
+BIOLOGICAL_PRIOR_CATEGORIES: frozenset[str] = frozenset(
+    {"Bird", "Mammalia", "Reptilia", "Amphibia", "Insecta"}
+)
+MAMMAL_TO_BIRD_STRONG_DET_MARGIN = 0.09
+MAMMAL_TO_BIRD_WEAK_DET_MARGIN = 0.05
+MAMMAL_TO_NON_COCO_BIO_MARGIN = 0.01
+IN_REGION_PRIOR_THRESHOLD = 0.99
+STRONG_MAMMAL_DET_CONF_THRESHOLD = 0.50
+CONGENER_OUT_OF_REGION_PRIOR = 0.01
 COCO_ANIMAL_CLASS_IDS: frozenset[int] = frozenset(
     {
         0,  # person (portraits)
@@ -703,27 +713,112 @@ class AvianInferenceEngine:
         )
         return None, (img, best_genre_score, full_emb, full_sims, target_category)
 
+    @staticmethod
+    def _extract_genus(scientific_name: str) -> str:
+        """Returns the normalized genus token from a binomial scientific name, or empty string."""
+        parts = scientific_name.strip().split()
+        return parts[0].lower() if parts else ""
+
+    @staticmethod
+    def _safe_asset_category(
+        raw_cat: str, default: AssetCategory = AssetCategory.BIRD
+    ) -> AssetCategory:
+        """Converts a raw category label to AssetCategory without raising on unknown strings."""
+        try:
+            return AssetCategory(raw_cat)
+        except ValueError:
+            return default
+
+    def _category_indices(self, category: str) -> list[int]:
+        """Returns taxonomy indices matching the requested canonical category."""
+        return [i for i, sp in enumerate(self.taxonomy) if sp.get("category", "Bird") == category]
+
+    def _resolve_mammal_detection_override(
+        self,
+        all_sims: torch.Tensor,
+        detections: list[dict[str, Any]],
+        max_bird_sim: float,
+        max_mammal_sim: float,
+        region_code: str = "",
+    ) -> AssetCategory:
+        """Resolves category when YOLO fires a mammal box without a bird box."""
+        top_sp_idx = int(torch.argmax(all_sims).item())
+        top_sp_cat = self._safe_asset_category(
+            self.taxonomy[top_sp_idx].get("category", "Bird")
+        ).value
+
+        # COCO lacks reptile/amphibian/insect classes, so strong visual signal wins directly.
+        if top_sp_cat in NON_COCO_ANIMAL_CATEGORIES:
+            top_sp_sim = float(all_sims[top_sp_idx].item())
+            if top_sp_sim - max_mammal_sim >= MAMMAL_TO_NON_COCO_BIO_MARGIN:
+                return AssetCategory(top_sp_cat)
+
+        max_mammal_det_conf = max(
+            (
+                float(det.get("confidence", det.get("conf", 0.0)))
+                for det in detections
+                if det.get("class_id") in COCO_MAMMAL_CLASS_IDS
+            ),
+            default=0.0,
+        )
+        bird_margin = (
+            MAMMAL_TO_BIRD_STRONG_DET_MARGIN
+            if max_mammal_det_conf >= STRONG_MAMMAL_DET_CONF_THRESHOLD
+            else MAMMAL_TO_BIRD_WEAK_DET_MARGIN
+        )
+        if max_bird_sim - max_mammal_sim >= bird_margin:
+            return AssetCategory.BIRD
+
+        # Resolve borderline non-COCO animal vs out-of-region mammal when checklists cover both.
+        if region_code:
+            regional_prior = self.get_regional_prior_tensor(region_code)
+            if regional_prior is not None:
+                in_region_indices = set(
+                    torch.nonzero(regional_prior >= IN_REGION_PRIOR_THRESHOLD, as_tuple=True)[
+                        0
+                    ].tolist()
+                )
+                mammal_in_region = [
+                    i for i in self._category_indices("Mammalia") if i in in_region_indices
+                ]
+                non_coco_in_region = [
+                    i
+                    for i in in_region_indices
+                    if self.taxonomy[i].get("category", "Bird") in NON_COCO_ANIMAL_CATEGORIES
+                ]
+                if mammal_in_region and non_coco_in_region:
+                    max_in_mammal = float(all_sims[mammal_in_region].max().item())
+                    best_other_local = int(torch.argmax(all_sims[non_coco_in_region]).item())
+                    best_other_idx = non_coco_in_region[best_other_local]
+                    best_other_sim = float(all_sims[best_other_idx].item())
+                    # Require close visual parity with peak mammal similarity so captive mammals
+                    # or misdetected birds are never overridden by low-similarity local fauna.
+                    if (
+                        best_other_sim > max_bird_sim
+                        and max_mammal_sim - best_other_sim <= MAMMAL_TO_NON_COCO_BIO_MARGIN
+                        and best_other_sim - max_in_mammal >= MAMMAL_TO_NON_COCO_BIO_MARGIN
+                    ):
+                        other_cat = self.taxonomy[best_other_idx].get("category", "Reptilia")
+                        return self._safe_asset_category(other_cat, AssetCategory.MAMMALIA)
+
+        return AssetCategory.MAMMALIA
+
     def _resolve_detection_target_category(
         self,
         img_emb: torch.Tensor,
         all_sims: torch.Tensor,
         detections: list[dict[str, Any]],
+        region_code: str = "",
     ) -> AssetCategory:
         detected_person = any(det.get("class_id") == COCO_PERSON_CLASS_ID for det in detections)
         detected_mammal = any(det.get("class_id") in COCO_MAMMAL_CLASS_IDS for det in detections)
         detected_bird = any(det.get("class_id") == COCO_BIRD_CLASS_ID for det in detections)
 
         top_sp_idx = int(torch.argmax(all_sims).item())
-        top_sp_cat = self.taxonomy[top_sp_idx].get("category", "Bird")
-        if top_sp_cat not in CANONICAL_CATEGORIES:
-            top_sp_cat = "Bird"
+        top_cat_enum = self._safe_asset_category(self.taxonomy[top_sp_idx].get("category", "Bird"))
 
-        bird_indices = [
-            i for i, sp in enumerate(self.taxonomy) if sp.get("category", "Bird") == "Bird"
-        ]
-        mammal_indices = [
-            i for i, sp in enumerate(self.taxonomy) if sp.get("category", "Bird") == "Mammalia"
-        ]
+        bird_indices = self._category_indices("Bird")
+        mammal_indices = self._category_indices("Mammalia")
         non_bird_indices = [
             i for i, sp in enumerate(self.taxonomy) if sp.get("category", "Bird") != "Bird"
         ]
@@ -737,32 +832,18 @@ class AvianInferenceEngine:
         if detected_person and not detected_bird and not detected_mammal:
             return AssetCategory.PORTRAIT
         if detected_mammal and not detected_bird:
-            return (
-                AssetCategory.BIRD
-                if max_bird_sim - max_mammal_sim >= 0.15
-                else AssetCategory.MAMMALIA
+            return self._resolve_mammal_detection_override(
+                all_sims=all_sims,
+                detections=detections,
+                max_bird_sim=max_bird_sim,
+                max_mammal_sim=max_mammal_sim,
+                region_code=region_code,
             )
-        if detected_bird and not detected_mammal:
-            top_cat_enum = (
-                AssetCategory(top_sp_cat)
-                if top_sp_cat in AssetCategory._value2member_map_
-                else AssetCategory.BIRD
-            )
-            return top_cat_enum if max_non_bird_sim - max_bird_sim >= 0.05 else AssetCategory.BIRD
-        if detected_bird and detected_mammal:
-            top_cat_enum = (
-                AssetCategory(top_sp_cat)
-                if top_sp_cat in AssetCategory._value2member_map_
-                else AssetCategory.BIRD
-            )
+        if detected_bird:
             return top_cat_enum if max_non_bird_sim - max_bird_sim >= 0.05 else AssetCategory.BIRD
 
-        if any(det.get("class_id") in COCO_MAMMAL_CLASS_IDS for det in detections):
-            return AssetCategory.MAMMALIA
-        if any(det.get("class_id") == COCO_BIRD_CLASS_ID for det in detections):
-            return AssetCategory.BIRD
-        if top_sp_cat != "Bird" and top_sp_cat in AssetCategory._value2member_map_:
-            return AssetCategory(top_sp_cat)
+        if top_cat_enum != AssetCategory.BIRD:
+            return top_cat_enum
 
         anchor_res = classify_category_anchors(img_emb[0], self.category_centroids, margin=0.02)
         return (
@@ -770,6 +851,49 @@ class AvianInferenceEngine:
             if not anchor_res.is_ambiguous
             else AssetCategory.NO_SUBJECT_DETECTED
         )
+
+    def _compute_effective_priors(
+        self,
+        cat_indices: list[int],
+        priors: torch.Tensor,
+        visual_probs: torch.Tensor,
+        geo_prior_weight: float,
+    ) -> torch.Tensor:
+        """Applies exponentiated regional priors, congener disambiguation, and dominance guards."""
+        effective_priors = (priors**geo_prior_weight).clone()
+        in_region_mask = priors >= IN_REGION_PRIOR_THRESHOLD
+        in_region_genera = {
+            self._extract_genus(self.taxonomy[cat_indices[i]].get("scientific_name", ""))
+            for i in torch.nonzero(in_region_mask, as_tuple=True)[0].tolist()
+        }
+        in_region_genera.discard("")
+
+        # Out-of-region congeners (e.g. African Sacred Ibis where Black-headed Ibis is native)
+        # receive a stronger 0.01x prior so training-frequency logit skew does not override range.
+        if in_region_genera:
+            for sub_idx in torch.nonzero(~in_region_mask, as_tuple=True)[0].tolist():
+                sci_name = self.taxonomy[cat_indices[sub_idx]].get("scientific_name", "")
+                if self._extract_genus(sci_name) in in_region_genera:
+                    effective_priors[sub_idx] = CONGENER_OUT_OF_REGION_PRIOR**geo_prior_weight
+
+        top_vis_idx = int(torch.argmax(visual_probs).item())
+        top_vis_prob = float(visual_probs[top_vis_idx].item())
+        top_global_idx = cat_indices[top_vis_idx]
+        top_genus = self._extract_genus(self.taxonomy[top_global_idx].get("scientific_name", ""))
+        top_has_in_region_congener = bool(top_genus and top_genus in in_region_genera)
+
+        max_in_region_prob = (
+            float(visual_probs[in_region_mask].max().item()) if in_region_mask.any() else 0.0
+        )
+        # Never grant visual-dominance bypass to an out-of-region sister species when a native
+        # congener exists in the regional checklist; preserve bypass for distinct zoo/vagrant taxa.
+        if (
+            not top_has_in_region_congener
+            and top_vis_prob >= 0.15
+            and top_vis_prob > 5.0 * max_in_region_prob
+        ):
+            effective_priors[top_vis_idx] = 1.0
+        return effective_priors
 
     def _rank_category_predictions(
         self,
@@ -783,9 +907,7 @@ class AvianInferenceEngine:
             if isinstance(target_category, AssetCategory)
             else str(target_category)
         )
-        cat_indices = [
-            i for i, sp in enumerate(self.taxonomy) if sp.get("category", "Bird") == target_cat_str
-        ]
+        cat_indices = self._category_indices(target_cat_str)
         if not cat_indices:
             cat_indices = list(range(len(self.taxonomy)))
 
@@ -796,23 +918,23 @@ class AvianInferenceEngine:
 
             regional_prior = (
                 self.get_regional_prior_tensor(region_code)
-                if (region_code and target_category == "Bird")
+                if (region_code and target_cat_str in BIOLOGICAL_PRIOR_CATEGORIES)
                 else None
             )
+            if (
+                regional_prior is not None
+                and not (regional_prior[cat_indices] >= IN_REGION_PRIOR_THRESHOLD).any()
+            ):
+                regional_prior = None
 
             if geo_prior_weight > 0.0 and regional_prior is not None:
                 priors = regional_prior[cat_indices]
-                effective_priors = (priors**geo_prior_weight).clone()
-                top_vis_idx = int(torch.argmax(visual_probs).item())
-                top_vis_prob = float(visual_probs[top_vis_idx].item())
-                in_region_mask = priors >= 0.99
-                max_in_region_prob = (
-                    float(visual_probs[in_region_mask].max().item())
-                    if in_region_mask.any()
-                    else 0.0
+                effective_priors = self._compute_effective_priors(
+                    cat_indices=cat_indices,
+                    priors=priors,
+                    visual_probs=visual_probs,
+                    geo_prior_weight=geo_prior_weight,
                 )
-                if top_vis_prob >= 0.15 and top_vis_prob > 5.0 * max_in_region_prob:
-                    effective_priors[top_vis_idx] = 1.0
                 posterior_scores = visual_probs * effective_priors
             else:
                 effective_priors = torch.ones_like(visual_probs)
@@ -904,7 +1026,9 @@ class AvianInferenceEngine:
         else:
             assert img_emb is not None
             assert all_sims is not None
-            target_category = self._resolve_detection_target_category(img_emb, all_sims, detections)
+            target_category = self._resolve_detection_target_category(
+                img_emb, all_sims, detections, region_code=region_code
+            )
 
         predictions = self._rank_category_predictions(
             img_emb=img_emb,
