@@ -75,6 +75,14 @@ fn decision_for(bundle_id: &str) -> BundleDecision {
     }
 }
 
+/// Creates a trip tree under `root` with one bundle and returns `root`.
+fn seed_project_input(root: &std::path::Path) -> std::path::PathBuf {
+    let trip = root.join("Trip_A");
+    fs::create_dir_all(&trip).unwrap();
+    fs::write(trip.join("DSC_0001.JPG"), b"payload").unwrap();
+    root.to_path_buf()
+}
+
 /// Builds a synthetic bundle for formatting assertions that need no filesystem.
 fn synthetic_pair() -> (BundleDecision, AssetBundle) {
     let bundle = AssetBundle {
@@ -533,17 +541,17 @@ fn test_render_correction_summary_reports_each_override() {
 #[test]
 fn test_apply_location_assigns_photo_and_rewrites_project_catalog() {
     let dir = tempdir().unwrap();
-    let input = dir.path().join("Trips");
-    let trip_dir = input.join("Trip_A");
-    fs::create_dir_all(&trip_dir).unwrap();
-    let photo = trip_dir.join("DSC_0001.JPG");
-    fs::write(&photo, b"payload").unwrap();
+    let input = seed_project_input(&dir.path().join("Photos"));
+    let photo = input.join("Trip_A/DSC_0001.JPG");
     let db_path = dir.path().join("manifest.sqlite");
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(RUN_ID, &input, &input, false, "{}").unwrap();
     let mut bundle = synthetic_pair().1;
     bundle.bundle_id = "bundle-runtime".to_string();
+    bundle.trip_folder_name = "Trip_A".to_string();
+    bundle.original_stem = "DSC_0001".to_string();
     bundle.primary_image = photo.clone();
+    bundle.relative_path = Some(std::path::PathBuf::from("Trip_A/DSC_0001.JPG"));
     db.record_bundle(RUN_ID, &bundle, &decision_for("bundle-runtime"))
         .unwrap();
 
@@ -583,14 +591,18 @@ fn test_apply_location_assigns_photo_and_rewrites_project_catalog() {
     assert_eq!(stored.bundle_id, "bundle-runtime");
     let html = fs::read_to_string(&catalog).unwrap();
     assert!(
-        html.contains("Keoladeo"),
-        "catalog must show the new location"
+        html.contains(r#""location_name":"Keoladeo""#),
+        "the updated catalog must carry the override in its payload: {} bytes",
+        html.len()
     );
 }
 
 #[test]
 fn test_apply_location_to_directory_writes_no_catalog() {
-    let (_dir, db_path) = empty_manifest();
+    // The project root is the manifest's own directory, which exists, so the refresh path runs.
+    let dir = tempdir().unwrap();
+    let project_root = seed_project_input(&dir.path().join("Project/Trip_A"));
+    let db_path = project_root.join("manifest.sqlite");
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     let resolved = avicull::location::resolver::ResolvedLocation {
         name: "Keoladeo".to_string(),
@@ -600,6 +612,7 @@ fn test_apply_location_to_directory_writes_no_catalog() {
         source: "override_coord".to_string(),
     };
 
+    let project_root = db_path.parent().unwrap().to_path_buf();
     let outcome = avicull::cli_runtime::apply_location(&db, "Trip_A", &None, &resolved)
         .expect("directory override must succeed");
 
@@ -616,4 +629,43 @@ fn test_apply_location_to_directory_writes_no_catalog() {
         .unwrap()
         .expect("directory location must be recorded");
     assert_eq!(stored.name, "Keoladeo");
+
+    let catalog = avicull::cli_runtime::refresh_catalog_after_location(&db, &project_root)
+        .expect("an existing project root must be regenerated");
+    assert!(
+        catalog.exists(),
+        "catalog must exist at {}",
+        catalog.display()
+    );
+    let html = fs::read_to_string(&catalog).unwrap();
+    let payload = html
+        .split(r#"<script id="catalog-data" type="application/json">"#)
+        .nth(1)
+        .expect("catalog must embed its JSON payload");
+    let data: serde_json::Value = serde_json::from_str(
+        payload
+            .split("</script>")
+            .next()
+            .expect("payload must be closed"),
+    )
+    .expect("catalog payload must be valid JSON");
+    assert_eq!(data["trip_name"], "Trip_A");
+    assert_eq!(
+        data["items"].as_array().map(Vec::len),
+        Some(0),
+        "a directory override rewrites no bundle rows"
+    );
+}
+
+#[test]
+fn test_refresh_catalog_after_location_skips_missing_project_root() {
+    let dir = tempdir().unwrap();
+    let (_state_dir, db_path) = empty_manifest();
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+
+    let absent = dir.path().join("no_such_project");
+    assert_eq!(
+        avicull::cli_runtime::refresh_catalog_after_location(&db, &absent),
+        None
+    );
 }

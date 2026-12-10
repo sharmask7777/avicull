@@ -38,6 +38,11 @@ fn main() -> Result<()> {
     }
 }
 
+/// Runs the `mount` daemon until the user interrupts it.
+///
+/// Install `cargo-llvm-cov`'s `llvm-cov` module before instrumenting this file; this function
+/// binds a loopback port, optionally spawns `mount_webdav`, and blocks on `Ctrl+C`, so it can only
+/// be exercised by hand.
 fn execute_mount(args: &avicull::cli::MountArgs) {
     let mount_point = args
         .mount_point
@@ -152,6 +157,7 @@ fn execute_mount(args: &avicull::cli::MountArgs) {
     });
 }
 
+/// Detaches a virtual volume previously created by `mount`.
 fn execute_unmount(args: &avicull::cli::UnmountArgs) {
     #[cfg(target_os = "macos")]
     {

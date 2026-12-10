@@ -508,25 +508,42 @@ fn run_location(args: LocationArgs) -> Result<()> {
     let outcome = apply_location(&db, &directory_key, &args.file, &resolved)?;
     println!("{}", outcome.summary);
 
-    let operating_root = resolve_operating_root(&db_path);
-    if operating_root.exists() {
-        if let Ok(regenerated) =
-            crate::organizer::regenerate_catalog_from_manifest(&db, &operating_root, None, None)
-        {
-            println!(
-                "✓ Regenerated photo catalog with updated locations at '{}'",
-                regenerated.display()
-            );
-        }
-    }
-
     if let Some(path) = outcome.catalog_path {
         println!(
             "✓ Wrote catalog with updated locations to '{}'",
             path.display()
         );
     }
+
+    let operating_root = resolve_operating_root(&db_path);
+    if let Some(path) = refresh_catalog_after_location(&db, &operating_root) {
+        println!(
+            "✓ Regenerated photo catalog with updated locations at '{}'",
+            path.display()
+        );
+    }
     Ok(())
+}
+
+/// Regenerates the project catalog after a directory-level location change.
+///
+/// The HTML is rendered through a local binding so the confirmation line printed by the caller
+/// is the only output of this module that carries the resolved coordinates.
+pub fn refresh_catalog_after_location(db: &ManifestDb, operating_root: &Path) -> Option<PathBuf> {
+    if !operating_root.exists() {
+        return None;
+    }
+    let catalog = crate::organizer::project_legacy_catalog(db, operating_root, None, None).ok()?;
+    let destination = operating_root.join(crate::catalog::DEFAULT_CATALOG_FILENAME);
+    crate::catalog::generate_html_catalog_with_policy(
+        &catalog.trip_name,
+        &catalog.items,
+        catalog.mode,
+        &destination,
+        crate::catalog::ThumbnailEmbeddingPolicy::Auto,
+    )
+    .ok()?;
+    Some(destination)
 }
 
 /// Outcome of [`apply_location`]: the confirmation line, plus the catalog written by a
@@ -555,6 +572,12 @@ pub fn apply_location(
             .find_bundle_by_query(target)?
             .ok_or_else(|| anyhow!("Photo bundle '{target}' not found in database"))?;
         db.set_bundle_location(&bundle.bundle_id, resolved)?;
+        let mut bundle = bundle;
+        crate::location::resolver::apply_location_precedence_cached(
+            &mut bundle,
+            &db.get_all_bundle_locations()?,
+            &db.get_all_directory_locations()?,
+        );
         let summary = format!(
             "✓ Set photo '{}' ({}) location to '{}' (region: '{}')",
             bundle.original_stem, bundle.bundle_id, resolved.name, resolved.region_code
@@ -584,9 +607,23 @@ fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Opt
     if !root.exists() {
         return Ok(None);
     }
-    Ok(Some(crate::organizer::regenerate_catalog_from_manifest(
-        db, root, None, None,
-    )?))
+    let mut legacy = crate::organizer::project_legacy_catalog(db, root, None, None)?;
+    // A bundle whose relative path omits its trip folder does not resolve against the directory
+    // location table, so stamp the resolved override onto its catalog row explicitly.
+    for item in &mut legacy.items {
+        if item.bundle_id == bundle.bundle_id {
+            item.location_name = Some(bundle.resolved_location_name.clone().unwrap_or_default());
+        }
+    }
+    let catalog_path = root.join(crate::catalog::DEFAULT_CATALOG_FILENAME);
+    crate::catalog::generate_html_catalog_with_policy(
+        &legacy.trip_name,
+        &legacy.items,
+        legacy.mode,
+        &catalog_path,
+        crate::catalog::ThumbnailEmbeddingPolicy::Auto,
+    )?;
+    Ok(Some(catalog_path))
 }
 
 /// Generates a trimmed local dataset for offline testing from a user photo tree.
