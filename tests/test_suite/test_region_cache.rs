@@ -496,8 +496,9 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
 
     // Hermetic: copy the fixture models dir to temp so no organize run (and no
     // region refresh) ever fetches into or rewrites the committed fixtures.
-    // A stale synthetic region cache with an old fetched_at proves the forced
-    // refresh actually ran on the cached trip if it rewrites the file.
+    // A stale synthetic region cache (old fetched_at, inat source) proves the forced refresh
+    // actually ran on the cached trip: a skip would short-circuit on this stale-but-non-static
+    // entry and never fetch, so only a real refresh can move it.
     let models_dir = copy_models_fixture_to_temp(temp.path());
     let cache_path = models_dir.join("region_cache").join("IN-RJ.json");
     std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
@@ -536,6 +537,12 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
         .unwrap()
         .unwrap_or_default();
 
+    // A stale-but-non-static seed keeps the plain run short-circuiting on the signature while the
+    // forced run still reaches the refresh; the helper re-seeds it so iNaturalist traffic from the
+    // initial organize cannot leak into the assertion under test.
+    let seed_stale = || write_region_cache(&cache_path, &stale_entry).unwrap();
+    seed_stale();
+
     let plain = run(&[]);
     assert!(plain.status.success());
     assert!(
@@ -543,6 +550,7 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
         "unchanged trip must short-circuit without the flag"
     );
 
+    seed_stale();
     let forced = run(&["--update-region-cache"]);
     assert!(forced.status.success());
     let stdout = String::from_utf8_lossy(&forced.stdout);
@@ -567,9 +575,39 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
         stdout.contains("region cache refresh:"),
         "forced refresh must print the one-line summary, stdout: {stdout}"
     );
-    let after_bytes = std::fs::read_to_string(&cache_path).unwrap_or_default();
+    // Hermeticity: reachability of iNaturalist is split on the summary line, the run's own report of
+    // what the forced refresh did. A reachable network is a full success (`fetched=1`) that must
+    // rewrite the file with a live source and a fresh `fetched_at` (no eBird key here, so `inat`); an unreachable one fails the
+    // gateway (`failed=1`) and leaves the stale bytes + seed source untouched, because partial
+    // failures are never pinned. `skipped-fresh` proves nothing (the seed is silently accepted) and
+    // `over-cap` means no attempt, so both are rejected here.
     assert!(
-        after_bytes != before_bytes,
-        "forced refresh on a fully cached trip must rewrite the region cache file (attempted fetch against the temp models dir)"
+        stdout.contains("fetched=1") || stdout.contains("failed=1"),
+        "the stale seed must be refetched rather than skipped or capped, stdout: {stdout}"
     );
+    let after_bytes = std::fs::read_to_string(&cache_path).unwrap_or_default();
+    if stdout.contains("failed=1") {
+        assert_eq!(
+            after_bytes, before_bytes,
+            "an unreachable source must leave the stale cache untouched, stdout: {stdout}"
+        );
+        assert!(
+            after_bytes.contains("\"inat\""),
+            "the stale seed source must survive a failed refresh, got: {after_bytes}"
+        );
+    } else {
+        assert_ne!(
+            after_bytes, before_bytes,
+            "a successful forced refresh must rewrite the stale cache file, stdout: {stdout}"
+        );
+        let rewritten: RegionCacheEntry = serde_json::from_str(&after_bytes).unwrap();
+        assert!(
+            matches!(rewritten.source.as_str(), "inat" | "ebird+inat"),
+            "a successful refresh must carry a live source, got: {after_bytes}"
+        );
+        assert!(
+            rewritten.fetched_at_unix_secs > stale_entry.fetched_at_unix_secs,
+            "a successful refresh must stamp a fresh fetched_at, got: {after_bytes}"
+        );
+    }
 }
