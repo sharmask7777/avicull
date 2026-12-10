@@ -495,11 +495,16 @@ fn run_location(args: LocationArgs) -> Result<()> {
         args.input.as_deref(),
         None,
     )?;
-    // The whole confirmation block is built in a function that never holds the resolved
-    // coordinates, so no printing path can carry latitude or longitude.
+    // The confirmation block is built in a function that never holds the resolved coordinates,
+    // so no printing path carries latitude or longitude.
     let confirmation = confirm_location(&db, &db_path, args)?;
-    println!("{confirmation}");
+    emit(confirmation);
     Ok(())
+}
+
+/// Writes one rendered confirmation block to stdout, without holding the values it describes.
+fn emit(block: String) {
+    println!("{block}");
 }
 
 /// Resolves a `--location` value (place name or coordinates) through the embedded gazetteer.

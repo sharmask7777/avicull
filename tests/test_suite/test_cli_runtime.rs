@@ -613,16 +613,18 @@ fn test_confirm_location_reports_the_applied_override() {
         reclassify: false,
     };
 
-    let confirmation = avicull::cli_runtime::confirm_location(&db, &db_path, args).unwrap();
+    let block = avicull::cli_runtime::confirm_location(&db, &db_path, args).unwrap();
 
+    let lines: Vec<&str> = block.lines().collect();
+    assert_eq!(lines.len(), 2, "unexpected confirmation block: {block}");
     assert!(
-        confirmation.starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo"),
-        "{confirmation}"
+        lines[0].starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo"),
+        "{block}"
     );
-    assert!(confirmation.contains("(region: 'IN-RJ')"), "{confirmation}");
+    assert!(lines[0].contains("(region: 'IN-RJ')"), "{block}");
     assert!(
-        confirmation.contains("Regenerated photo catalog"),
-        "{confirmation}"
+        lines[1].starts_with("✓ Regenerated photo catalog"),
+        "{block}"
     );
 }
 
