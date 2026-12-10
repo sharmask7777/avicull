@@ -861,7 +861,14 @@ class AvianInferenceEngine:
                     if in_region_mask.any()
                     else 0.0
                 )
-                if top_vis_prob >= 0.15 and top_vis_prob > 5.0 * max_in_region_prob:
+                # Visual dominance may only boost a taxon already proven locally
+                # present (prior >= 0.99); an out-of-region top-1 keeps the soft
+                # penalty so a stale checklist cannot resurrect an absent taxon.
+                if (
+                    top_vis_prob >= 0.15
+                    and top_vis_prob > 5.0 * max_in_region_prob
+                    and float(priors[top_vis_idx].item()) >= 0.99
+                ):
                     effective_priors[top_vis_idx] = 1.0
                 posterior_scores = visual_probs * effective_priors
             else:

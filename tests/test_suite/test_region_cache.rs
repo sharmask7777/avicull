@@ -344,16 +344,15 @@ fn test_build_inference_command_sets_region_cache_env() {
         "unset cache dir must not export AVICULL_REGION_CACHE_DIR"
     );
 
-    let mut cmd = build_inference_command(
+    let cmd = build_inference_command(
         Path::new("infer.py"),
         dir.path(),
         Path::new("batch.json"),
         Path::new("out.json"),
         0.25,
         1.0,
-        None,
+        Some(&cache_dir),
     );
-    cmd.env("AVICULL_REGION_CACHE_DIR", &cache_dir);
     assert_eq!(
         cmd.get_envs()
             .find(|(k, _)| *k == OsStr::new("AVICULL_REGION_CACHE_DIR"))
@@ -380,27 +379,152 @@ fn test_ensure_offline_returns_static_without_panicking() {
     assert!(!entry.taxon_ids.is_empty());
 }
 
+fn copy_models_fixture_to_temp(temp: &Path) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let dst = temp.join("models");
+    std::fs::create_dir_all(&dst).unwrap();
+    let mut stack = vec![src];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let rel = from
+                .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models"))
+                .unwrap()
+                .to_path_buf();
+            let to = dst.join(&rel);
+            if from.is_dir() {
+                std::fs::create_dir_all(&to).unwrap();
+                stack.push(from);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    dst
+}
+
+#[test]
+fn test_representative_prefers_first_nonzero_gps() {
+    use avicull::organizer::engine::{RegionCollection, TripRegionMap};
+
+    let mk = |id: &str, gps: Option<(f64, f64)>| avicull::types::AssetBundle {
+        bundle_id: id.into(),
+        source_inode: 1,
+        trip_folder_name: "Trip".into(),
+        original_stem: id.into(),
+        primary_image: PathBuf::from(format!("/in/Trip/{id}.jpg")),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
+            latitude,
+            longitude,
+            source: avicull::types::LocationSource::ExifGps,
+        }),
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from(format!("Trip/{id}.jpg"))),
+    };
+    let all = [
+        mk("a", None),
+        mk("b", Some((0.0, 0.0))),
+        mk("c", Some((26.9, 75.8))),
+        mk("d", Some((27.0, 76.0))),
+    ];
+    let mut regions = TripRegionMap::new();
+    for id in ["a", "b", "c", "d"] {
+        regions.insert(id.into(), "IN-RJ".into());
+    }
+    let selected: Vec<&avicull::types::AssetBundle> = all.iter().collect();
+    let collection = RegionCollection::collect(&selected, &regions);
+    assert_eq!(
+        collection.representatives.get("IN-RJ"),
+        Some(&(26.9, 75.8)),
+        "first finite non-zero GPS must win over earlier (0,0)"
+    );
+}
+
+#[test]
+fn test_refresh_summary_counts() {
+    let mut s = avicull::classifier::RegionRefreshSummary {
+        over_cap: 2,
+        ..Default::default()
+    };
+    s.record(avicull::classifier::RegionRefreshOutcome::Fetched);
+    s.record(avicull::classifier::RegionRefreshOutcome::Failed);
+    s.record(avicull::classifier::RegionRefreshOutcome::SkippedFresh);
+    assert_eq!(
+        s.line(),
+        "region cache refresh: fetched=1 skipped-fresh=1 failed=1 over-cap=2"
+    );
+}
+
+#[test]
+fn test_ensure_outcome_offline_is_not_fetched() {
+    let dir = tempfile::tempdir().unwrap();
+    reset_inat_gateway();
+    assert!(!inat_gateway_open_with(false));
+    let (entry, outcome) = ensure_region_checklist_outcome(
+        "ZZ-QQ",
+        26.9,
+        75.8,
+        dir.path(),
+        true,
+        REGION_CACHE_TTL_SECS,
+        Some(""),
+    );
+    assert_eq!(entry.source, REGION_SOURCE_STATIC);
+    assert_eq!(
+        outcome,
+        avicull::classifier::RegionRefreshOutcome::Failed,
+        "a closed iNaturalist gateway must surface as a source failure, not a fetch"
+    );
+    reset_inat_gateway();
+}
+
 #[test]
 fn test_forced_region_refresh_bypasses_signature_early_return() {
     // Unchanged trip already organized: without the flag the signature check short-circuits, with
     // the flag the run must reach the region refresh and never re-run classification.
     let temp = tempfile::tempdir().unwrap();
+    // Folder name resolves via the gazetteer to IN-RJ (26.0173, 76.5026), so the
+    // forced refresh has a real region + GPS even though the fake JPEG has no EXIF.
     let input = temp.path().join("Trip");
-    let child = input.join("Child");
+    let child = input.join("Ranthambore");
     std::fs::create_dir_all(&child).unwrap();
     std::fs::write(child.join("DSC_1.jpg"), b"fake_jpeg_payload").unwrap();
 
+    // Hermetic: copy the fixture models dir to temp so no organize run (and no
+    // region refresh) ever fetches into or rewrites the committed fixtures.
+    // A stale synthetic region cache with an old fetched_at proves the forced
+    // refresh actually ran on the cached trip if it rewrites the file.
+    let models_dir = copy_models_fixture_to_temp(temp.path());
+    let cache_path = models_dir.join("region_cache").join("IN-RJ.json");
+    std::fs::create_dir_all(cache_path.parent().unwrap()).unwrap();
+    let stale_entry = RegionCacheEntry {
+        region_code: "IN-RJ".into(),
+        taxon_ids: vec!["stale_taxon1".into()],
+        source: "inat".into(),
+        fetched_at_unix_secs: 1_000,
+    };
+    write_region_cache(&cache_path, &stale_entry).unwrap();
+    let before_bytes = std::fs::read_to_string(&cache_path).unwrap();
+
     let bin = Path::new(env!("CARGO_BIN_EXE_avicull"));
+    let models_arg = models_dir.to_str().unwrap().to_string();
     let run = |extra: &[&str]| {
         let mut args = vec![
             "organize",
             "--input",
             input.to_str().unwrap(),
+            "--models-dir",
+            models_arg.as_str(),
             "--no-prompt",
         ];
         args.extend_from_slice(extra);
         std::process::Command::new(bin)
             .args(&args)
+            .env_remove("EBIRD_API_KEY")
             .output()
             .expect("run organize")
     };
@@ -438,5 +562,14 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
     assert_eq!(
         before, after,
         "a forced region refresh alone must not start a new classification run"
+    );
+    assert!(
+        stdout.contains("region cache refresh:"),
+        "forced refresh must print the one-line summary, stdout: {stdout}"
+    );
+    let after_bytes = std::fs::read_to_string(&cache_path).unwrap_or_default();
+    assert!(
+        after_bytes != before_bytes,
+        "forced refresh on a fully cached trip must rewrite the region cache file (attempted fetch against the temp models dir)"
     );
 }

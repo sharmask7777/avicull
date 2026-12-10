@@ -573,11 +573,18 @@ impl<'a> RegionCollection<'a> {
             let Some(region) = regions_for.get(&bundle.bundle_id).filter(|r| !r.is_empty()) else {
                 continue;
             };
-            representatives.entry(region.clone()).or_insert_with(|| {
-                bundle
-                    .gps_coords
-                    .map_or((0.0, 0.0), |gps| (gps.latitude, gps.longitude))
-            });
+            let coord = bundle
+                .gps_coords
+                .map_or((0.0, 0.0), |gps| (gps.latitude, gps.longitude));
+            let current = representatives.entry(region.clone()).or_insert(coord);
+            // Prefer the first finite non-zero GPS; (0,0) is only a fallback.
+            if *current == (0.0, 0.0)
+                && coord != (0.0, 0.0)
+                && coord.0.is_finite()
+                && coord.1.is_finite()
+            {
+                *current = coord;
+            }
         }
         Self {
             regions_for,
@@ -645,7 +652,9 @@ impl<'a> RegionCollection<'a> {
 /// Chooses the region codes to refresh and refreshes their checklists.
 ///
 /// Prints the eBird hint once when no API key is set and returns `models_dir/region_cache` for
-/// `infer.py`. Selection and budgeting live in [`RegionCollection::plan`].
+/// `infer.py`. Selection and budgeting live in [`RegionCollection::plan`]. Prints one
+/// summary line per run (`fetched/skipped-fresh/failed/over-cap`) so the 15-region cap
+/// truncation is never silent.
 fn refresh_region_checklists(
     args: &OrganizeArgs,
     models_dir: Option<&Path>,
@@ -655,6 +664,10 @@ fn refresh_region_checklists(
     let models_dir = models_dir?;
     let collection = RegionCollection::collect(selected, regions_for);
     if collection.representatives.is_empty() {
+        println!(
+            "[avicull] {}",
+            crate::classifier::RegionRefreshSummary::default().line()
+        );
         return Some(crate::classifier::region_cache_dir(models_dir));
     }
 
@@ -664,10 +677,18 @@ fn refresh_region_checklists(
         );
     }
 
-    for region in collection.plan(models_dir, args) {
-        if let Some((lat, lng)) = collection.representatives.get(&region) {
-            crate::classifier::ensure_region_checklist(
-                &region,
+    let planned = collection.plan(models_dir, args);
+    let mut summary = crate::classifier::RegionRefreshSummary {
+        over_cap: collection
+            .representatives
+            .len()
+            .saturating_sub(planned.len()),
+        ..crate::classifier::RegionRefreshSummary::default()
+    };
+    for region in &planned {
+        if let Some((lat, lng)) = collection.representatives.get(region) {
+            let (_, outcome) = crate::classifier::ensure_region_checklist_outcome(
+                region,
                 *lat,
                 *lng,
                 models_dir,
@@ -675,8 +696,10 @@ fn refresh_region_checklists(
                 crate::classifier::REGION_CACHE_TTL_SECS,
                 None,
             );
+            summary.record(outcome);
         }
     }
+    println!("[avicull] {}", summary.line());
 
     Some(crate::classifier::region_cache_dir(models_dir))
 }
@@ -1208,6 +1231,27 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         None => true,
     };
 
+    // A forced region refresh must fetch even on a fully cached trip (the Ranthambore
+    // scenario): run it before the early return, covering every discovered bundle's
+    // region. Classification is not re-run; catalog regeneration below stays.
+    let pre_refresh_models_dir =
+        resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let mut region_cache_directory: Option<PathBuf> = None;
+    if args.update_region_cache {
+        let all_selected: Vec<&AssetBundle> = all_discovered.iter().collect();
+        region_cache_directory = refresh_region_checklists(
+            args,
+            pre_refresh_models_dir.as_deref(),
+            &all_selected,
+            &regions_for_all_bundles,
+        );
+        if new_bundles.is_empty() && !existing_bundle_map.is_empty() && mode_matches {
+            println!(
+                "[avicull] Region cache refreshed; cached bundles were not reclassified. Pair with --reclassify to relabel cached bundles using the refreshed lists."
+            );
+        }
+    }
+
     if !existing_bundle_map.is_empty() && new_bundles.is_empty() && mode_matches {
         let trip_name = args
             .input
@@ -1247,9 +1291,10 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         return Ok(());
     }
 
-    let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let models_dir = pre_refresh_models_dir;
 
     // Forces refresh every region; otherwise only the regions of the bundles about to classify.
+    // The forced case already refreshed above (before the fully-cached early return).
     let selected: Vec<&AssetBundle> = if args.update_region_cache {
         all_discovered.iter().collect()
     } else {
@@ -1260,12 +1305,14 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
             .filter(|bundle| new_ids.contains(bundle.bundle_id.as_str()))
             .collect()
     };
-    let region_cache_directory = refresh_region_checklists(
-        args,
-        models_dir.as_deref(),
-        &selected,
-        &regions_for_all_bundles,
-    );
+    let region_cache_directory = region_cache_directory.or_else(|| {
+        refresh_region_checklists(
+            args,
+            models_dir.as_deref(),
+            &selected,
+            &regions_for_all_bundles,
+        )
+    });
 
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
 

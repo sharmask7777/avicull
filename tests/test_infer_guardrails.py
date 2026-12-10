@@ -194,11 +194,11 @@ def test_guardrail_visual_relevance_floor_rejects_noise_crops(tmp_path, monkeypa
     assert res["assigned_species_slug"] in ("_No_Subject_Detected", "Unknown")
 
 
-def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_path, monkeypatch):
-    """Guardrail invariant: When a bird has overwhelming visual evidence (e.g.
+def _build_dominance_engine(tmp_path, monkeypatch, *, checklist, visual):
+    """Shared synthetic engine for the dominance pair below.
 
-    Toco Toucan in a Seattle zoo or rare vagrant), it must NOT be overridden by
-    a local candidate that has near-zero visual probability (e.g. Brown Pelican 0.001).
+    Index 0 Brown Pelican (in US-WA), index 1 Toco Toucan (out of US-WA),
+    indices 2-4 filler species. ``visual`` is the MockVisual embedding row.
     """
     models_dir = tmp_path / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
@@ -212,7 +212,7 @@ def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_p
         },
         {
             "taxon_id": "toctou1",
-            "common_name": "Toco Toucan",
+            "common_name": "Toco_Toucan",
             "folder_slug": "Toco_Toucan",
             "category": "Bird",
         },
@@ -238,44 +238,19 @@ def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_p
     with open(models_dir / "taxonomy.json", "w", encoding="utf-8") as f:
         json.dump(taxonomy, f)
 
-    # 5 embeddings: orthogonal basis vectors
     embs = torch.zeros(5, 512, dtype=torch.float32)
     for i in range(5):
         embs[i, i] = 1.0
     save_file({"embeddings": embs}, str(models_dir / "species_embeddings.safetensors"))
 
-    # US-WA has Brown Pelican (index 0), NOT Toucan (index 1) or other 3
-    checklists = {"US-WA": ["brnpel"]}
     with open(models_dir / "regional_checklists.json", "w", encoding="utf-8") as f:
-        json.dump(checklists, f)
+        json.dump({"US-WA": checklist}, f)
 
     class MockVisual(torch.nn.Module):
         def forward(self, x):
-            # Logits = 100 * sim.
-            # We want Toucan (idx 1) logit = 35.0 (vis prob ~ 0.25)
-            # and Pelican (idx 0) logit = 32.7 (vis prob ~ 0.024)
-            # and sp3, sp4, sp5 logit = 32.7
-            # In softmax:
-            # exp(35.0 - 32.7) = exp(2.3) = ~10.
-            # sum = 10 + 1 + 1 + 1 + 1 = 14.
-            # Toucan prob = 10/14 = 71%?
-            # Let's adjust so Toucan is ~25%:
-            # If Toucan logit = 35.0, other 15 classes logit = 34.0:
-            # Here with 5 classes:
-            # If Toucan = 0.350, Pelican = 0.336, sp3 = 0.336, sp4 = 0.336, sp5 = 0.336:
-            # diff = 0.014 -> 100 * 0.014 = 1.4 -> exp(1.4) = 4.05.
-            # sum = 4.05 + 4 = 8.05.
-            # Toucan prob = 4.05 / 8.05 = 0.50.
-            # Pelican prob = 1 / 8.05 = 0.124.
-            # If Toucan gets 0.05 prior: 0.50 * 0.05 = 0.025.
-            # Pelican gets 1.0 prior: 0.124 * 1.0 = 0.124.
-            # Without visual dominance: Pelican (0.124) WINS over Toucan (0.025) by 5x!
             v = torch.zeros(x.shape[0], 512, device=x.device)
-            v[:, 1] = 0.350  # Toucan
-            v[:, 0] = 0.336  # Pelican
-            v[:, 2] = 0.336
-            v[:, 3] = 0.336
-            v[:, 4] = 0.336
+            for idx, val in enumerate(visual):
+                v[:, idx] = val
             return v / v.norm(dim=-1, keepdim=True)
 
     class MockModel:
@@ -288,8 +263,8 @@ def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_p
 
     class MockBox:
         def __init__(self):
-            self.cls = torch.tensor([14.0])  # bird
-            self.conf = torch.tensor([0.85])  # strong detection
+            self.cls = torch.tensor([14.0])
+            self.conf = torch.tensor([0.85])
             self.xyxy = torch.tensor([[10.0, 10.0, 100.0, 100.0]])
 
     class MockResult:
@@ -305,16 +280,81 @@ def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_p
     monkeypatch.setattr("scripts.infer.YOLO", lambda *a, **kw: MockYOLO())
 
     engine = AvianInferenceEngine(models_dir=str(models_dir))
+    # The engine prefers the repo's bundled data/regional_checklists.json over
+    # models_dir; pin the synthetic checklist + invalidate cached tensors so
+    # the dominance fixture is hermetic regardless of cwd/order.
+    engine.regional_checklists["US-WA"] = set(checklist)
+    engine.regional_prior_tensors.pop("US-WA", None)
 
     from PIL import Image
 
-    img_path = tmp_path / "zoo_toucan.jpg"
+    img_path = tmp_path / "bird.jpg"
     Image.new("RGB", (200, 200), color=(100, 100, 100)).save(img_path)
+    return engine, img_path
 
+
+# Visual dominance fixture: Toucan (idx1) sim 0.350 vs Pelican/others 0.336.
+# After L2 normalisation in _evaluate_detected_crop the softmax gives Toucan
+# ~0.50 and Pelican ~0.124. With the soft 0.05 prior Toucan scores 0.025 and
+# Pelican 0.124, i.e. Pelican wins 5x unless dominance rescues Toucan — but
+# dominance may only boost a taxon already proven locally present.
+_OUT_VISUAL = [0.336, 0.350, 0.336, 0.336, 0.336]
+
+
+def test_guardrail_visual_dominance_does_not_resurrect_absent_taxon(tmp_path, monkeypatch):
+    """Out-of-region top-1 (Toucan, vis ~0.50) must NOT win over the in-region
+    Pelican via the dominance override: the override is restricted to taxa
+    already proven locally present (prior >= 0.99). The 0.74-vis Western
+    Capercaillie over IN-RJ is the motivating regression (spec §Goals).
+    """
+    engine, img_path = _build_dominance_engine(
+        tmp_path, monkeypatch, checklist=["brnpel"], visual=_OUT_VISUAL
+    )
     res = engine.process_image(str(img_path), min_detect=0.25, region_code="US-WA")
+    assert res["category"] == "Bird"
+    assert res["assigned_species_slug"] == "Brown_Pelican", (
+        "Absent taxon must not be resurrected by visual dominance; "
+        f"got '{res['assigned_species_slug']}'"
+    )
+    top = res["top_predictions"][0]
+    assert top["taxon_id"] == "brnpel"
+    assert top["geo_prior"] == pytest.approx(1.0)
+    toucan = next(p for p in res["top_predictions"] if p["taxon_id"] == "toctou1")
+    assert toucan["geo_prior"] == pytest.approx(0.05)
 
-    # Guardrail Invariant: Strong visual match for Toucan MUST win over local Pelican
+
+def test_guardrail_visual_dominance_boosts_in_region_top1(tmp_path, monkeypatch):
+    """Same visual evidence, but Toucan is now in the US-WA checklist: dominance
+    (prior already 1.0) leaves the in-region top-1 winning — the only case the
+    override may act on.
+    """
+    engine, img_path = _build_dominance_engine(
+        tmp_path, monkeypatch, checklist=["brnpel", "toctou1"], visual=_OUT_VISUAL
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="US-WA")
     assert res["category"] == "Bird"
     assert res["assigned_species_slug"] == "Toco_Toucan", (
-        f"Expected Toco_Toucan, but prior forced '{res['assigned_species_slug']}'!"
+        f"Expected Toco_Toucan, but got '{res['assigned_species_slug']}'!"
     )
+
+
+def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_path, monkeypatch):
+    """Superseded expectation (spec correction, not a silent weakening):
+
+    The original guardrail asserted an out-of-region Toucan in US-WA must win via
+    visual dominance. The dynamic-region-cache spec restricts dominance to taxa
+    proven locally present (prior >= 0.99), because the unguarded override
+    resurrects absent taxa (Western Capercaillie vis 0.74 over IN-RJ). This test
+    now pins the spec behaviour: the in-region Pelican wins and the Toucan keeps
+    the soft 0.05 penalty; the in-region rescue case is covered by
+    ``test_guardrail_visual_dominance_boosts_in_region_top1`` above.
+    """
+    engine, img_path = _build_dominance_engine(
+        tmp_path, monkeypatch, checklist=["brnpel"], visual=_OUT_VISUAL
+    )
+    res = engine.process_image(str(img_path), min_detect=0.25, region_code="US-WA")
+    assert res["category"] == "Bird"
+    assert res["assigned_species_slug"] == "Brown_Pelican"
+    toucan = next(p for p in res["top_predictions"] if p["taxon_id"] == "toctou1")
+    assert toucan["geo_prior"] == pytest.approx(0.05)
+    assert toucan["visual_prob"] > 0.4

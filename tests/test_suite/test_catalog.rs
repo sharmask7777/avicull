@@ -10,6 +10,28 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
 
+fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let dst = host.join("models_copy");
+    std::fs::create_dir_all(&dst).unwrap();
+    let mut stack = vec![src_root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
+            let to = dst.join(&rel);
+            if from.is_dir() {
+                std::fs::create_dir_all(&to).unwrap();
+                stack.push(from);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    dst
+}
+
 #[test]
 fn test_generate_html_catalog_basic() {
     let dir = tempdir().expect("tempdir");
@@ -1749,7 +1771,7 @@ fn test_batch_correction_script_execution_and_manifest_update() {
         .write_all(b"<xmp>DSC_9001 SIDECAR</xmp>")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // Initial organization of photos in hierarchy mode
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
@@ -1875,7 +1897,7 @@ fn test_single_command_subshell_execution_and_manifest_update() {
         .write_all(b"<xmp>IMG_1234 SIDECAR</xmp>")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
@@ -2034,7 +2056,7 @@ fn test_copy_batch_script_zsh_interactive_compatibility_and_no_shebang() {
         .write_all(b"JPEG IMG_9999 DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
@@ -2771,7 +2793,7 @@ fn test_apply_corrections_resilient_to_missing_files() {
         .write_all(b"IMG_103 JPEG DATA")
         .unwrap();
 
-    let fixture_models_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
 
     // Organize input photos
     let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))

@@ -5,7 +5,30 @@ use avicull::types::*;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use tempfile::tempdir;
+
+fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
+    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let dst = host.join("models_copy");
+    std::fs::create_dir_all(&dst).unwrap();
+    let mut stack = vec![src_root.clone()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let entry = entry.unwrap();
+            let from = entry.path();
+            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
+            let to = dst.join(&rel);
+            if from.is_dir() {
+                std::fs::create_dir_all(&to).unwrap();
+                stack.push(from);
+            } else {
+                std::fs::copy(&from, &to).unwrap();
+            }
+        }
+    }
+    dst
+}
 
 #[test]
 fn test_cli_e2e_full_lifecycle() {
@@ -303,8 +326,7 @@ fn test_cli_e2e_inplace_default() {
         .write_all(b"<xmp>Leh Test</xmp>")
         .unwrap();
 
-    let fixture_models_dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
+    let fixture_models_dir = copy_models_fixture_to_temp(tmp.path());
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
