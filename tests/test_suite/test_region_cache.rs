@@ -1,5 +1,6 @@
 use avicull::classifier::*;
-use std::path::Path;
+use avicull::classifier::{inat_gateway_open, inat_gateway_open_with, reset_inat_gateway};
+use std::path::{Path, PathBuf};
 
 #[test]
 fn test_map_scientific_names_handles_subspecies_and_case() {
@@ -186,6 +187,139 @@ fn test_update_region_cache_flag_defaults_false_and_propagates() {
     assert!(child.update_region_cache);
     let parent = avicull::organizer::batch::build_parent_organize_args(&batch);
     assert!(parent.update_region_cache);
+}
+
+fn write_region_entry(models_dir: &Path, region: &str, source: &str, age_secs: u64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    write_region_cache(
+        &region_cache_path(models_dir, region),
+        &RegionCacheEntry {
+            region_code: region.into(),
+            taxon_ids: vec!["crseag1".into()],
+            source: source.into(),
+            fetched_at_unix_secs: now.saturating_sub(age_secs),
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn test_forced_refresh_returns_all_regions_from_cached_bundles() {
+    use avicull::organizer::engine::{RegionCollection, TripRegionMap};
+
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = |id: &str, folder: &str, gps: Option<(f64, f64)>| avicull::types::AssetBundle {
+        bundle_id: id.into(),
+        source_inode: 1,
+        trip_folder_name: folder.into(),
+        original_stem: id.into(),
+        primary_image: PathBuf::from(format!("/in/{folder}/{id}.jpg")),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
+            latitude,
+            longitude,
+            source: avicull::types::LocationSource::ExifGps,
+        }),
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from(format!("{folder}/{id}.jpg"))),
+    };
+    let all = [
+        bundle("a", "TripOne", Some((26.9, 75.8))),
+        bundle("b", "TripOne", None),
+        bundle("c", "TripTwo", None),
+        bundle("d", "TripTwo", None),
+    ];
+    let mut regions = TripRegionMap::new();
+    regions.insert("c".into(), "IN-UT".into());
+    regions.insert("d".into(), "IN-UT".into());
+    // Forced refresh selects every bundle, including ones not being reclassified.
+    let selected: Vec<&avicull::types::AssetBundle> = all.iter().collect();
+    let collection = RegionCollection::collect(&selected, &regions);
+
+    // Representative GPS is taken from the first bundle of the region; none -> 0,0 (iNat off).
+    assert_eq!(collection.representatives.get("IN-UT"), Some(&(0.0, 0.0)));
+    assert!(!collection.representatives.contains_key("IN-RJ"));
+    // Siblings of a due trip folder are pulled in ahead of unrelated regions.
+    assert_eq!(
+        collection.sibling_regions(&["IN-UT".into()]),
+        vec!["IN-UT".to_string()]
+    );
+    assert_eq!(
+        collection.sibling_regions(&["IN-RJ".into()]),
+        vec!["IN-RJ".to_string()]
+    );
+
+    // Forced refresh keeps every region even when everything is fresh and over the cap.
+    let args = forced_args();
+    for idx in 0..(avicull::classifier::REGION_FETCH_MAX_PER_RUN + 5) {
+        write_region_entry(dir.path(), &format!("ZZ-{idx:02}"), "inat", 60);
+    }
+    let plan = collection.plan(dir.path(), &args);
+    assert_eq!(plan, vec!["IN-UT".to_string()]);
+
+    // Without force, fresh entries are kept but always fill up to the cap.
+    let mut wide = TripRegionMap::new();
+    let mut wide_bundles = Vec::new();
+    for idx in 0..(avicull::classifier::REGION_FETCH_MAX_PER_RUN + 5) {
+        let id = format!("w{idx}");
+        wide_bundles.push(bundle(&id, "Wide", None));
+        wide.insert(id, format!("ZZ-{idx:02}"));
+    }
+    let wide_refs: Vec<&avicull::types::AssetBundle> = wide_bundles.iter().collect();
+    let wide_collection = RegionCollection::collect(&wide_refs, &wide);
+    // Regions without any cache are due, yet the cap still bounds how many get fetched.
+    // (the forced pass above re-read the shared fixture files, which the real E2E also writes.)
+    let capped = wide_collection.plan(dir.path(), &default_args());
+    assert_eq!(capped.len(), avicull::classifier::REGION_FETCH_MAX_PER_RUN);
+}
+
+fn default_args() -> avicull::cli::OrganizeArgs {
+    forced_args_with(false)
+}
+
+fn forced_args() -> avicull::cli::OrganizeArgs {
+    forced_args_with(true)
+}
+
+fn forced_args_with(update_region_cache: bool) -> avicull::cli::OrganizeArgs {
+    avicull::cli::OrganizeArgs {
+        input: PathBuf::from("."),
+        output: None,
+        dry_run: false,
+        force: false,
+        reclassify: false,
+        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
+        view_only: false,
+        min_confidence: 0.65,
+        min_detect: 0.25,
+        burst_window_ms: 3000,
+        confidence_mode: "burst-consensus".to_string(),
+        mode: avicull::types::OrganizationMode::InPlace,
+        geo_prior_weight: 1.0,
+        locations_file: None,
+        default_lat: None,
+        default_lon: None,
+        models_dir: None,
+        threads: Some(1),
+        location: None,
+        no_prompt: true,
+        max_cache_size: "5GB".to_string(),
+        verbose: false,
+        update_region_cache,
+    }
+}
+
+#[test]
+fn test_inat_gateway_outage_latches_for_process() {
+    reset_inat_gateway();
+    assert!(!inat_gateway_open_with(false));
+    // A later probe would succeed, but the latched outage keeps lookups off.
+    assert!(!inat_gateway_open());
+    reset_inat_gateway();
 }
 
 #[test]

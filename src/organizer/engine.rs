@@ -485,46 +485,159 @@ fn run_fallback_parallel_classification(
         .collect()
 }
 
-/// Refreshes the dynamic regional checklist cache for every distinct region present in `bundles`.
+/// Resolves the region code for `bundle` for region-cache purposes only.
 ///
-/// Collects at most one representative coordinate per region code, invokes
-/// [`crate::classifier::ensure_region_checklist`] once per region (honoring the `--update-region-cache`
-/// force flag and the region cache TTL), and returns `models_dir/region_cache` for `infer.py`
-/// consumption. Returns `None` when no models directory or no region codes are available.
-///
-/// Fetching is bounded by the per-source curl timeouts inside the classifier; region codes are
-/// visited sequentially so at most one region's fetches can be in flight at a time.
-fn ensure_region_cache_for_bundles(
-    args: &OrganizeArgs,
-    models_dir: Option<&Path>,
-    bundles: &[&AssetBundle],
+/// Prefers the location resolution, then the persisted bundle/directory locations, then the
+/// gazetteer match within 300 km of the bundle's own GPS. Never written back: the bio priors keep
+/// their existing provenance rules.
+fn regions_for_bundle(
+    bundle: &AssetBundle,
     bundle_regions: &std::collections::HashMap<String, String>,
-) -> Option<PathBuf> {
-    let models_dir = models_dir?;
-
-    let mut representatives: std::collections::BTreeMap<String, (Option<f64>, Option<f64>)> =
-        std::collections::BTreeMap::new();
-    for bundle in bundles {
-        let Some(region) = bundle_regions
-            .get(&bundle.bundle_id)
-            .filter(|r| !r.is_empty())
-        else {
-            continue;
-        };
-        let coords = bundle.gps_coords.map_or((None, None), |gps| {
-            (Some(gps.latitude), Some(gps.longitude))
+    gazetteer: &GazetteerEngine,
+    db: &crate::db::ManifestDb,
+) -> Option<String> {
+    if let Some(region) = bundle_regions
+        .get(&bundle.bundle_id)
+        .filter(|r| !r.is_empty())
+    {
+        return Some(region.clone());
+    }
+    let relative = bundle
+        .relative_path
+        .as_deref()
+        .unwrap_or(&bundle.primary_image);
+    let persisted = db
+        .get_bundle_location(&bundle.bundle_id)
+        .ok()
+        .flatten()
+        .or_else(|| {
+            db.get_hierarchical_directory_location(relative)
+                .ok()
+                .flatten()
+        })
+        .or_else(|| {
+            db.get_directory_location(&bundle.trip_folder_name)
+                .ok()
+                .flatten()
         });
-        representatives
-            .entry(region.clone())
-            .and_modify(|slot| {
-                if slot.0.is_none() && coords.0.is_some() {
-                    *slot = coords;
-                }
-            })
-            .or_insert(coords);
+    if let Some(region) = persisted
+        .map(|loc| loc.region_code)
+        .filter(|r| !r.is_empty())
+    {
+        return Some(region);
+    }
+    let coords = bundle.gps_coords?;
+    gazetteer
+        .find_nearest(coords.latitude, coords.longitude, Some(300.0))
+        .map(|(entry, _dist)| entry.region_code.clone())
+        .filter(|r| !r.is_empty())
+}
+
+/// Region lookup keyed by bundle id, including bundles that are not being reclassified.
+pub type TripRegionMap = std::collections::HashMap<String, String>;
+
+/// Per-run region refresh inputs and the regions they cover.
+///
+/// Region codes only steer the region cache and the embedded checklists; they are never written
+/// back to bundle decisions.
+pub struct RegionCollection<'a> {
+    /// Region code for every discovered bundle (bio priors keep their own provenance rules).
+    pub regions_for: &'a TripRegionMap,
+    /// One representative coordinate per region; `0.0`/`0.0` when the region has no GPS.
+    pub representatives: std::collections::BTreeMap<String, (f64, f64)>,
+}
+
+impl<'a> RegionCollection<'a> {
+    /// Collects representative coordinates for the `selected` bundles that carry a region code.
+    #[must_use]
+    pub fn collect(selected: &[&AssetBundle], regions_for: &'a TripRegionMap) -> Self {
+        let mut representatives = std::collections::BTreeMap::new();
+        for bundle in selected {
+            let Some(region) = regions_for.get(&bundle.bundle_id).filter(|r| !r.is_empty()) else {
+                continue;
+            };
+            representatives.entry(region.clone()).or_insert_with(|| {
+                bundle
+                    .gps_coords
+                    .map_or((0.0, 0.0), |gps| (gps.latitude, gps.longitude))
+            });
+        }
+        Self {
+            regions_for,
+            representatives,
+        }
     }
 
-    if representatives.is_empty() {
+    /// Region codes (sorted) without a fresh live cache entry under `models_dir`.
+    #[must_use]
+    pub fn due_regions(&self, models_dir: &Path) -> Vec<String> {
+        self.representatives
+            .keys()
+            .filter(|region| {
+                let cached = crate::classifier::load_cached_region(
+                    &crate::classifier::region_cache_path(models_dir, region),
+                );
+                !crate::classifier::is_region_cache_fresh_ensure_static(cached)
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// `seed` plus every region sharing a trip folder with it, sorted.
+    #[must_use]
+    pub fn sibling_regions(&self, seed: &[String]) -> Vec<String> {
+        let families: std::collections::BTreeSet<&String> = seed
+            .iter()
+            .filter_map(|id| self.regions_for.get(id))
+            .collect();
+        let mut out: std::collections::BTreeSet<String> = seed.iter().cloned().collect();
+        for (id, family) in self.regions_for {
+            if families.contains(family) {
+                out.insert(id.clone());
+            }
+        }
+        out.into_iter().collect()
+    }
+
+    /// Regions to refresh, in order and capped at [`crate::classifier::REGION_FETCH_MAX_PER_RUN`].
+    ///
+    /// `--update-region-cache` refreshes every region uncapped. Otherwise due regions come first,
+    /// then their trip-folder siblings, then other regions until the cap; an all-fresh set
+    /// refreshes nothing.
+    #[must_use]
+    pub fn plan(&self, models_dir: &Path, args: &OrganizeArgs) -> Vec<String> {
+        if args.update_region_cache {
+            return self.representatives.keys().cloned().collect();
+        }
+        let cap = crate::classifier::REGION_FETCH_MAX_PER_RUN;
+        let due = self.due_regions(models_dir);
+        let mut budgeted = self.sibling_regions(&due);
+        for region in self.representatives.keys() {
+            if budgeted.len() >= cap {
+                break;
+            }
+            if !budgeted.contains(region) {
+                budgeted.push(region.clone());
+            }
+        }
+        budgeted.truncate(cap);
+        budgeted
+    }
+}
+
+/// Chooses the region codes to refresh and refreshes their checklists.
+///
+/// Prints the eBird hint once when no API key is set and returns `models_dir/region_cache` for
+/// `infer.py`. Selection and budgeting live in [`RegionCollection::plan`].
+fn refresh_region_checklists(
+    args: &OrganizeArgs,
+    models_dir: Option<&Path>,
+    selected: &[&AssetBundle],
+    regions_for: &TripRegionMap,
+) -> Option<PathBuf> {
+    let models_dir = models_dir?;
+    let collection = RegionCollection::collect(selected, regions_for);
+    if collection.representatives.is_empty() {
         return Some(crate::classifier::region_cache_dir(models_dir));
     }
 
@@ -534,16 +647,18 @@ fn ensure_region_cache_for_bundles(
         );
     }
 
-    for (region, (lat, lng)) in &representatives {
-        crate::classifier::ensure_region_checklist(
-            region,
-            lat.unwrap_or(0.0),
-            lng.unwrap_or(0.0),
-            models_dir,
-            args.update_region_cache,
-            crate::classifier::REGION_CACHE_TTL_SECS,
-            None,
-        );
+    for region in collection.plan(models_dir, args) {
+        if let Some((lat, lng)) = collection.representatives.get(&region) {
+            crate::classifier::ensure_region_checklist(
+                &region,
+                *lat,
+                *lng,
+                models_dir,
+                args.update_region_cache,
+                crate::classifier::REGION_CACHE_TTL_SECS,
+                None,
+            );
+        }
     }
 
     Some(crate::classifier::region_cache_dir(models_dir))
@@ -992,6 +1107,17 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         }
     }
 
+    // Regions keyed by bundle id for every discovered bundle. Bio priors still use `bundle_regions`
+    // only; this map exists so region refreshes are neither confined to new bundles nor to the
+    // EXIF-less ones the gazetteer pass above walks.
+    let regions_for_all_bundles: std::collections::HashMap<String, String> = all_discovered
+        .iter()
+        .filter_map(|bundle| {
+            regions_for_bundle(bundle, &bundle_regions, &gazetteer_engine, &db)
+                .map(|r| (bundle.bundle_id.clone(), r))
+        })
+        .collect();
+
     // Reconcile any manual filesystem moves in the output directory (hierarchy mode)
     if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy
         && operating_root.exists()
@@ -1110,8 +1236,23 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
 
     let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
 
-    let region_cache_directory =
-        ensure_region_cache_for_bundles(args, models_dir.as_deref(), &new_bundles, &bundle_regions);
+    // Forces refresh every region; otherwise only the regions of the bundles about to classify.
+    let selected: Vec<&AssetBundle> = if args.update_region_cache {
+        all_discovered.iter().collect()
+    } else {
+        let new_ids: std::collections::HashSet<&str> =
+            new_bundles.iter().map(|b| b.bundle_id.as_str()).collect();
+        all_discovered
+            .iter()
+            .filter(|bundle| new_ids.contains(bundle.bundle_id.as_str()))
+            .collect()
+    };
+    let region_cache_directory = refresh_region_checklists(
+        args,
+        models_dir.as_deref(),
+        &selected,
+        &regions_for_all_bundles,
+    );
 
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
 

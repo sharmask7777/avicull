@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import sys
+import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -77,6 +78,9 @@ class AssetCategory(str, Enum):
 
 
 CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
+
+# Mirror of the Rust REGION_CACHE_TTL_SECS freshness horizon for dynamic region cache files.
+REGION_CACHE_TTL_SECS = 90 * 86400
 
 # Categories whose members can appear on a regional (mostly eBird/iNaturalist) checklist.
 BIOLOGICAL_CATEGORIES: frozenset[str] = frozenset(
@@ -522,25 +526,32 @@ class AvianInferenceEngine:
         self._overlay_dynamic_region_cache()
 
     def _overlay_dynamic_region_cache(self) -> None:
-        """Unions dynamically fetched region cache entries from AVICULL_REGION_CACHE_DIR.
+        """Unions fresh dynamically fetched region cache entries from AVICULL_REGION_CACHE_DIR.
 
-        Each ``*.json`` file is a RegionCacheEntry keyed by ``region_code``. At most one file
-        per region is applied; prior tensors for affected regions are invalidated so stale
-        checklists cannot linger after a refetch.
+        Each ``*.json`` file is a RegionCacheEntry keyed by ``region_code``. An entry is applied
+        only when it is live (``source != "static"``) and younger than REGION_CACHE_TTL_SECS;
+        static echoes and expired entries are ignored so the curated static checklist wins.
+        Prior tensors for affected regions are invalidated so a refetch never leaves a stale
+        checklist behind.
         """
         cache_dir = os.environ.get("AVICULL_REGION_CACHE_DIR", "")
         if not cache_dir or not os.path.isdir(cache_dir):
             return
+        now = int(time.time())
         for path in sorted(glob.glob(os.path.join(cache_dir, "*.json"))):
             try:
                 with open(path, encoding="utf-8") as f:
                     entry = json.load(f)
                 region_code = str(entry.get("region_code", "")).strip()
                 taxon_ids = entry.get("taxon_ids", [])
-            except (OSError, json.JSONDecodeError, AttributeError) as e:
+                source = str(entry.get("source", ""))
+                fetched_at = int(entry.get("fetched_at_unix_secs", 0))
+            except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as e:
                 logging.warning(f"Failed to load region cache entry {path}: {e}")
                 continue
             if not region_code or not isinstance(taxon_ids, list):
+                continue
+            if source == "static" or now - fetched_at >= REGION_CACHE_TTL_SECS:
                 continue
             self.regional_checklists.setdefault(region_code, set()).update(
                 str(taxon_id) for taxon_id in taxon_ids

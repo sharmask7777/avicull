@@ -448,7 +448,22 @@ pub fn fetch_inat_species_names(
     taxon_id: u32,
     timeout_secs: u32,
 ) -> Vec<String> {
+    fetch_inat_species_names_guarded(lat, lng, taxon_id, timeout_secs, true)
+}
+
+/// Body of [`fetch_inat_species_names`]; `use_gateway` consults the per-process reachability
+/// gate (disabled for the probe itself).
+fn fetch_inat_species_names_guarded(
+    lat: f64,
+    lng: f64,
+    taxon_id: u32,
+    timeout_secs: u32,
+    use_gateway: bool,
+) -> Vec<String> {
     const PER_PAGE: u64 = 200;
+    if use_gateway && !inat_gateway_open() {
+        return Vec::new();
+    }
     let mut names: Vec<String> = Vec::new();
     let mut page = 1u64;
     let mut empty_pages = 0u8;
@@ -480,6 +495,51 @@ pub fn fetch_inat_species_names(
     names.sort();
     names.dedup();
     names
+}
+
+/// Locks the process-wide iNaturalist reachability gate.
+fn inat_gate() -> std::sync::MutexGuard<'static, InatReach> {
+    INAT_REACHABILITY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Returns `true` when iNaturalist lookups should be attempted.
+///
+/// The first call probes iNaturalist once (single 3 s request) and latches the result for the
+/// rest of the process, so a dead network costs at most one short probe per run instead of a
+/// timeout per source per region.
+pub fn inat_gateway_open() -> bool {
+    if let InatReach::Unreachable = *inat_gate() {
+        return false;
+    }
+    let mut state = inat_gate();
+    if let InatReach::Unknown = *state {
+        *state = if fetch_url_text(INAT_PROBE_URL, &[], INAT_PROBE_TIMEOUT_SECS).is_some() {
+            InatReach::Reachable
+        } else {
+            InatReach::Unreachable
+        };
+    }
+    !matches!(*state, InatReach::Unreachable)
+}
+
+/// Test-only twin of [`inat_gateway_open`] with an injected first-probe result.
+pub fn inat_gateway_open_with(probe_reachable: bool) -> bool {
+    let mut state = inat_gate();
+    if let InatReach::Unknown = *state {
+        *state = if probe_reachable {
+            InatReach::Reachable
+        } else {
+            InatReach::Unreachable
+        };
+    }
+    !matches!(*state, InatReach::Unreachable)
+}
+
+/// Resets the process-wide iNaturalist gate (used by tests).
+pub fn reset_inat_gateway() {
+    *inat_gate() = InatReach::Unknown;
 }
 
 /// Computes the page count implied by an iNaturalist response's `total_results` field.
@@ -617,6 +677,32 @@ const INAT_ICONIC_TAXON_IDS: [u32; 4] = [40151, 26036, 20978, 47158];
 /// Per-request timeout in seconds for the remote checklist fetchers.
 const REGION_FETCH_TIMEOUT_SECS: u32 = 15;
 
+/// Short per-request timeout for the iNaturalist reachability probe.
+const INAT_PROBE_TIMEOUT_SECS: u32 = 3;
+
+/// iNaturalist probe URL: a single tiny species-count request that only checks reachability.
+const INAT_PROBE_URL: &str = "https://api.inaturalist.org/v1/observations/species_counts\
+                             ?lat=0&lng=0&radius=5&taxon_id=1&quality_grade=research&per_page=1&page=1";
+
+/// Maximum number of regions whose checklist is refreshed from the network in one run.
+///
+/// Bounds worst-case latency; remaining regions keep their static checklist. `--update-region-cache`
+/// bypasses the cap.
+pub const REGION_FETCH_MAX_PER_RUN: usize = 15;
+
+/// Outcome of the first live fetch attempt in a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InatReach {
+    /// Not probed yet.
+    Unknown,
+    /// The probe reached iNaturalist.
+    Reachable,
+    /// The probe failed; remaining iNaturalist lookups are skipped (also makes retries lazy).
+    Unreachable,
+}
+
+static INAT_REACHABILITY: std::sync::Mutex<InatReach> = std::sync::Mutex::new(InatReach::Unknown);
+
 /// Provenance marker for cache entries built purely from the embedded checklist.
 pub const REGION_SOURCE_STATIC: &str = "static";
 
@@ -659,6 +745,22 @@ fn is_region_cache_fresh_ensure_static_at(
         }
         None => false,
     }
+}
+
+/// Returns live non-avian taxon IDs via iNaturalist.
+///
+/// The embedded taxonomy is only decoded when the caller already knows a checklist source is
+/// available (`needs_taxonomy`) or the gate is open, so offline runs skip the decode entirely.
+fn fetch_non_avian_ids(lat: f64, lng: f64, needs_taxonomy: bool) -> Vec<String> {
+    if !(lat.is_finite() && lng.is_finite()) || (lat == 0.0 && lng == 0.0) {
+        return Vec::new();
+    }
+    let taxonomy = if needs_taxonomy || inat_gateway_open() {
+        load_embedded_taxonomy_records()
+    } else {
+        return Vec::new();
+    };
+    fetch_inat_taxon_ids(lat, lng, &taxonomy)
 }
 
 /// Resolves the eBird API key from an explicit argument or the `EBIRD_API_KEY` environment variable.
@@ -728,12 +830,7 @@ pub fn ensure_region_checklist(
     let ebird_ids = resolve_ebird_api_key(ebird_api_key)
         .and_then(|key| fetch_ebird_region_checklist(region, &key, REGION_FETCH_TIMEOUT_SECS))
         .unwrap_or_default();
-    let taxonomy = if ebird_ids.is_empty() && static_ids.is_empty() {
-        Vec::new()
-    } else {
-        load_embedded_taxonomy_records()
-    };
-    let inat_ids = fetch_inat_taxon_ids(lat, lng, &taxonomy);
+    let inat_ids = fetch_non_avian_ids(lat, lng, !ebird_ids.is_empty() || !static_ids.is_empty());
 
     let fetched_live = !(ebird_ids.is_empty() && inat_ids.is_empty());
     let taxon_ids = merge_region_sources(&static_ids, &ebird_ids, &inat_ids);
