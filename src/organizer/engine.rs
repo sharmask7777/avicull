@@ -485,6 +485,23 @@ fn run_fallback_parallel_classification(
         .collect()
 }
 
+/// Returns `true` when the recorded directory signature and run mode match the current directory.
+///
+/// Used to short-circuit organize runs that would find nothing new.
+fn directory_signature_matches(db: &crate::db::ManifestDb, args: &OrganizeArgs) -> bool {
+    let Ok(Some(saved_sig)) = db.get_directory_sync_state(".") else {
+        return false;
+    };
+    let Ok(current_sig) = crate::scanner::probe::compute_directory_signature(&args.input) else {
+        return false;
+    };
+    let mode_matches = db
+        .get_latest_run_mode()
+        .unwrap_or(None)
+        .is_none_or(|m| m == args.mode);
+    current_sig == saved_sig && mode_matches
+}
+
 /// Resolves the region code for `bundle` for region-cache purposes only.
 ///
 /// Prefers the location resolution, then the persisted bundle/directory locations, then the
@@ -850,24 +867,20 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         return Ok(());
     }
 
+    // `--update-region-cache` deliberately falls through so the refresh below runs for every
+    // bundle; the manifest, catalog and directory signature are still rewritten by normal flow.
     let catalog_path = operating_root.join(DEFAULT_CATALOG_FILENAME);
-    if !args.force && !args.reclassify && catalog_path.exists() {
-        if let Ok(Some(saved_sig)) = db.get_directory_sync_state(".") {
-            if let Ok(current_sig) = crate::scanner::probe::compute_directory_signature(&args.input)
-            {
-                let mode_matches = db
-                    .get_latest_run_mode()
-                    .unwrap_or(None)
-                    .is_none_or(|m| m == args.mode);
-                if current_sig == saved_sig && mode_matches {
-                    println!(
-                        "⚡ Directory '{}' is already up to date (unchanged signature). Skipping.",
-                        args.input.display()
-                    );
-                    return Ok(());
-                }
-            }
-        }
+    if !args.force
+        && !args.reclassify
+        && !args.update_region_cache
+        && catalog_path.exists()
+        && directory_signature_matches(&db, args)
+    {
+        println!(
+            "⚡ Directory '{}' is already up to date (unchanged signature). Skipping.",
+            args.input.display()
+        );
+        return Ok(());
     }
 
     // Discover and import child manifests from subdirectories if any exist

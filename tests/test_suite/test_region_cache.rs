@@ -379,3 +379,64 @@ fn test_ensure_offline_returns_static_without_panicking() {
     assert_eq!(entry.source, REGION_SOURCE_STATIC);
     assert!(!entry.taxon_ids.is_empty());
 }
+
+#[test]
+fn test_forced_region_refresh_bypasses_signature_early_return() {
+    // Unchanged trip already organized: without the flag the signature check short-circuits, with
+    // the flag the run must reach the region refresh and never re-run classification.
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("Trip");
+    let child = input.join("Child");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("DSC_1.jpg"), b"fake_jpeg_payload").unwrap();
+
+    let bin = Path::new(env!("CARGO_BIN_EXE_avicull"));
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "organize",
+            "--input",
+            input.to_str().unwrap(),
+            "--no-prompt",
+        ];
+        args.extend_from_slice(extra);
+        std::process::Command::new(bin)
+            .args(&args)
+            .output()
+            .expect("run organize")
+    };
+    assert!(run(&[]).status.success(), "initial organize");
+    let db_path = avicull::resolve_manifest_db_path(None, Some(&input), None, None);
+    let before = avicull::db::ManifestDb::open(&db_path)
+        .unwrap()
+        .get_latest_run_id()
+        .unwrap()
+        .unwrap_or_default();
+
+    let plain = run(&[]);
+    assert!(plain.status.success());
+    assert!(
+        String::from_utf8_lossy(&plain.stdout).contains("already up to date"),
+        "unchanged trip must short-circuit without the flag"
+    );
+
+    let forced = run(&["--update-region-cache"]);
+    assert!(forced.status.success());
+    let stdout = String::from_utf8_lossy(&forced.stdout);
+    assert!(
+        !stdout.contains("(unchanged signature)"),
+        "forced refresh must bypass the signature short-circuit, stdout: {stdout}"
+    );
+    assert!(
+        !stdout.contains("Running detection and classification"),
+        "cached bundles must not be reclassified, stdout: {stdout}"
+    );
+    let after = avicull::db::ManifestDb::open(&db_path)
+        .unwrap()
+        .get_latest_run_id()
+        .unwrap()
+        .unwrap_or_default();
+    assert_eq!(
+        before, after,
+        "a forced region refresh alone must not start a new classification run"
+    );
+}
