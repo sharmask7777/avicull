@@ -506,22 +506,25 @@ fn run_location(args: LocationArgs) -> Result<()> {
 
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
     let outcome = apply_location(&db, &directory_key, &args.file, &resolved)?;
-    println!("{}", outcome.summary);
+    let refreshed = refresh_catalog_after_location(&db, &resolve_operating_root(&db_path));
 
-    if let Some(path) = outcome.catalog_path {
-        println!(
-            "✓ Wrote catalog with updated locations to '{}'",
+    // Collected first so the resolved coordinate is out of scope before anything is printed.
+    let mut confirmation = outcome.summary;
+    if let Some(path) = &outcome.catalog_path {
+        let _ = write!(
+            confirmation,
+            "\n✓ Wrote catalog with updated locations to '{}'",
             path.display()
         );
     }
-
-    let operating_root = resolve_operating_root(&db_path);
-    if let Some(path) = refresh_catalog_after_location(&db, &operating_root) {
-        println!(
-            "✓ Regenerated photo catalog with updated locations at '{}'",
+    if let Some(path) = refreshed {
+        let _ = write!(
+            confirmation,
+            "\n✓ Regenerated photo catalog with updated locations at '{}'",
             path.display()
         );
     }
+    println!("{confirmation}");
     Ok(())
 }
 
