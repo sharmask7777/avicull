@@ -497,13 +497,12 @@ fn run_location(args: LocationArgs) -> Result<()> {
     )?;
     // The confirmation block is built in a function that never holds the resolved coordinates,
     // so no printing path carries latitude or longitude.
-    let confirmation = confirm_location(&db, &db_path, args)?;
-    emit(confirmation);
+    emit(&confirm_location(&db, &db_path, args)?);
     Ok(())
 }
 
 /// Writes one rendered confirmation block to stdout, without holding the values it describes.
-fn emit(block: String) {
+fn emit(block: &str) {
     println!("{block}");
 }
 
