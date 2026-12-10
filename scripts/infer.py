@@ -92,6 +92,7 @@ CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
 # Mirror of the Rust REGION_CACHE_TTL_SECS freshness horizon for dynamic region cache files.
 REGION_CACHE_TTL_SECS = 90 * 86400
 
+
 class CategoryAnchorResult(NamedTuple):
     """Immutable result from Stage 1 category anchor gating."""
 

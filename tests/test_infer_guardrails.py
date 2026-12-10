@@ -638,6 +638,7 @@ def test_guardrail_regional_prior_filters_out_of_region_mammalia_when_region_has
     assert res["category"] == "Mammalia"
     assert res["assigned_species_slug"] == "Sloth_Bear"
 
+
 def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_path, monkeypatch):
     """Superseded expectation (spec correction, not a silent weakening):
 
