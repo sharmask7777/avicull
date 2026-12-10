@@ -115,32 +115,37 @@ fn test_regional_prior_multiplier_variations() {
 
     // None region defaults to neutral 1.0
     assert_eq!(
-        get_regional_prior_multiplier(None, "sparrow", &checklists),
+        get_regional_prior_multiplier(None, "sparrow", &AssetCategory::Bird, &checklists),
         1.0
     );
 
     // Empty region string defaults to 1.0
     assert_eq!(
-        get_regional_prior_multiplier(Some(""), "sparrow", &checklists),
+        get_regional_prior_multiplier(Some(""), "sparrow", &AssetCategory::Bird, &checklists),
         1.0
     );
 
     // Unknown region defaults to 1.0
     assert_eq!(
-        get_regional_prior_multiplier(Some("UNKNOWN-REGION-XYZ"), "sparrow", &checklists),
+        get_regional_prior_multiplier(
+            Some("UNKNOWN-REGION-XYZ"),
+            "sparrow",
+            &AssetCategory::Bird,
+            &checklists
+        ),
         1.0
     );
 
     // Known region with native species returns 1.0
     assert_eq!(
-        get_regional_prior_multiplier(Some("IN"), "sparrow", &checklists),
+        get_regional_prior_multiplier(Some("IN"), "sparrow", &AssetCategory::Bird, &checklists),
         1.0
     );
 
-    // Known region with non-occurring species returns 0.001
+    // Known region with non-occurring species returns 0.05
     assert_eq!(
-        get_regional_prior_multiplier(Some("IN"), "penguin", &checklists),
-        0.001
+        get_regional_prior_multiplier(Some("IN"), "penguin", &AssetCategory::Bird, &checklists),
+        0.05
     );
 }
 

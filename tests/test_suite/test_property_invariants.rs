@@ -8,6 +8,7 @@ use avicull::location::path_parser::{
     extract_candidate_location_tokens, is_structural_noise_token,
 };
 use avicull::location::resolver::{format_coord, resolve_from_override};
+use avicull::types::AssetCategory;
 use proptest::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -196,12 +197,13 @@ proptest! {
         let mult = get_regional_prior_multiplier(
             region.as_deref(),
             &taxon_id,
+            &AssetCategory::Bird,
             &EMBEDDED_REGIONAL_CHECKLISTS,
         );
 
         prop_assert!(
-            (mult - 1.0).abs() < 1e-9 || (mult - 0.001).abs() < 1e-9,
-            "Multiplier must be either 1.0 or 0.001, got {}", mult
+            (mult - 1.0).abs() < 1e-9 || (mult - 0.05).abs() < 1e-9,
+            "Multiplier must be either 1.0 or 0.05, got {}", mult
         );
     }
 
@@ -210,6 +212,7 @@ proptest! {
         let mult = get_regional_prior_multiplier(
             None,
             &taxon_id,
+            &AssetCategory::Bird,
             &EMBEDDED_REGIONAL_CHECKLISTS,
         );
         prop_assert_eq!(mult, 1.0, "None region must always yield neutral prior 1.0");
@@ -227,6 +230,7 @@ proptest! {
                 let mult = get_regional_prior_multiplier(
                     Some(reg),
                     native_taxon,
+                    &AssetCategory::Bird,
                     &EMBEDDED_REGIONAL_CHECKLISTS,
                 );
                 prop_assert_eq!(

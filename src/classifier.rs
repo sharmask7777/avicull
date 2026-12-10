@@ -22,7 +22,9 @@
 //! ## Regional Checklist Attenuation
 //!
 //! When a trip or image is mapped to a specific ISO 3166-2 regional checklist code (e.g. `"IN-RJ"` for Rajasthan, India),
-//! non-occurring taxa are penalized by a multiplier of $10^{-3}$ ($0.001$), while native species retain a neutral $1.0\times$ multiplier.
+//! any biological taxon (bird, mammal, insect, reptile, amphibian) absent from that region's checklist receives a soft
+//! $0.05\times$ multiplier, while listed taxa and photographic genres (scenery, architecture, portrait, abstract) keep
+//! a neutral $1.0\times$ multiplier. Missing or unrecognized regions are always neutral.
 
 pub use crate::types::TaxonPrediction;
 use crate::types::{AssetCategory, GpsCoordinate, SpeciesPrediction};
@@ -589,24 +591,27 @@ pub fn map_scientific_names_to_taxon_ids(
     matched
 }
 
-/// Calculates the regional checklist prior multiplier for a taxon.
+/// Soft regional checklist prior multiplier for a taxon of a given category.
+///
+/// Biological categories ([`AssetCategory::Bird`], [`AssetCategory::Mammalia`],
+/// [`AssetCategory::Insecta`], [`AssetCategory::Reptilia`], [`AssetCategory::Amphibia`])
+/// are all subject to checklist membership; photographic genres
+/// (Scenery, Architecture, Portrait, Abstract, `NoSubjectDetected`) are ignored.
 ///
 /// Returns:
-/// - `1.0` if `region_code` is `None`, empty, unrecognized, if the taxon is documented on that region's checklist,
-///   or if the taxon belongs to a non-avian domain (Mammalia, Insecta, Scenery, Other).
-/// - `0.001` if an avian taxon is absent from a recognized regional checklist.
+/// - `1.0` for genre categories, or when `region_code` is `None`, empty, or unrecognized,
+///   or when the taxon is documented on that region's checklist.
+/// - `0.05` for a biological taxon absent from a recognized regional checklist
+///   (including a recognized region whose list is empty).
 #[inline]
+#[must_use]
 pub fn get_regional_prior_multiplier(
     region_code: Option<&str>,
     taxon_id: &str,
+    category: &AssetCategory,
     checklists: &HashMap<String, HashSet<String>>,
 ) -> f64 {
-    let lower = taxon_id.to_lowercase();
-    if lower.starts_with("mammal")
-        || lower.starts_with("insect")
-        || lower.starts_with("scen")
-        || lower.starts_with("port")
-    {
+    if !category.is_biological() {
         return 1.0;
     }
     match region_code {
@@ -615,7 +620,7 @@ pub fn get_regional_prior_multiplier(
                 if species_set.contains(taxon_id) {
                     1.0
                 } else {
-                    0.001
+                    0.05
                 }
             } else {
                 1.0
@@ -798,13 +803,12 @@ impl TaxonClassifier for MockSpeciesClassifier {
             let mut adjusted = self.predictions.clone();
             for pred in &mut adjusted {
                 let category = pred.category();
-                let mult = if category == AssetCategory::Bird {
-                    get_regional_prior_multiplier(Some(region), &pred.taxon_id, &self.checklists)
-                        as f32
-                } else {
-                    1.0
-                };
-                pred.combined_score *= mult;
+                pred.combined_score *= get_regional_prior_multiplier(
+                    Some(region),
+                    &pred.taxon_id,
+                    &category,
+                    &self.checklists,
+                ) as f32;
             }
             adjusted.sort_by(|a, b| {
                 b.combined_score
@@ -888,9 +892,11 @@ impl TaxonClassifier for OrtSpeciesClassifier {
 
         if let Some(region) = region_code {
             for (i, p) in mock_preds.iter().enumerate() {
+                let category = p.category();
                 let multiplier = get_regional_prior_multiplier(
                     Some(region),
                     &p.taxon_id,
+                    &category,
                     &self.regional_checklists,
                 ) as f32;
                 geo_priors[i] *= multiplier;

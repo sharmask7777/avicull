@@ -285,6 +285,18 @@ impl AssetCategory {
         }
     }
 
+    /// Returns whether this category denotes a biological taxon subject to regional occurrence priors.
+    ///
+    /// True for [`Self::Bird`], [`Self::Mammalia`], [`Self::Insecta`], [`Self::Reptilia`], and
+    /// [`Self::Amphibia`]; false for photographic genres and [`Self::NoSubjectDetected`].
+    #[must_use]
+    pub fn is_biological(&self) -> bool {
+        matches!(
+            self,
+            Self::Bird | Self::Mammalia | Self::Insecta | Self::Reptilia | Self::Amphibia
+        )
+    }
+
     /// Resolves an asset category from an assigned species or entity slug.
     ///
     /// # Arguments
