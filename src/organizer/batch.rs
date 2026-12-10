@@ -339,7 +339,10 @@ pub fn run_parent_rollup(args: &OrganizeAllArgs, child_dirs: &[PathBuf]) -> Resu
 
     let staging_db = ManifestDb::open_or_create(&staging_db_path)?;
 
+    let canonical_operating_root = operating_root.canonicalize().ok();
     let mut valid_child_rel_paths = Vec::with_capacity(child_dirs.len());
+    let mut child_contexts: std::collections::HashMap<String, (ManifestDb, PathBuf)> =
+        std::collections::HashMap::with_capacity(child_dirs.len());
     for child_dir in child_dirs {
         let child_name = child_dir
             .file_name()
@@ -408,6 +411,13 @@ pub fn run_parent_rollup(args: &OrganizeAllArgs, child_dirs: &[PathBuf]) -> Resu
             }
             staging_db.import_child_manifest(&child_manifest, Path::new(&child_name))?;
         }
+
+        let child_op_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+            child_output.unwrap_or_else(|| child_dir.join("birds_hierarchy"))
+        } else {
+            operating_root.clone()
+        };
+        child_contexts.insert(child_name, (child_db, child_op_root));
     }
 
     // Prune child records whose directory no longer exists on disk
@@ -419,13 +429,37 @@ pub fn run_parent_rollup(args: &OrganizeAllArgs, child_dirs: &[PathBuf]) -> Resu
     // Assemble catalog items from staging DB (0 image reads)
     let all_bundles = staging_db.get_all_bundles(None)?;
     let mut catalog_items = Vec::with_capacity(all_bundles.len());
-    for (decision, bundle) in &all_bundles {
-        let mut item = CatalogItem::from_bundle_and_decision(bundle, decision, None, None, None);
+    for (decision, mut bundle) in all_bundles {
         let child_sub = bundle
             .relative_path
             .as_ref()
             .and_then(|p| p.iter().next().map(|c| c.to_string_lossy().to_string()))
             .unwrap_or_else(|| bundle.trip_folder_name.clone());
+
+        let mut item = if let Some((child_db, child_op_root)) = child_contexts.get(&child_sub) {
+            let child_can_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+                child_op_root.canonicalize().ok()
+            } else {
+                canonical_operating_root.clone()
+            };
+            crate::organizer::build_catalog_item_for_mode(
+                child_db,
+                bundle,
+                &decision,
+                args.mode,
+                child_op_root,
+                child_can_root.as_deref(),
+            )
+        } else {
+            if args.mode != OrganizationMode::HierarchicalHardlinkHierarchy {
+                crate::organizer::rebase_bundle_to_operating_root(
+                    &mut bundle,
+                    &operating_root,
+                    canonical_operating_root.as_deref(),
+                );
+            }
+            CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None)
+        };
         item.subdirectory = Some(child_sub);
         catalog_items.push(item);
     }

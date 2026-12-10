@@ -487,6 +487,7 @@ struct RelocateContext<'a> {
     target_dir: &'a Path,
     normalized_category: &'a str,
     operating_root: &'a Path,
+    canonical_root: Option<&'a Path>,
     db: &'a ManifestDb,
     storage_backend: &'a dyn crate::storage::StorageBackend,
     was_dataless: bool,
@@ -502,9 +503,25 @@ fn relocate_bundle_hardlinks(
     let ops = ctx.db.get_bundle_operations(&bundle.bundle_id)?;
     let mut moved_any = false;
 
+    let eff_root = ctx.canonical_root.unwrap_or(ctx.operating_root);
+
     for op in ops {
         if op.operation_type == "hardlink" && op.status == "linked" {
-            let current_dest = &op.dest_path;
+            let resolved_dest = if crate::organizer::is_path_under_root(
+                &op.dest_path,
+                ctx.operating_root,
+                ctx.canonical_root,
+            ) && op.dest_path.exists()
+            {
+                op.dest_path.clone()
+            } else if let Some(rebased) =
+                crate::organizer::resolve_hierarchy_tail_under_root(&op.dest_path, eff_root)
+            {
+                rebased
+            } else {
+                continue;
+            };
+            let current_dest = &resolved_dest;
             if let Some(fname) = current_dest.file_name() {
                 let new_dest = ctx.target_dir.join(fname);
                 if current_dest.exists() {
@@ -567,50 +584,21 @@ fn relocate_bundle_hardlinks(
 /// Applies an in-place file rename on a bundle during species correction.
 fn execute_bundle_inplace_rename(
     bundle: &AssetBundle,
-    normalized_category: &str,
     target_slug: &str,
-    db: &ManifestDb,
-    storage_backend: &dyn crate::storage::StorageBackend,
-    was_dataless: bool,
+    ctx: &RelocateContext<'_>,
 ) -> Result<()> {
-    let ops = db.get_bundle_operations(&bundle.bundle_id)?;
-    let mut current_primary = bundle.primary_image.clone();
-    for op in &ops {
-        if op.operation_type == "in_place_rename" && op.status == "renamed" && op.dest_path.exists()
-        {
-            if let Some(src_fname) = op.source_path.file_name() {
-                if bundle.primary_image.file_name() == Some(src_fname) {
-                    current_primary.clone_from(&op.dest_path);
-                }
-            }
-        }
-    }
+    let ops = ctx.db.get_bundle_operations(&bundle.bundle_id)?;
+    let (current_primary, new_comps, new_scs) =
+        crate::organizer::resolve_rebased_inplace_bundle_paths(
+            bundle,
+            &ops,
+            ctx.operating_root,
+            ctx.canonical_root,
+        );
 
     let mut current_bundle = bundle.clone();
     current_bundle.primary_image = current_primary;
-
-    let mut new_comps = Vec::new();
-    for comp in &bundle.companion_images {
-        let mut resolved = comp.clone();
-        for op in &ops {
-            if op.source_path == *comp && op.dest_path.exists() {
-                resolved.clone_from(&op.dest_path);
-            }
-        }
-        new_comps.push(resolved);
-    }
     current_bundle.companion_images = new_comps;
-
-    let mut new_scs = Vec::new();
-    for sc in &bundle.sidecar_files {
-        let mut resolved = sc.clone();
-        for op in &ops {
-            if op.source_path == *sc && op.dest_path.exists() {
-                resolved.clone_from(&op.dest_path);
-            }
-        }
-        new_scs.push(resolved);
-    }
     current_bundle.sidecar_files = new_scs;
 
     let date = bundle.capture_timestamp_ms.and_then(|ms| {
@@ -620,7 +608,7 @@ fn execute_bundle_inplace_rename(
 
     let new_stem = format_inplace_filename(
         &bundle.original_stem,
-        normalized_category,
+        ctx.normalized_category,
         target_slug,
         date.as_deref(),
         loc,
@@ -628,14 +616,20 @@ fn execute_bundle_inplace_rename(
     );
 
     let renames = execute_inplace_bundle_rename_with_stem(&current_bundle, &new_stem)?;
-    let latest_run = db
+    let latest_run = ctx
+        .db
         .get_latest_run_id()?
         .unwrap_or_else(|| "run-manual".to_string());
     for (old_path, new_path) in renames {
-        if was_dataless {
-            let _ = storage_backend.evict(&new_path);
+        if ctx.was_dataless {
+            let _ = ctx.storage_backend.evict(&new_path);
         }
-        db.record_inplace_rename(&latest_run, &old_path, &new_path)?;
+        ctx.db.record_inplace_rename_for_bundle(
+            &latest_run,
+            Some(&bundle.bundle_id),
+            &old_path,
+            &new_path,
+        )?;
     }
 
     Ok(())
@@ -722,8 +716,14 @@ pub fn apply_bundle_correction_with_category(
         routing_tier,
     } = resolve_species_and_category(new_species, category)?;
 
+    let canonical_operating_root = operating_root.canonicalize().ok();
+    let canonical_input_root = input_root.and_then(|p| p.canonicalize().ok());
+    let eff_operating_root = canonical_operating_root
+        .as_deref()
+        .unwrap_or(operating_root);
+
     let target_dir = build_output_destination_path(
-        operating_root,
+        eff_operating_root,
         &normalized_category,
         &target_slug,
         routing_tier,
@@ -737,7 +737,7 @@ pub fn apply_bundle_correction_with_category(
             )
         })?;
         if routing_tier == RoutingTier::NoBirdDetected {
-            let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
+            let legacy_symlink = eff_operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
             if !legacy_symlink.exists() && fs::symlink_metadata(&legacy_symlink).is_err() {
                 let _ = std::os::unix::fs::symlink(
                     RoutingTier::DIR_NO_SUBJECT_DETECTED,
@@ -753,7 +753,23 @@ pub fn apply_bundle_correction_with_category(
     let storage_root = input_root.unwrap_or(operating_root);
     let storage_backend = detect_storage_backend(storage_root);
 
-    for (mut decision, bundle) in bundles_to_update {
+    for (mut decision, mut bundle) in bundles_to_update {
+        if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+            if let Some(inp) = input_root {
+                crate::organizer::rebase_bundle_to_operating_root(
+                    &mut bundle,
+                    inp,
+                    canonical_input_root.as_deref(),
+                );
+            }
+        } else {
+            crate::organizer::rebase_bundle_to_operating_root(
+                &mut bundle,
+                operating_root,
+                canonical_operating_root.as_deref(),
+            );
+        }
+
         // Inspect locality prior to movement/rename so dataless stubs can be evicted post-rename
         let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
         let was_dataless = primary_locality
@@ -780,17 +796,19 @@ pub fn apply_bundle_correction_with_category(
             1.0,
         )?;
 
+        let ctx = RelocateContext {
+            target_dir: &target_dir,
+            normalized_category: &normalized_category,
+            operating_root,
+            canonical_root: canonical_operating_root.as_deref(),
+            db,
+            storage_backend: storage_backend.as_ref(),
+            was_dataless,
+        };
+
         match mode {
             OrganizationMode::HierarchicalHardlinkHierarchy => {
                 if operating_root.exists() {
-                    let ctx = RelocateContext {
-                        target_dir: &target_dir,
-                        normalized_category: &normalized_category,
-                        operating_root,
-                        db,
-                        storage_backend: storage_backend.as_ref(),
-                        was_dataless,
-                    };
                     relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
                 }
             }
@@ -800,14 +818,7 @@ pub fn apply_bundle_correction_with_category(
             }
 
             OrganizationMode::InPlaceRename => {
-                execute_bundle_inplace_rename(
-                    &bundle,
-                    &normalized_category,
-                    &target_slug,
-                    db,
-                    storage_backend.as_ref(),
-                    was_dataless,
-                )?;
+                execute_bundle_inplace_rename(&bundle, &target_slug, &ctx)?;
             }
         }
 

@@ -624,8 +624,13 @@ pub fn generate_html_catalog_with_policy(
     output_path: &Path,
     policy: ThumbnailEmbeddingPolicy,
 ) -> Result<()> {
-    let output_root = output_path.parent().unwrap_or(Path::new("."));
-    if !output_root.as_os_str().is_empty() && !output_root.exists() {
+    let raw_parent = output_path.parent().unwrap_or(Path::new("."));
+    let output_root = if raw_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        raw_parent
+    };
+    if !output_root.exists() {
         fs::create_dir_all(output_root).with_context(|| {
             format!(
                 "Failed to create catalog directory: {}",
@@ -633,6 +638,9 @@ pub fn generate_html_catalog_with_policy(
             )
         })?;
     }
+    let canonical_output_root = output_root
+        .canonicalize()
+        .unwrap_or_else(|_| output_root.to_path_buf());
 
     let effective_policy = policy.resolve(items.len());
 
@@ -689,7 +697,7 @@ pub fn generate_html_catalog_with_policy(
         .map(|item| {
             build_catalog_payload_item(
                 item,
-                output_root,
+                &canonical_output_root,
                 &existing_previews,
                 &cached_thumbnails,
                 effective_policy,
@@ -726,11 +734,7 @@ pub fn generate_html_catalog_with_policy(
         OrganizationMode::InPlace => "in-place",
     };
 
-    let catalog_dir_str = output_root
-        .canonicalize()
-        .unwrap_or_else(|_| output_root.to_path_buf())
-        .to_string_lossy()
-        .to_string();
+    let catalog_dir_str = canonical_output_root.to_string_lossy().to_string();
 
     let trip_location_name = items.iter().find_map(|i| i.location_name.clone());
 
@@ -1554,12 +1558,35 @@ fn resolve_or_extract_preview(
     to_relative_string(active_primary, output_root)
 }
 
-/// Formats a path relative to root when possible.
+/// Formats a path relative to `root` when possible, resolving symlinks and relative roots.
 fn to_relative_string(path: &Path, root: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .to_string()
+    if path.is_relative() {
+        return path.to_string_lossy().to_string();
+    }
+    if let Ok(rel) = path.strip_prefix(root) {
+        return rel.to_string_lossy().to_string();
+    }
+    let can_path = path.canonicalize().or_else(|_| {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no parent"))?;
+        let can_parent = parent.canonicalize()?;
+        let fname = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no file name"))?;
+        Ok::<PathBuf, std::io::Error>(can_parent.join(fname))
+    });
+    if let Ok(cp) = can_path {
+        if let Ok(rel) = cp.strip_prefix(root) {
+            return rel.to_string_lossy().to_string();
+        }
+        if let Ok(can_root) = root.canonicalize() {
+            if let Ok(rel) = cp.strip_prefix(&can_root) {
+                return rel.to_string_lossy().to_string();
+            }
+        }
+    }
+    path.to_string_lossy().to_string()
 }
 
 /// Loads full eBird species taxonomy if cached or local models exist,

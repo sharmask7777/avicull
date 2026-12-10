@@ -714,6 +714,365 @@ pub fn regenerate_catalog_from_manifest(
     )
 }
 
+/// Checks whether `path` is already relative or resides under `operating_root` (or `canonical_root`).
+///
+/// # Arguments
+/// * `path` - Filesystem path to inspect.
+/// * `operating_root` - Active archive or hierarchy root directory.
+/// * `canonical_root` - Optional canonicalized `operating_root` for symlink-aware prefix checks.
+///
+/// # Returns
+/// `true` if `path` is relative or prefixed by `operating_root` / `canonical_root`.
+pub(crate) fn is_path_under_root(
+    path: &Path,
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+) -> bool {
+    path.is_relative()
+        || path.starts_with(operating_root)
+        || canonical_root.is_some_and(|cr| path.starts_with(cr))
+}
+
+fn resolve_rebased_primary_path(bundle: &AssetBundle, target_root: &Path) -> Option<PathBuf> {
+    if let Some(ref rel) = bundle.relative_path {
+        let joined = target_root.join(rel);
+        return match bundle.primary_image.file_name() {
+            Some(fname) if rel.file_name() != Some(fname) => Some(joined.with_file_name(fname)),
+            _ => Some(joined),
+        };
+    }
+
+    let fname = bundle.primary_image.file_name()?;
+    let direct = target_root.join(fname);
+    if direct.exists() {
+        return Some(direct);
+    }
+    let under_trip = target_root.join(&bundle.trip_folder_name).join(fname);
+    if under_trip.exists() {
+        return Some(under_trip);
+    }
+    None
+}
+
+/// Rebases an [`AssetBundle`]'s source file paths onto `operating_root` using `relative_path`
+/// when stored manifest paths belong to a moved or copied directory tree.
+///
+/// # Arguments
+/// * `bundle` - Asset bundle whose primary, companion, and sidecar paths will be rebased in memory.
+/// * `operating_root` - Active archive root directory.
+/// * `canonical_root` - Optional canonicalized `operating_root`.
+pub(crate) fn rebase_bundle_to_operating_root(
+    bundle: &mut AssetBundle,
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+) {
+    if is_path_under_root(&bundle.primary_image, operating_root, canonical_root) {
+        return;
+    }
+
+    let target_root = canonical_root.unwrap_or(operating_root);
+    let Some(rebased_primary) = resolve_rebased_primary_path(bundle, target_root) else {
+        return;
+    };
+
+    let rebased_dir = rebased_primary.parent().map(Path::to_path_buf);
+    bundle.primary_image = rebased_primary;
+
+    let Some(dir) = rebased_dir else {
+        return;
+    };
+    for path in bundle
+        .companion_images
+        .iter_mut()
+        .chain(bundle.sidecar_files.iter_mut())
+    {
+        if !is_path_under_root(path, operating_root, canonical_root) {
+            if let Some(fname) = path.file_name() {
+                *path = dir.join(fname);
+            }
+        }
+    }
+}
+
+fn is_hierarchy_bucket_dir(name: &str) -> bool {
+    matches!(
+        name,
+        "Bird"
+            | "Mammalia"
+            | "Insecta"
+            | "Reptilia"
+            | "Amphibia"
+            | "Scenery"
+            | "Architecture"
+            | "Portrait"
+            | "Abstract"
+            | RoutingTier::DIR_NEEDS_REVIEW
+            | RoutingTier::DIR_NO_SUBJECT_DETECTED
+            | RoutingTier::DIR_NO_BIRD_DETECTED
+    )
+}
+
+fn extract_hierarchy_tail_relative(dest: &Path) -> Option<PathBuf> {
+    let comps: Vec<_> = dest.components().collect();
+    for (idx, comp) in comps.iter().enumerate() {
+        if let Some(name) = comp.as_os_str().to_str() {
+            if is_hierarchy_bucket_dir(name) {
+                return Some(comps[idx..].iter().collect());
+            }
+            if name == "birds_hierarchy" && idx + 1 < comps.len() {
+                return Some(comps[idx + 1..].iter().collect());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a stored hierarchy destination path's bucket-relative tail (`Category/Species/file`,
+/// `_Needs_Review/...`, `_No_Subject_Detected/...`, or custom `Other(...)` bucket) beneath `root`
+/// when it exists on disk.
+///
+/// # Arguments
+/// * `dest` - Stored hierarchy destination path from `hardlink_operations`.
+/// * `root` - Active `birds_hierarchy` root directory.
+///
+/// # Returns
+/// `Some(PathBuf)` pointing to the existing rebased file beneath `root`, or `None`.
+pub(crate) fn resolve_hierarchy_tail_under_root(dest: &Path, root: &Path) -> Option<PathBuf> {
+    if let Some(tail) = extract_hierarchy_tail_relative(dest) {
+        let candidate = root.join(tail);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+
+    let comps: Vec<_> = dest.components().collect();
+    for tail_len in [3usize, 2usize] {
+        if comps.len() >= tail_len {
+            let tail: PathBuf = comps[comps.len() - tail_len..].iter().collect();
+            let candidate = root.join(tail);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Resolves a hierarchy-mode hardlink destination path under `operating_root`, rebasing
+/// stored operation paths when the `birds_hierarchy` directory has been moved or copied.
+///
+/// # Arguments
+/// * `ops` - Recorded operations for the bundle.
+/// * `source_file` - Original source file path from the bundle.
+/// * `operating_root` - Active hierarchy root directory.
+/// * `canonical_root` - Optional canonicalized `operating_root`.
+/// * `decision` - Classification decision for computing the expected destination directory.
+///
+/// # Returns
+/// `Some(PathBuf)` under `operating_root` when resolved or rebased, or `None`.
+pub(crate) fn resolve_rebased_hierarchy_dest(
+    ops: &[HardlinkOperation],
+    source_file: &Path,
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+    decision: &BundleDecision,
+) -> Option<PathBuf> {
+    let eff_root = canonical_root.unwrap_or(operating_root);
+    let expected_dir = compute_target_dir(eff_root, decision);
+
+    let matched_op = ops.iter().find(|op| {
+        op.operation_type == "hardlink"
+            && (op.source_path == source_file
+                || source_file
+                    .file_name()
+                    .is_some_and(|f| op.source_path.file_name() == Some(f)))
+    });
+
+    if let Some(op) = matched_op {
+        if is_path_under_root(&op.dest_path, operating_root, canonical_root)
+            && op.dest_path.exists()
+        {
+            return Some(op.dest_path.clone());
+        }
+
+        if let Some(fname) = op.dest_path.file_name() {
+            let expected_candidate = expected_dir.join(fname);
+            if expected_candidate.exists() {
+                return Some(expected_candidate);
+            }
+        }
+
+        if let Some(tail_candidate) = resolve_hierarchy_tail_under_root(&op.dest_path, eff_root) {
+            return Some(tail_candidate);
+        }
+
+        if is_path_under_root(&op.dest_path, operating_root, canonical_root) {
+            return Some(op.dest_path.clone());
+        }
+
+        if let Some(tail) = extract_hierarchy_tail_relative(&op.dest_path) {
+            return Some(eff_root.join(tail));
+        }
+
+        if let Some(fname) = op.dest_path.file_name() {
+            return Some(expected_dir.join(fname));
+        }
+    }
+
+    let fname = source_file.file_name()?;
+    let fallback = expected_dir.join(fname);
+    if fallback.exists() {
+        Some(fallback)
+    } else {
+        None
+    }
+}
+
+/// Resolves the current on-disk path for an `in-place-rename` file, rebasing destination
+/// paths onto `rebased_dir` when the archive has been moved or copied.
+///
+/// # Arguments
+/// * `initial` - Initial path prior to in-place renames.
+/// * `ops` - Recorded operations for the bundle in chronological order.
+/// * `operating_root` - Active archive root directory.
+/// * `canonical_root` - Optional canonicalized `operating_root`.
+/// * `rebased_dir` - Optional directory containing the rebased bundle files.
+///
+/// # Returns
+/// The resolved on-disk [`PathBuf`] for the file.
+pub(crate) fn resolve_rebased_inplace_file(
+    initial: &Path,
+    ops: &[HardlinkOperation],
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+    rebased_dir: Option<&Path>,
+) -> PathBuf {
+    let mut best_existing = initial.to_path_buf();
+    let mut chained_path = initial.to_path_buf();
+    for op in ops {
+        if op.operation_type != "in_place_rename" || op.status != "renamed" {
+            continue;
+        }
+        let source_matches = op.source_path == initial
+            || op.source_path == chained_path
+            || chained_path
+                .file_name()
+                .is_some_and(|f| op.source_path.file_name() == Some(f));
+        if !source_matches {
+            continue;
+        }
+
+        chained_path.clone_from(&op.dest_path);
+
+        if is_path_under_root(&op.dest_path, operating_root, canonical_root)
+            && op.dest_path.exists()
+        {
+            best_existing.clone_from(&op.dest_path);
+        } else if let (Some(dir), Some(fname)) = (rebased_dir, op.dest_path.file_name()) {
+            let candidate = dir.join(fname);
+            if candidate.exists() {
+                best_existing = candidate;
+            }
+        }
+    }
+    best_existing
+}
+
+/// Resolves current primary, companion, and sidecar paths for an `in-place-rename` bundle,
+/// rebasing stored operations onto `operating_root` when the archive has moved.
+///
+/// # Arguments
+/// * `bundle` - Rebased asset bundle.
+/// * `ops` - Recorded operations for `bundle.bundle_id`.
+/// * `operating_root` - Active archive root directory.
+/// * `canonical_root` - Optional canonicalized `operating_root`.
+///
+/// # Returns
+/// Tuple of `(primary_path, companion_paths, sidecar_paths)`.
+pub(crate) fn resolve_rebased_inplace_bundle_paths(
+    bundle: &AssetBundle,
+    ops: &[HardlinkOperation],
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+) -> (PathBuf, Vec<PathBuf>, Vec<PathBuf>) {
+    let rebased_dir = bundle.primary_image.parent();
+    let map_file = |p: &Path| {
+        resolve_rebased_inplace_file(p, ops, operating_root, canonical_root, rebased_dir)
+    };
+    let primary = map_file(&bundle.primary_image);
+    let companions = bundle
+        .companion_images
+        .iter()
+        .map(|p| map_file(p))
+        .collect();
+    let sidecars = bundle.sidecar_files.iter().map(|p| map_file(p)).collect();
+    (primary, companions, sidecars)
+}
+
+/// Constructs a [`CatalogItem`] for a bundle and decision according to the active [`OrganizationMode`],
+/// rebasing stored manifest and operation paths onto `operating_root`.
+///
+/// # Arguments
+/// * `db` - Manifest database storing operations for the bundle.
+/// * `bundle` - Asset bundle metadata from SQLite.
+/// * `decision` - Classification decision for the bundle.
+/// * `effective_mode` - Active organization mode.
+/// * `operating_root` - Target root directory for resolving asset paths.
+/// * `canonical_root` - Optional canonicalized `operating_root`.
+///
+/// # Returns
+/// A [`CatalogItem`] with rebased on-disk paths.
+pub(crate) fn build_catalog_item_for_mode(
+    db: &ManifestDb,
+    mut bundle: AssetBundle,
+    decision: &BundleDecision,
+    effective_mode: OrganizationMode,
+    operating_root: &Path,
+    canonical_root: Option<&Path>,
+) -> CatalogItem {
+    if effective_mode != OrganizationMode::HierarchicalHardlinkHierarchy {
+        rebase_bundle_to_operating_root(&mut bundle, operating_root, canonical_root);
+    }
+
+    let (prim_dest, comp_dests, sidecar_dests) = match effective_mode {
+        OrganizationMode::HierarchicalHardlinkHierarchy => {
+            let ops = db
+                .get_bundle_operations(&bundle.bundle_id)
+                .unwrap_or_default();
+            let resolve = |src: &Path| {
+                resolve_rebased_hierarchy_dest(&ops, src, operating_root, canonical_root, decision)
+            };
+            let p_dest = resolve(&bundle.primary_image);
+            let c_dests = bundle
+                .companion_images
+                .iter()
+                .filter_map(|c| resolve(c))
+                .collect();
+            let sc_dests = bundle
+                .sidecar_files
+                .iter()
+                .filter_map(|sc| resolve(sc))
+                .collect();
+            (p_dest, Some(c_dests), Some(sc_dests))
+        }
+        OrganizationMode::InPlace => (
+            Some(bundle.primary_image.clone()),
+            Some(bundle.companion_images.clone()),
+            Some(bundle.sidecar_files.clone()),
+        ),
+        OrganizationMode::InPlaceRename => {
+            let ops = db
+                .get_bundle_operations(&bundle.bundle_id)
+                .unwrap_or_default();
+            let (primary, companions, sidecars) =
+                resolve_rebased_inplace_bundle_paths(&bundle, &ops, operating_root, canonical_root);
+            (Some(primary), Some(companions), Some(sidecars))
+        }
+    };
+
+    CatalogItem::from_bundle_and_decision(&bundle, decision, prim_dest, comp_dests, sidecar_dests)
+}
+
 /// Regenerates an HTML catalog directly from the SQLite manifest database with an explicit destination path and thumbnail policy.
 ///
 /// # Arguments
@@ -764,106 +1123,13 @@ pub fn regenerate_catalog_from_manifest_ext(
             &bundle_locs,
             &dir_locs,
         );
-        let (prim_dest, comp_dests, sidecar_dests) = match effective_mode {
-            OrganizationMode::HierarchicalHardlinkHierarchy => {
-                let ops = db.get_bundle_operations(&b.bundle_id).unwrap_or_default();
-                let p_dest = ops
-                    .iter()
-                    .find(|op| op.source_path == b.primary_image && op.operation_type == "hardlink")
-                    .map(|op| op.dest_path.clone())
-                    .or_else(|| {
-                        let expected = compute_target_dir(operating_root, &dec);
-                        let dst_name = b.primary_image.file_name()?;
-                        let p = expected.join(dst_name);
-                        if p.exists() {
-                            Some(p)
-                        } else {
-                            None
-                        }
-                    });
-                let c_dests: Vec<PathBuf> = b
-                    .companion_images
-                    .iter()
-                    .filter_map(|c| {
-                        ops.iter()
-                            .find(|op| op.source_path == *c && op.operation_type == "hardlink")
-                            .map(|op| op.dest_path.clone())
-                    })
-                    .collect();
-                let sc_dests: Vec<PathBuf> = b
-                    .sidecar_files
-                    .iter()
-                    .filter_map(|sc| {
-                        ops.iter()
-                            .find(|op| op.source_path == *sc && op.operation_type == "hardlink")
-                            .map(|op| op.dest_path.clone())
-                    })
-                    .collect();
-                (p_dest, Some(c_dests), Some(sc_dests))
-            }
-            OrganizationMode::InPlace => (
-                Some(b.primary_image.clone()),
-                Some(b.companion_images.clone()),
-                Some(b.sidecar_files.clone()),
-            ),
-            OrganizationMode::InPlaceRename => {
-                let ops = db.get_bundle_operations(&b.bundle_id).unwrap_or_default();
-                let mut current_primary = b.primary_image.clone();
-                for op in &ops {
-                    if op.operation_type == "in_place_rename"
-                        && op.status == "renamed"
-                        && op.dest_path.exists()
-                    {
-                        current_primary.clone_from(&op.dest_path);
-                    }
-                }
-
-                let c_dests: Vec<PathBuf> = b
-                    .companion_images
-                    .iter()
-                    .map(|c| {
-                        let mut resolved = c.clone();
-                        for op in &ops {
-                            if op.operation_type == "in_place_rename"
-                                && op.status == "renamed"
-                                && (op.source_path == *c || op.source_path == resolved)
-                                && op.dest_path.exists()
-                            {
-                                resolved.clone_from(&op.dest_path);
-                            }
-                        }
-                        resolved
-                    })
-                    .collect();
-
-                let sc_dests: Vec<PathBuf> = b
-                    .sidecar_files
-                    .iter()
-                    .map(|sc| {
-                        let mut resolved = sc.clone();
-                        for op in &ops {
-                            if op.operation_type == "in_place_rename"
-                                && op.status == "renamed"
-                                && (op.source_path == *sc || op.source_path == resolved)
-                                && op.dest_path.exists()
-                            {
-                                resolved.clone_from(&op.dest_path);
-                            }
-                        }
-                        resolved
-                    })
-                    .collect();
-
-                (Some(current_primary), Some(c_dests), Some(sc_dests))
-            }
-        };
-
-        catalog_items.push(CatalogItem::from_bundle_and_decision(
-            &b,
+        catalog_items.push(build_catalog_item_for_mode(
+            db,
+            b,
             &dec,
-            prim_dest,
-            comp_dests,
-            sidecar_dests,
+            effective_mode,
+            operating_root,
+            canonical_root.as_deref(),
         ));
     }
 

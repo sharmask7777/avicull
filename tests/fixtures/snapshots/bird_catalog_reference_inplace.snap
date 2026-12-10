@@ -1836,27 +1836,29 @@
     // Shell commands
     const targetPath = item.current_path || item.primary_filename;
     const escTarget = escapeShellArg(targetPath);
-    const finderCmd = `open -R "${targetPath}"`;
+    const escCatalogDir = CATALOG_DATA.catalog_dir ? escapeShellArg(CATALOG_DATA.catalog_dir) : '';
+    const cdPrefix = escCatalogDir ? `cd "${escCatalogDir}" && ` : '';
+    const finderCmd = `${cdPrefix}open -R "${escTarget}"`;
     const escFinderCmd = escapeShellArg(finderCmd);
 
     let actionsMarkup = `
       <div style="margin-bottom: 8px;">
         <div style="font-size: 0.68rem; color: #94a3b8; margin-bottom: 2px;">Reveal in macOS Finder:</div>
         <div class="inspector-cmd-box">
-          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${finderCmd}</span>
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escHtml(finderCmd)}</span>
           <button class="btn-inspector-action btn-secondary-action" onclick="copyTextToClipboard('${escFinderCmd}', 'Copied Finder reveal command!')">Copy</button>
         </div>
       </div>
     `;
 
     if (!isLocal) {
-      const hydrateCmd = `head -c 1 "${targetPath}" > /dev/null 2>&1`;
+      const hydrateCmd = `${cdPrefix}head -c 1 "${escTarget}" > /dev/null 2>&1`;
       const escHydrateCmd = escapeShellArg(hydrateCmd);
       actionsMarkup += `
         <div>
           <div style="font-size: 0.68rem; color: #94a3b8; margin-bottom: 2px;">⚡ Hydrate this RAW from Cloud without downloading entire trip:</div>
           <div class="inspector-cmd-box">
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${hydrateCmd}</span>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escHtml(hydrateCmd)}</span>
             <button class="btn-inspector-action" onclick="copyTextToClipboard('${escHydrateCmd}', 'Copied cloud hydration command!')">Copy</button>
           </div>
         </div>
@@ -1919,10 +1921,29 @@
     NEEDS_REVIEW: 'NeedsReview',
     NO_BIRD_DETECTED: 'NoBirdDetected'
   });
+  function resolveLiveCatalogDir(fallbackDir, loc) {
+    try {
+      const locationObj = loc || (typeof window !== 'undefined' ? window.location : null);
+      if (locationObj && locationObj.protocol === 'file:' && locationObj.pathname) {
+        let decodedPath = decodeURIComponent(locationObj.pathname);
+        const slashIdx = decodedPath.lastIndexOf('/');
+        if (slashIdx > 0) {
+          decodedPath = decodedPath.substring(0, slashIdx);
+          if (/^\/[A-Za-z]:\//.test(decodedPath)) {
+            decodedPath = decodedPath.substring(1);
+          }
+          if (decodedPath) return decodedPath;
+        }
+      }
+    } catch (_e) {}
+    return fallbackDir || '';
+  }
+
   try {
     const el = document.getElementById('catalog-data');
     if (el) {
       CATALOG_DATA = JSON.parse(el.textContent);
+      CATALOG_DATA.catalog_dir = resolveLiveCatalogDir(CATALOG_DATA.catalog_dir);
     }
   } catch (e) {
     console.error("Failed to parse catalog-data:", e);
@@ -3052,7 +3073,7 @@ fi
 
     let commands = [];
     if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${CATALOG_DATA.catalog_dir}"`);
+      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
     }
 
     const targetItem = item || activeModalItem;
@@ -3329,7 +3350,10 @@ fi
 
       let cleanCmds = cmds
         .flatMap(cmd => cmd.split('\n'))
-        .filter(line => !line.trim().startsWith('#'))
+        .filter(line => {
+          const trimmed = line.trim();
+          return !trimmed.startsWith('#') && !trimmed.startsWith('cd ');
+        })
         .map(cmd => `${indent}    ${cmd}`);
 
       return [
@@ -3352,7 +3376,12 @@ fi
       bodyLines.push("# Generated automatically by avicull standalone catalog");
       bodyLines.push("set -u");
       bodyLines.push("");
-      bodyLines.push(`cd "${CATALOG_DATA.catalog_dir || '.'}"`);
+      bodyLines.push('SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"');
+      bodyLines.push('if [ -d "$SCRIPT_DIR/avicull_catalog_files" ] || [ -d "$SCRIPT_DIR/.avicull" ]; then');
+      bodyLines.push('  cd "$SCRIPT_DIR"');
+      bodyLines.push('else');
+      bodyLines.push(`  cd "${escapeShellArg(CATALOG_DATA.catalog_dir || '.')}"`);
+      bodyLines.push('fi');
       bodyLines.push("");
       bodyLines.push(findAvicullCmd().trim());
       bodyLines.push("export AVICULL_CMD");
@@ -3385,7 +3414,7 @@ fi
 
     let bodyLines = [];
     bodyLines.push("(");
-    bodyLines.push(`  cd "${CATALOG_DATA.catalog_dir || '.'}"`);
+    bodyLines.push(`  cd "${escapeShellArg(CATALOG_DATA.catalog_dir || '.')}"`);
     bodyLines.push("");
 
     const cleanFindCmds = findAvicullCmd()
@@ -3682,7 +3711,7 @@ fi
   function buildLocationCommands(locStr) {
     let commands = [];
     if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${CATALOG_DATA.catalog_dir}"`);
+      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
     }
     commands.push(findAvicullCmd().trim());
     commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
@@ -3958,7 +3987,7 @@ fi
   function buildReclassifyCommands() {
     let commands = [];
     if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${CATALOG_DATA.catalog_dir}"`);
+      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
     }
     commands.push(findAvicullCmd().trim());
     commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
@@ -4175,9 +4204,14 @@ fi
       'set -euo pipefail',
       ''
     ];
+    lines.push('SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"');
+    lines.push('if [ -d "$SCRIPT_DIR/avicull_catalog_files" ] || [ -d "$SCRIPT_DIR/.avicull" ]; then');
+    lines.push('  cd "$SCRIPT_DIR"');
     if (CATALOG_DATA.catalog_dir) {
-      lines.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
+      lines.push('else');
+      lines.push(`  cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
     }
+    lines.push('fi');
     lines.push('echo "Materializing cloud-evicted photos..."');
     lines.push('while IFS= read -r file; do');
     lines.push('  if [ -n "$file" ] && [ -e "$file" ]; then');
@@ -4222,8 +4256,10 @@ fi
     const item = items.find(i => i.id === itemId);
     if (!item) return;
     const targetPath = item.current_path || item.primary_filename;
+    const escDir = CATALOG_DATA.catalog_dir ? escapeShellArg(CATALOG_DATA.catalog_dir) : '';
+    const cdPrefix = escDir ? `cd "${escDir}" && ` : '';
     // On macOS, reading the first byte triggers Apple FileProvider / iCloud to download/materialize the dataless file
-    const cmd = `head -c 1 "${targetPath}" > /dev/null 2>&1`;
+    const cmd = `${cdPrefix}head -c 1 "${escapeShellArg(targetPath)}" > /dev/null 2>&1`;
     navigator.clipboard.writeText(cmd).then(() => {
       showToast(`Copied download command for ${item.primary_filename} to clipboard!`);
     }).catch(() => {
