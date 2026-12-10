@@ -3920,3 +3920,258 @@ fn test_catalog_nfs_responsiveness_and_search_optimizations() {
         "Catalog JS must render thumbnails first and only begin high-res replacement when all thumbnails in the view render"
     );
 }
+
+#[test]
+fn test_catalog_search_normalizes_hyphens_and_indexes_top_predictions() {
+    let dir = tempdir().expect("tempdir");
+    let catalog_path = dir.path().join("catalog.html");
+
+    let item = CatalogItem {
+        bundle_id: "bundle-ibis-1".to_string(),
+        original_stem: "1X7A0451".to_string(),
+        current_path: PathBuf::from("1X7A0451_Bird_Black_headed_Ibis_20261207_Ranthambore.jpg"),
+        primary_image: PathBuf::from("1X7A0451.jpg"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        relative_preview_path: None,
+        is_local: Some(true),
+        assigned_species: "Black-headed Ibis".to_string(),
+        scientific_name: Some("Threskiornis melanocephalus".to_string()),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        confidence: 0.92,
+        capture_date: Some("2026-12-07".to_string()),
+        location_name: Some("Ranthambore".to_string()),
+        location_source: None,
+        subdirectory: None,
+        top_predictions: vec![
+            SpeciesPrediction {
+                taxon_id: "blhibi1".to_string(),
+                common_name: "Black-headed Ibis".to_string(),
+                folder_slug: "Black_headed_Ibis".to_string(),
+                scientific_name: "Threskiornis melanocephalus".to_string(),
+                visual_prob: 0.92,
+                geo_prior: 1.0,
+                combined_score: 0.92,
+            },
+            SpeciesPrediction {
+                taxon_id: "eurspo1".to_string(),
+                common_name: "Eurasian Spoonbill".to_string(),
+                folder_slug: "Eurasian_Spoonbill".to_string(),
+                scientific_name: "Platalea leucorodia".to_string(),
+                visual_prob: 0.05,
+                geo_prior: 1.0,
+                combined_score: 0.05,
+            },
+            SpeciesPrediction {
+                taxon_id: "jerlea1".to_string(),
+                common_name: "Jerdon's Leafbird".to_string(),
+                folder_slug: "Jerdons_Leafbird".to_string(),
+                scientific_name: "Chloropsis jerdoni".to_string(),
+                visual_prob: 0.01,
+                geo_prior: 1.0,
+                combined_score: 0.01,
+            },
+        ],
+        category: AssetCategory::Bird,
+    };
+
+    generate_html_catalog(
+        "Search Normalization Test",
+        std::slice::from_ref(&item),
+        OrganizationMode::InPlace,
+        &catalog_path,
+    )
+    .expect("generate_html_catalog");
+
+    let html_content = fs::read_to_string(&catalog_path).expect("read catalog.html");
+    let script_start = html_content
+        .find("<script>\n  let CATALOG_DATA")
+        .unwrap_or_else(|| {
+            html_content
+                .find("<script>")
+                .expect("script tag must exist")
+        });
+    let script_end = html_content[script_start..]
+        .find("</script>")
+        .expect("closing script tag must exist");
+    let raw_script = &html_content[script_start + "<script>".len()..script_start + script_end];
+
+    let data_start = html_content
+        .find("<script id=\"catalog-data\" type=\"application/json\">")
+        .expect("catalog-data tag must exist");
+    let data_json_start =
+        data_start + "<script id=\"catalog-data\" type=\"application/json\">".len();
+    let data_end = html_content[data_json_start..]
+        .find("</script>")
+        .expect("closing catalog-data script tag must exist");
+    let catalog_json = &html_content[data_json_start..data_json_start + data_end];
+
+    let node_test = format!(
+        r#"
+        const catalogJson = {catalog_json_lit};
+        const galleryGridObj = {{ innerHTML: '' }};
+        global.window = global;
+        global.Image = class {{ constructor() {{ this.src = ''; }} }};
+        global.document = {{
+          getElementById: (id) => {{
+            if (id === 'catalog-data') return {{ textContent: catalogJson }};
+            if (id === 'galleryGrid') return galleryGridObj;
+            if (id === 'searchInput') return {{ value: '' }};
+            return null;
+          }},
+          querySelectorAll: () => [],
+          addEventListener: () => {{}}
+        }};
+        {raw_script}
+        for (const [q, expected, label] of [
+          ['black ibis', 1, 'non-contiguous token query for Black-headed Ibis'],
+          ['black headed ibis', 1, 'space-separated query for Black-headed Ibis'],
+          ['black_headed_ibis', 1, 'underscore-separated query for Black-headed Ibis'],
+          ['Black-headed Ibis', 1, 'hyphenated query for Black-headed Ibis'],
+          ['eurasian spoonbill', 1, 'runner-up top_prediction common_name'],
+          ['platalea leucorodia', 1, 'runner-up top_prediction scientific_name'],
+          ['jerdons leafbird', 1, 'apostrophe-stripped query for Jerdon\'s Leafbird'],
+          ['nonexistent-species', 0, 'nonexistent query'],
+        ]) {{
+          searchQuery = q;
+          if (getFilteredItems().length !== expected) {{
+            console.error(`FAIL: ${{label}} (${{q}})`);
+            process.exit(1);
+          }}
+        }}
+        "#,
+        catalog_json_lit = serde_json::to_string(catalog_json).expect("serialize json literal"),
+        raw_script = raw_script,
+    );
+
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(node_test)
+        .output()
+        .expect("node must execute catalog search test");
+    assert!(
+        output.status.success(),
+        "Node search test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_catalog_modal_species_input_preserves_spaces_and_matches_black_ibis() {
+    let dir = tempdir().expect("tempdir");
+    let catalog_path = dir.path().join("catalog.html");
+
+    let item = CatalogItem {
+        bundle_id: "bundle-modal-space-1".to_string(),
+        original_stem: "1X7A0451".to_string(),
+        current_path: PathBuf::from("1X7A0451.jpg"),
+        primary_image: PathBuf::from("1X7A0451.jpg"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        relative_preview_path: None,
+        is_local: Some(true),
+        assigned_species: "African Sacred Ibis".to_string(),
+        scientific_name: Some("Threskiornis aethiopicus".to_string()),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        confidence: 0.89,
+        capture_date: Some("2026-12-07".to_string()),
+        location_name: Some("Ranthambore".to_string()),
+        location_source: None,
+        subdirectory: None,
+        top_predictions: vec![],
+        category: AssetCategory::Bird,
+    };
+
+    generate_html_catalog(
+        "Modal Space Test",
+        std::slice::from_ref(&item),
+        OrganizationMode::InPlaceRename,
+        &catalog_path,
+    )
+    .expect("generate_html_catalog");
+
+    let html_content = fs::read_to_string(&catalog_path).expect("read catalog.html");
+    let script_start = html_content
+        .find("<script>\n  let CATALOG_DATA")
+        .unwrap_or_else(|| {
+            html_content
+                .find("<script>")
+                .expect("script tag must exist")
+        });
+    let script_end = html_content[script_start..]
+        .find("</script>")
+        .expect("closing script tag must exist");
+    let raw_script = &html_content[script_start + "<script>".len()..script_start + script_end];
+
+    let data_start = html_content
+        .find("<script id=\"catalog-data\" type=\"application/json\">")
+        .expect("catalog-data tag must exist");
+    let data_json_start =
+        data_start + "<script id=\"catalog-data\" type=\"application/json\">".len();
+    let data_end = html_content[data_json_start..]
+        .find("</script>")
+        .expect("closing catalog-data script tag must exist");
+    let catalog_json = &html_content[data_json_start..data_json_start + data_end];
+
+    let node_test = format!(
+        r#"
+        const catalogJson = {catalog_json_lit};
+        const speciesInput = {{ value: '', disabled: false, placeholder: '' }};
+        const suggestionsEl = {{
+          innerHTML: '',
+          classList: {{
+            open: false,
+            add(c) {{ if (c === 'open') this.open = true; }},
+            remove(c) {{ if (c === 'open') this.open = false; }}
+          }}
+        }};
+        const cmdOutput = {{ textContent: '' }};
+        global.window = global;
+        global.Image = class {{ constructor() {{ this.src = ''; }} }};
+        global.document = {{
+          getElementById: (id) => {{
+            if (id === 'catalog-data') return {{ textContent: catalogJson }};
+            if (id === 'speciesSearchInput') return speciesInput;
+            if (id === 'speciesSuggestions') return suggestionsEl;
+            if (id === 'commandOutput') return cmdOutput;
+            if (id === 'modalPhotoThumb') return {{ src: '', dataset: {{}}, style: {{}}, onerror: null }};
+            if (id === 'modalCurrentSpecies') return {{ textContent: '' }};
+            if (id === 'modalCurrentPath') return {{ textContent: '' }};
+            if (id === 'correctionModal') return {{ classList: {{ add: () => {{}}, remove: () => {{}} }} }};
+            if (id === 'galleryGrid') return {{ innerHTML: '' }};
+            if (id === 'searchInput') return {{ value: '' }};
+            return null;
+          }},
+          querySelectorAll: () => [],
+          addEventListener: () => {{}}
+        }};
+        {raw_script}
+        openModal('bundle-modal-space-1');
+        speciesInput.value = 'black ';
+        handleSpeciesAutocomplete();
+        if (speciesInput.value !== 'black ') {{
+          console.error('FAIL: trailing space was stripped from speciesSearchInput! Got:', JSON.stringify(speciesInput.value));
+          process.exit(1);
+        }}
+        speciesInput.value = 'black ibis';
+        handleSpeciesAutocomplete();
+        if (!suggestionsEl.innerHTML.includes('Black-headed Ibis')) {{
+          console.error('FAIL: expected "black ibis" suggestions to include Black-headed Ibis, got:', suggestionsEl.innerHTML);
+          process.exit(1);
+        }}
+        "#,
+        catalog_json_lit = serde_json::to_string(catalog_json).expect("serialize json literal"),
+        raw_script = raw_script,
+    );
+
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(node_test)
+        .output()
+        .expect("node must execute modal space test");
+    assert!(
+        output.status.success(),
+        "Node modal space test failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
