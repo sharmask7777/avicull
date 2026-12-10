@@ -35,9 +35,100 @@ use std::sync::LazyLock;
 /// The embedded Python inference script (`scripts/infer.py`) compiled into the binary payload.
 pub const EMBEDDED_INFERENCE_SCRIPT: &str = include_str!("../scripts/infer.py");
 
+/// The embedded Python taxonomy and embedding builder script (`scripts/build_taxonomy_embeddings.py`)
+/// compiled into the binary payload.
+pub const EMBEDDED_BUILD_TAXONOMY_SCRIPT: &str =
+    include_str!("../scripts/build_taxonomy_embeddings.py");
+
 /// The embedded eBird regional checklist JSON mapping compiled into the binary payload.
 pub const EMBEDDED_REGIONAL_CHECKLISTS_JSON: &str =
     include_str!("../data/regional_checklists.json");
+
+fn script_cache_dir() -> PathBuf {
+    let custom = std::env::var("AVICULL_CACHE_DIR").ok();
+    let home = std::env::var("HOME").ok();
+    resolve_script_cache_dir_from(custom.as_deref(), home.as_deref())
+}
+
+/// Computes the persistent script cache directory from optional `AVICULL_CACHE_DIR` and `HOME` values,
+/// ignoring empty strings and falling back to the system temporary directory.
+///
+/// # Arguments
+/// * `custom_cache_dir` - Optional value of `AVICULL_CACHE_DIR`.
+/// * `home_dir` - Optional value of `HOME`.
+///
+/// # Returns
+/// The target directory path where embedded helper scripts are cached.
+pub fn resolve_script_cache_dir_from(
+    custom_cache_dir: Option<&str>,
+    home_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(custom) = custom_cache_dir.filter(|v| !v.is_empty()) {
+        PathBuf::from(custom).join("scripts")
+    } else if let Some(home) = home_dir.filter(|v| !v.is_empty()) {
+        PathBuf::from(home).join(".cache/avicull/scripts")
+    } else {
+        std::env::temp_dir().join("avicull/scripts")
+    }
+}
+
+fn resolve_embedded_script(script_name: &str, embedded_payload: &str) -> Result<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let cache_dir = script_cache_dir();
+    resolve_embedded_script_in(
+        script_name,
+        embedded_payload,
+        &cwd,
+        exe_dir.as_deref(),
+        &cache_dir,
+    )
+}
+
+fn resolve_embedded_script_in(
+    script_name: &str,
+    embedded_payload: &str,
+    cwd: &Path,
+    exe_dir: Option<&Path>,
+    cache_dir: &Path,
+) -> Result<PathBuf> {
+    let cwd_script = cwd.join("scripts").join(script_name);
+    if cwd_script.is_file() {
+        return Ok(cwd_script);
+    }
+
+    if let Some(exe_d) = exe_dir {
+        let exe_script = exe_d.join("scripts").join(script_name);
+        if exe_script.is_file() {
+            return Ok(exe_script);
+        }
+    }
+
+    let target_path = cache_dir.join(script_name);
+    let needs_extraction = match std::fs::read(&target_path) {
+        Ok(existing) => blake3::hash(&existing) != blake3::hash(embedded_payload.as_bytes()),
+        Err(_) => true,
+    };
+
+    if needs_extraction {
+        use std::io::Write;
+        std::fs::create_dir_all(cache_dir)?;
+        let mut temp_file = tempfile::NamedTempFile::new_in(cache_dir)?;
+        temp_file.write_all(embedded_payload.as_bytes())?;
+        temp_file.as_file().sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ =
+                std::fs::set_permissions(temp_file.path(), std::fs::Permissions::from_mode(0o755));
+        }
+        temp_file.persist(&target_path).map_err(|e| e.error)?;
+    }
+
+    Ok(target_path)
+}
 
 /// Resolves the file path to `scripts/infer.py`, checking candidate locations in priority order:
 /// 1. `./scripts/infer.py` (relative to current working directory, for local development)
@@ -45,21 +136,13 @@ pub const EMBEDDED_REGIONAL_CHECKLISTS_JSON: &str =
 /// 3. Cached / extracted script in `~/.cache/avicull/scripts/infer.py` (or `$AVICULL_CACHE_DIR/scripts/infer.py`),
 ///    extracting or updating the embedded payload if missing or if hash differs.
 ///
+/// # Returns
+/// The resolved path to `infer.py`.
+///
 /// # Errors
 /// Returns an error if the script cannot be written or cache directory cannot be created.
 pub fn resolve_inference_script() -> Result<PathBuf> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(Path::to_path_buf));
-    let cache_dir = if let Ok(custom) = std::env::var("AVICULL_CACHE_DIR") {
-        PathBuf::from(custom).join("scripts")
-    } else if let Ok(home) = std::env::var("HOME") {
-        PathBuf::from(home).join(".cache/avicull/scripts")
-    } else {
-        std::env::temp_dir().join("avicull/scripts")
-    };
-    resolve_inference_script_in(&cwd, exe_dir.as_deref(), &cache_dir)
+    resolve_embedded_script("infer.py", EMBEDDED_INFERENCE_SCRIPT)
 }
 
 /// Resolves or extracts the inference script using explicit `cwd`, optional `exe_dir`, and `cache_dir`.
@@ -79,39 +162,58 @@ pub fn resolve_inference_script_in(
     exe_dir: Option<&Path>,
     cache_dir: &Path,
 ) -> Result<PathBuf> {
-    let cwd_script = cwd.join("scripts").join("infer.py");
-    if cwd_script.is_file() {
-        return Ok(cwd_script);
-    }
+    resolve_embedded_script_in(
+        "infer.py",
+        EMBEDDED_INFERENCE_SCRIPT,
+        cwd,
+        exe_dir,
+        cache_dir,
+    )
+}
 
-    if let Some(exe_d) = exe_dir {
-        let exe_script = exe_d.join("scripts").join("infer.py");
-        if exe_script.is_file() {
-            return Ok(exe_script);
-        }
-    }
+/// Resolves the file path to `scripts/build_taxonomy_embeddings.py`, checking candidate locations in priority order:
+/// 1. `./scripts/build_taxonomy_embeddings.py` (relative to current working directory, for local development)
+/// 2. `<current_exe_dir>/scripts/build_taxonomy_embeddings.py` (next to binary distribution)
+/// 3. Cached / extracted script in `~/.cache/avicull/scripts/build_taxonomy_embeddings.py`
+///    (or `$AVICULL_CACHE_DIR/scripts/build_taxonomy_embeddings.py`), extracting or updating the embedded payload
+///    if missing or if hash differs.
+///
+/// # Returns
+/// The resolved path to `build_taxonomy_embeddings.py`.
+///
+/// # Errors
+/// Returns an error if the script cannot be written or cache directory cannot be created.
+pub fn resolve_build_taxonomy_script() -> Result<PathBuf> {
+    resolve_embedded_script(
+        "build_taxonomy_embeddings.py",
+        EMBEDDED_BUILD_TAXONOMY_SCRIPT,
+    )
+}
 
-    let target_path = cache_dir.join("infer.py");
-    let needs_extraction = match std::fs::read(&target_path) {
-        Ok(existing) => {
-            blake3::hash(&existing) != blake3::hash(EMBEDDED_INFERENCE_SCRIPT.as_bytes())
-        }
-        Err(_) => true,
-    };
-
-    if needs_extraction {
-        std::fs::create_dir_all(cache_dir)?;
-        let temp_path = cache_dir.join(format!(".infer.py.tmp.{}", std::process::id()));
-        std::fs::write(&temp_path, EMBEDDED_INFERENCE_SCRIPT)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755));
-        }
-        std::fs::rename(&temp_path, &target_path)?;
-    }
-
-    Ok(target_path)
+/// Resolves or extracts the taxonomy/embedding builder script using explicit `cwd`, optional `exe_dir`, and `cache_dir`.
+///
+/// # Arguments
+/// * `cwd` - The current working directory to check for `scripts/build_taxonomy_embeddings.py`.
+/// * `exe_dir` - Optional directory containing the running executable to check for `scripts/build_taxonomy_embeddings.py`.
+/// * `cache_dir` - Target persistent directory where embedded `build_taxonomy_embeddings.py` is extracted if not found locally.
+///
+/// # Returns
+/// The resolved path to the taxonomy/embedding builder script.
+///
+/// # Errors
+/// Returns an error if directory creation or file extraction fails.
+pub fn resolve_build_taxonomy_script_in(
+    cwd: &Path,
+    exe_dir: Option<&Path>,
+    cache_dir: &Path,
+) -> Result<PathBuf> {
+    resolve_embedded_script_in(
+        "build_taxonomy_embeddings.py",
+        EMBEDDED_BUILD_TAXONOMY_SCRIPT,
+        cwd,
+        exe_dir,
+        cache_dir,
+    )
 }
 
 /// Ensures that `regional_checklists.json` is present in `models_dir`, extracting

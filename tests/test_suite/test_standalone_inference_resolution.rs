@@ -1,8 +1,9 @@
 //! Tests for standalone inference runner resolution and embedded assets extraction.
 
 use avicull::classifier::{
-    resolve_inference_script, resolve_inference_script_in, sync_regional_checklists,
-    EMBEDDED_INFERENCE_SCRIPT, EMBEDDED_REGIONAL_CHECKLISTS_JSON,
+    resolve_build_taxonomy_script, resolve_build_taxonomy_script_in, resolve_inference_script,
+    resolve_inference_script_in, resolve_script_cache_dir_from, sync_regional_checklists,
+    EMBEDDED_BUILD_TAXONOMY_SCRIPT, EMBEDDED_INFERENCE_SCRIPT, EMBEDDED_REGIONAL_CHECKLISTS_JSON,
 };
 use std::fs;
 use tempfile::tempdir;
@@ -257,5 +258,216 @@ fn test_build_inference_command_offline_invariants() {
         envs.get("HF_HUB_DISABLE_SYMLINKS_WARNING"),
         Some(&Some("1".to_string())),
         "HF_HUB_DISABLE_SYMLINKS_WARNING must be set to 1"
+    );
+}
+
+#[test]
+fn test_embedded_build_taxonomy_script_is_non_empty_and_valid() {
+    assert!(
+        !EMBEDDED_BUILD_TAXONOMY_SCRIPT.trim().is_empty(),
+        "Embedded build_taxonomy_embeddings.py must not be empty"
+    );
+    assert!(
+        EMBEDDED_BUILD_TAXONOMY_SCRIPT.contains("def build_taxonomy_pipeline")
+            && EMBEDDED_BUILD_TAXONOMY_SCRIPT.contains("def main"),
+        "Embedded build_taxonomy_embeddings.py should contain pipeline definitions"
+    );
+}
+
+#[test]
+fn test_resolve_build_taxonomy_script_from_cwd() {
+    let cwd_dir = tempdir().expect("Failed to create cwd tempdir");
+    let cache_dir = tempdir().expect("Failed to create cache tempdir");
+
+    let scripts_dir = cwd_dir.path().join("scripts");
+    fs::create_dir_all(&scripts_dir).expect("Failed to create scripts dir");
+    let local_script = scripts_dir.join("build_taxonomy_embeddings.py");
+    fs::write(&local_script, "# local dev build_taxonomy_embeddings.py")
+        .expect("Failed to write dummy script");
+
+    let resolved = resolve_build_taxonomy_script_in(cwd_dir.path(), None, cache_dir.path())
+        .expect("Should resolve from cwd");
+    assert_eq!(resolved, local_script);
+}
+
+#[test]
+fn test_resolve_build_taxonomy_script_from_exe_dir() {
+    let cwd_dir = tempdir().expect("Failed to create cwd tempdir");
+    let exe_dir = tempdir().expect("Failed to create exe tempdir");
+    let cache_dir = tempdir().expect("Failed to create cache tempdir");
+
+    let exe_scripts_dir = exe_dir.path().join("scripts");
+    fs::create_dir_all(&exe_scripts_dir).expect("Failed to create exe scripts dir");
+    let exe_script = exe_scripts_dir.join("build_taxonomy_embeddings.py");
+    fs::write(
+        &exe_script,
+        "# exe next-to-binary build_taxonomy_embeddings.py",
+    )
+    .expect("Failed to write exe script");
+
+    let resolved =
+        resolve_build_taxonomy_script_in(cwd_dir.path(), Some(exe_dir.path()), cache_dir.path())
+            .expect("Should resolve from exe_dir");
+    assert_eq!(resolved, exe_script);
+}
+
+#[test]
+fn test_resolve_build_taxonomy_script_extracts_and_updates_cache() {
+    let cwd_dir = tempdir().expect("Failed to create cwd tempdir");
+    let cache_dir = tempdir().expect("Failed to create cache tempdir");
+
+    let target_cache_script = cache_dir.path().join("build_taxonomy_embeddings.py");
+    assert!(!target_cache_script.exists());
+
+    let resolved = resolve_build_taxonomy_script_in(cwd_dir.path(), None, cache_dir.path())
+        .expect("Should extract build_taxonomy_embeddings.py to cache");
+    assert_eq!(resolved, target_cache_script);
+    assert!(resolved.is_file());
+    assert_eq!(
+        fs::read_to_string(&resolved).expect("read extracted script"),
+        EMBEDDED_BUILD_TAXONOMY_SCRIPT
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::metadata(&resolved)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(perms & 0o111, 0o111);
+    }
+
+    fs::write(&target_cache_script, "# stale script").expect("write stale script");
+    let updated = resolve_build_taxonomy_script_in(cwd_dir.path(), None, cache_dir.path())
+        .expect("Should overwrite stale script");
+    assert_eq!(
+        fs::read_to_string(&updated).expect("read updated script"),
+        EMBEDDED_BUILD_TAXONOMY_SCRIPT
+    );
+}
+
+#[test]
+fn test_resolve_build_taxonomy_script_live() {
+    let resolved =
+        resolve_build_taxonomy_script().expect("resolve_build_taxonomy_script should succeed");
+    assert!(resolved.is_file());
+}
+
+#[test]
+fn test_build_taxonomy_embeddings_command_uses_resolved_script_path() {
+    use avicull::organizer::engine::build_taxonomy_embeddings_command;
+    use std::path::Path;
+
+    let script_path = Path::new("/tmp/custom_cache/scripts/build_taxonomy_embeddings.py");
+    let models_dir = Path::new("/tmp/custom_cache/models");
+
+    let cmd = build_taxonomy_embeddings_command(script_path, models_dir);
+    assert_eq!(cmd.get_program(), "uv");
+
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().to_string())
+        .collect();
+    assert_eq!(
+        args,
+        vec![
+            "run",
+            "--with",
+            "torch,open-clip-torch,safetensors,ultralytics",
+            "python3",
+            "/tmp/custom_cache/scripts/build_taxonomy_embeddings.py",
+            "/tmp/custom_cache/models",
+        ]
+    );
+}
+
+#[test]
+fn test_models_update_outside_repo_resolves_embedded_script() {
+    use std::process::Command;
+
+    let temp_cwd = tempdir().expect("create temp cwd");
+    let temp_cache = tempdir().expect("create temp cache");
+    let temp_models = tempdir().expect("create temp models");
+    let temp_bin = tempdir().expect("create temp bin");
+    let args_log = temp_cwd.path().join("uv_args.txt");
+
+    let uv_shim = temp_bin.path().join("uv");
+    let shim_script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nexit 0\n",
+        args_log.display()
+    );
+    fs::write(&uv_shim, shim_script).expect("write uv shim");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&uv_shim, fs::Permissions::from_mode(0o755)).expect("chmod uv shim");
+    }
+
+    let existing_path = std::env::var("PATH").unwrap_or_default();
+    let combined_path = format!("{}:{existing_path}", temp_bin.path().display());
+
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .current_dir(temp_cwd.path())
+        .env("AVICULL_CACHE_DIR", temp_cache.path())
+        .env("PATH", combined_path)
+        .args([
+            "models",
+            "update",
+            "--cache-dir",
+            temp_models
+                .path()
+                .to_str()
+                .expect("models path should be valid utf-8"),
+        ])
+        .output()
+        .expect("execute avicull models update");
+
+    assert!(
+        output.status.success(),
+        "avicull models update should succeed outside repo; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let logged = fs::read_to_string(&args_log).expect("uv shim should have been invoked");
+    let lines: Vec<&str> = logged.lines().collect();
+    let expected_script = temp_cache
+        .path()
+        .join("scripts")
+        .join("build_taxonomy_embeddings.py");
+    assert!(
+        expected_script.is_file(),
+        "Expected extracted script at {}",
+        expected_script.display()
+    );
+    assert!(
+        lines.contains(&expected_script.to_str().expect("utf8 path")),
+        "uv should receive extracted script path {}, got args: {lines:?}",
+        expected_script.display()
+    );
+    assert!(
+        temp_models
+            .path()
+            .join("regional_checklists.json")
+            .is_file(),
+        "models update should sync regional_checklists.json into cache_dir"
+    );
+}
+
+#[test]
+fn test_resolve_script_cache_dir_ignores_empty_env_values() {
+    use std::path::PathBuf;
+
+    assert_eq!(
+        resolve_script_cache_dir_from(Some(""), Some("/Users/example")),
+        PathBuf::from("/Users/example/.cache/avicull/scripts")
+    );
+    assert_eq!(
+        resolve_script_cache_dir_from(Some(""), Some("")),
+        std::env::temp_dir().join("avicull/scripts")
+    );
+    assert_eq!(
+        resolve_script_cache_dir_from(Some("/custom/cache"), Some("/Users/example")),
+        PathBuf::from("/custom/cache/scripts")
     );
 }

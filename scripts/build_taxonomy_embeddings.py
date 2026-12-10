@@ -1942,14 +1942,10 @@ def build_taxonomy_pipeline(
     else:
         from ultralytics import YOLO
 
-        yolo_target = os.path.join(models_dir, "yolo11n.pt")
+        yolo_target = os.path.abspath(os.path.join(models_dir, "yolo11n.pt"))
         if not os.path.exists(yolo_target):
             print("[models] Initializing YOLO11 detector weights...", file=sys.stderr, flush=True)
-            YOLO("yolo11n.pt")
-            import shutil
-
-            if os.path.exists("yolo11n.pt"):
-                shutil.copy("yolo11n.pt", yolo_target)
+            YOLO(yolo_target)
 
     manifest = build_manifest(models_dir)
     manifest_path = os.path.join(models_dir, "manifest.json")

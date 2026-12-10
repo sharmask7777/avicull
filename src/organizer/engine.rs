@@ -216,6 +216,32 @@ pub fn build_inference_command(
     cmd
 }
 
+/// Builds a [`std::process::Command`] to download and initialize the eBird taxonomy,
+/// BioCLIP embeddings, and YOLO detector weights into `models_dir`.
+///
+/// # Arguments
+/// * `script_path` - Resolved path to `build_taxonomy_embeddings.py`.
+/// * `models_dir` - Target models cache directory where artifacts are written.
+///
+/// # Returns
+/// A configured [`std::process::Command`] ready to be executed.
+#[must_use]
+pub fn build_taxonomy_embeddings_command(
+    script_path: &Path,
+    models_dir: &Path,
+) -> std::process::Command {
+    let mut cmd = std::process::Command::new("uv");
+    cmd.args([
+        "run",
+        "--with",
+        "torch,open-clip-torch,safetensors,ultralytics",
+        "python3",
+    ])
+    .arg(script_path)
+    .arg(models_dir);
+    cmd
+}
+
 /// Executes batch neural detection and species classification via Python subprocess runner.
 fn run_batch_inference(
     bundles: &[&AssetBundle],
@@ -501,17 +527,12 @@ fn resolve_or_prompt_models_dir(
                                 "[avicull] Initializing eBird taxonomy & BioCLIP embeddings on Apple Silicon GPU..."
                             );
                             std::fs::create_dir_all(c_dir)?;
-                            let c_dir_str = c_dir.to_string_lossy();
-                            let status_res = std::process::Command::new("uv")
-                                .args([
-                                    "run",
-                                    "--with",
-                                    "torch,open-clip-torch,safetensors,ultralytics",
-                                    "python3",
-                                    "scripts/build_taxonomy_embeddings.py",
-                                    c_dir_str.as_ref(),
-                                ])
-                                .status();
+                            let status_res = crate::classifier::resolve_build_taxonomy_script()
+                                .and_then(|script| {
+                                    build_taxonomy_embeddings_command(&script, c_dir)
+                                        .status()
+                                        .map_err(anyhow::Error::from)
+                                });
 
                             match status_res {
                                 Ok(status) if status.success() => {
