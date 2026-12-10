@@ -317,6 +317,169 @@ pub fn write_region_cache(path: &Path, entry: &RegionCacheEntry) -> Result<()> {
     Ok(())
 }
 
+/// Executes `curl` with a short-circuiting fetch policy and returns the response body.
+///
+/// Invokes `curl -sL --max-time <timeout_secs> -H "User-Agent: avicull" [-H <header>...] <url>`,
+/// discarding progress output and following redirects.
+///
+/// # Arguments
+/// * `url` - Absolute HTTP(S) URL to retrieve.
+/// * `extra_headers` - Additional raw request headers such as `"X-eBirdApiToken: abc"`.
+/// * `timeout_secs` - Maximum wall-clock seconds curl may spend on the request.
+///
+/// # Returns
+/// The UTF-8 decoded response body, or `None` if `curl` cannot be spawned, exits non-zero, or echoes
+/// an empty body.
+pub fn fetch_url_text(url: &str, extra_headers: &[String], timeout_secs: u32) -> Option<String> {
+    let timeout = timeout_secs.to_string();
+    let mut args: Vec<String> = vec![
+        "-sL".to_string(),
+        "--max-time".to_string(),
+        timeout,
+        "-H".to_string(),
+        "User-Agent: avicull".to_string(),
+    ];
+    for header in extra_headers {
+        args.push("-H".to_string());
+        args.push(header.clone());
+    }
+    args.push(url.to_string());
+
+    let output = std::process::Command::new("curl")
+        .args(&args)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let body = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if body.is_empty() {
+        None
+    } else {
+        Some(body)
+    }
+}
+
+/// Parses an eBird `product/spplist` response into a sorted, de-duplicated list of taxon codes.
+///
+/// # Arguments
+/// * `json_text` - Raw JSON array of eBird species codes (e.g. `["crseag1","brakit1"]`).
+///
+/// # Returns
+/// Sorted species codes, or an empty vector if the payload is not a JSON string array.
+pub fn parse_ebird_spplist(json_text: &str) -> Vec<String> {
+    let parsed: Vec<String> = serde_json::from_str(json_text).unwrap_or_default();
+    let mut codes = parsed;
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+/// Parses an iNaturalist `observations/species_counts` response into scientific names.
+///
+/// Extracts `results[].taxon.name`, preserving API order and skipping entries without a name.
+///
+/// # Arguments
+/// * `json_text` - Raw JSON response body.
+///
+/// # Returns
+/// Scientific names in response order, or an empty vector if the payload is malformed.
+pub fn parse_inat_species_counts(json_text: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json_text) else {
+        return Vec::new();
+    };
+    value
+        .get("results")
+        .and_then(|r| r.as_array())
+        .map_or_else(Vec::new, |results| {
+            results
+                .iter()
+                .filter_map(|item| item.get("taxon")?.get("name")?.as_str())
+                .filter(|name| !name.trim().is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+}
+
+/// Fetches the eBird species checklist for an ISO 3166-2 `region`.
+///
+/// # Arguments
+/// * `region` - eBird region code (e.g. `"IN-RJ"`).
+/// * `api_key` - eBird API token sent as the `X-eBirdApiToken` header.
+/// * `timeout_secs` - Maximum request duration in seconds.
+///
+/// # Returns
+/// Sorted taxon codes, or `None` when `api_key` is empty, the request fails, or the body is not
+/// a species-code array.
+pub fn fetch_ebird_region_checklist(
+    region: &str,
+    api_key: &str,
+    timeout_secs: u32,
+) -> Option<Vec<String>> {
+    if api_key.is_empty() {
+        return None;
+    }
+    let url = format!("https://api.ebird.org/v2/product/spplist/{region}");
+    let headers = [format!("X-eBirdApiToken: {api_key}")];
+    let body = fetch_url_text(&url, &headers, timeout_secs)?;
+    let codes = parse_ebird_spplist(&body);
+    if codes.is_empty() {
+        None
+    } else {
+        Some(codes)
+    }
+}
+
+/// Fetches research-grade iNaturalist species observations around a coordinate.
+///
+/// Pages through `observations/species_counts` within a 50 km radius until the last page is
+/// reached. Any page failure ends pagination and returns the names collected so far.
+///
+/// # Arguments
+/// * `lat` - WGS84 latitude in decimal degrees.
+/// * `lng` - WGS84 longitude in decimal degrees.
+/// * `taxon_id` - iNaturalist ancestor taxon id restricting the query (e.g. `"3"` for Aves).
+/// * `timeout_secs` - Maximum duration in seconds for each page request.
+///
+/// # Returns
+/// Deduplicated scientific names in retrieval order; empty if the first page fails.
+pub fn fetch_inat_species_names(
+    lat: f64,
+    lng: f64,
+    taxon_id: u32,
+    timeout_secs: u32,
+) -> Vec<String> {
+    const PER_PAGE: u64 = 200;
+    let mut names: Vec<String> = Vec::new();
+    let mut page = 1u64;
+    loop {
+        let url = format!(
+            "https://api.inaturalist.org/v1/observations/species_counts?lat={lat}&lng={lng}\
+             &radius=50&taxon_id={taxon_id}&quality_grade=research&per_page={PER_PAGE}&page={page}"
+        );
+        let Some(body) = fetch_url_text(&url, &[], timeout_secs) else {
+            break;
+        };
+        let page_names = parse_inat_species_counts(&body);
+        if page_names.is_empty() {
+            break;
+        }
+        names.extend(page_names);
+        let total = serde_json::from_str::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.get("total_results").and_then(serde_json::Value::as_u64))
+            .unwrap_or_default();
+        let total_pages = total.div_ceil(PER_PAGE).max(1);
+        if page >= total_pages {
+            break;
+        }
+        page += 1;
+    }
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// A single taxonomy entry carrying the fields needed to resolve a scientific name to a taxon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaxonomyRecord {

@@ -68,3 +68,36 @@ fn test_corrupt_cache_is_missing_not_panic() {
     assert!(load_cached_region(&path).is_none());
     assert!(!is_region_cache_fresh(&path, 90 * 86400, 2_000));
 }
+
+#[test]
+fn test_parse_ebird_spplist() {
+    assert_eq!(
+        parse_ebird_spplist(r#"["crseag1","brakit1"]"#),
+        vec!["brakit1".to_string(), "crseag1".to_string()]
+    );
+    assert_eq!(
+        parse_ebird_spplist(r#"["crseag1","crseag1"]"#),
+        vec!["crseag1".to_string()]
+    );
+    assert!(parse_ebird_spplist("not json").is_empty());
+    assert!(parse_ebird_spplist("{}").is_empty());
+}
+
+#[test]
+fn test_parse_inat_species_counts() {
+    let body = r#"{"total_results":2,"results":[{"taxon":{"name":"Gazella bennettii"}},{"taxon":{"name":"Panthera tigris"}}]}"#;
+    assert_eq!(
+        parse_inat_species_counts(body),
+        vec![
+            "Gazella bennettii".to_string(),
+            "Panthera tigris".to_string()
+        ]
+    );
+    assert!(parse_inat_species_counts(r#"{"results":[{"taxon":{}},{"id":3}]}"#).is_empty());
+    assert!(parse_inat_species_counts("not json").is_empty());
+}
+
+#[test]
+fn test_fetch_failure_is_none_not_panic() {
+    assert!(fetch_ebird_region_checklist("IN-RJ", "", 1).is_none());
+}
