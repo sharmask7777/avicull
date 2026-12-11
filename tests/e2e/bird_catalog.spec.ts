@@ -609,6 +609,41 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
       await page.keyboard.press('Escape');
       await expect(drawer).not.toHaveClass(/open/);
     });
+
+    test('copies Finder reveal command and primary path from inspector actions without JS syntax errors', async ({ page }) => {
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
+
+      await page.evaluate(() => {
+        (window as unknown as { __copiedTexts: string[] }).__copiedTexts = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          value: {
+            writeText: async (text: string) => {
+              (window as unknown as { __copiedTexts: string[] }).__copiedTexts.push(text);
+            }
+          },
+          configurable: true
+        });
+      });
+
+      const firstCard = page.locator('#galleryGrid .card').first();
+      await firstCard.locator('.card-path').click();
+
+      const drawer = page.locator('#assetInspectorDrawer');
+      await expect(drawer).toHaveClass(/open/);
+
+      const expectedCmd = (await drawer.locator('.inspector-cmd-box span').first().innerText()).trim();
+      const finderCopyBtn = drawer.locator('.inspector-cmd-box button').first();
+      await finderCopyBtn.click();
+
+      const expectedPath = (await drawer.locator('.inspector-path-text').innerText()).trim();
+      const pathCopyBtn = drawer.locator('button:has-text("Copy Path")');
+      await pathCopyBtn.click();
+
+      const copied = await page.evaluate(() => (window as unknown as { __copiedTexts: string[] }).__copiedTexts);
+      expect(pageErrors).toEqual([]);
+      expect(copied).toEqual([expectedCmd, expectedPath]);
+    });
   });
 
   test.describe('Human Review State & Validate Flow', () => {

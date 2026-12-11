@@ -1967,23 +1967,21 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     let companionSection = '';
     if (allCompanions.length > 0) {{
       const companionItems = allCompanions.map(f => {{
-        const escapedFile = escapeShellArg(f);
         return `
           <div class="inspector-companion-item">
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px;">${{f}}</span>
-            <button class="btn-inspector-action btn-secondary-action" onclick="copyTextToClipboard('${{escapedFile}}', 'Copied companion path!')">Copy</button>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 8px;">${{escHtml(f)}}</span>
+            <button class="btn-inspector-action btn-secondary-action" data-copy-text="${{escHtml(f)}}" data-copy-msg="Copied companion path!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy</button>
           </div>
         `;
       }}).join('');
 
       const allPathsText = [item.current_path].concat(allCompanions).join('\\n');
-      const escapedAllPaths = escapeShellArg(allPathsText);
 
       companionSection = `
         <div class="inspector-section">
           <div class="inspector-section-label">
             <span>Companion & Sidecars (${{allCompanions.length}})</span>
-            <button class="btn-inspector-action btn-secondary-action" onclick="copyTextToClipboard('${{escapedAllPaths}}', 'Copied all bundle paths!')">Copy All</button>
+            <button class="btn-inspector-action btn-secondary-action" data-copy-text="${{escHtml(allPathsText)}}" data-copy-msg="Copied all bundle paths!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy All</button>
           </div>
           <div class="inspector-companion-list">
             ${{companionItems}}
@@ -1998,27 +1996,25 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     const escCatalogDir = CATALOG_DATA.catalog_dir ? escapeShellArg(CATALOG_DATA.catalog_dir) : '';
     const cdPrefix = escCatalogDir ? `cd "${{escCatalogDir}}" && ` : '';
     const finderCmd = `${{cdPrefix}}open -R "${{escTarget}}"`;
-    const escFinderCmd = escapeShellArg(finderCmd);
 
     let actionsMarkup = `
       <div style="margin-bottom: 8px;">
         <div style="font-size: 0.68rem; color: #94a3b8; margin-bottom: 2px;">Reveal in macOS Finder:</div>
         <div class="inspector-cmd-box">
           <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${{escHtml(finderCmd)}}</span>
-          <button class="btn-inspector-action btn-secondary-action" onclick="copyTextToClipboard('${{escFinderCmd}}', 'Copied Finder reveal command!')">Copy</button>
+          <button class="btn-inspector-action btn-secondary-action" data-copy-text="${{escHtml(finderCmd)}}" data-copy-msg="Copied Finder reveal command!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy</button>
         </div>
       </div>
     `;
 
     if (!isLocal) {{
       const hydrateCmd = `${{cdPrefix}}head -c 1 "${{escTarget}}" > /dev/null 2>&1`;
-      const escHydrateCmd = escapeShellArg(hydrateCmd);
       actionsMarkup += `
         <div>
           <div style="font-size: 0.68rem; color: #94a3b8; margin-bottom: 2px;">⚡ Hydrate this RAW from Cloud without downloading entire trip:</div>
           <div class="inspector-cmd-box">
             <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${{escHtml(hydrateCmd)}}</span>
-            <button class="btn-inspector-action" onclick="copyTextToClipboard('${{escHydrateCmd}}', 'Copied cloud hydration command!')">Copy</button>
+            <button class="btn-inspector-action" data-copy-text="${{escHtml(hydrateCmd)}}" data-copy-msg="Copied cloud hydration command!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy</button>
           </div>
         </div>
       `;
@@ -2035,7 +2031,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
         <div class="inspector-section">
           <div class="inspector-section-label">
             <span>Primary Master Path</span>
-            <button class="btn-inspector-action" onclick="copyTextToClipboard('${{escTarget}}', 'Copied primary file path!')">Copy Path</button>
+            <button class="btn-inspector-action" data-copy-text="${{escHtml(targetPath)}}" data-copy-msg="Copied primary file path!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy Path</button>
           </div>
           <div class="inspector-path-text">${{targetPath}}</div>
         </div>
