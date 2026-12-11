@@ -3662,6 +3662,13 @@ fi
       ];
     }};
 
+    const renderCatalogRefreshBlock = (indent) => [
+      `${{indent}}if [ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]; then`,
+      `${{indent}}  $AVICULL_CMD render-catalog --input "." || echo "[WARN] Failed to refresh catalog.html"`,
+      `${{indent}}fi`,
+      ""
+    ];
+
     if (forDownload) {{
       let bodyLines = [];
       bodyLines.push("#!/usr/bin/env bash");
@@ -3693,10 +3700,7 @@ fi
         bodyLines.push("");
       }}
 
-      bodyLines.push("if [ -n \"$AVICULL_CMD\" ] && [ \"$SUCCESS_COUNT\" -gt 0 ]; then");
-      bodyLines.push("  avicull render-catalog --input \".\" 2>/dev/null || $AVICULL_CMD render-catalog --input \".\" || echo \"[WARN] Failed to refresh catalog.html\"");
-      bodyLines.push("fi");
-      bodyLines.push("");
+      bodyLines.push(...renderCatalogRefreshBlock(""));
 
       bodyLines.push("echo \"\"");
       bodyLines.push("if [ \"$FAILED_COUNT\" -gt 0 ]; then");
@@ -3737,10 +3741,7 @@ fi
       bodyLines.push("");
     }}
 
-    bodyLines.push("  if [ -n \"$AVICULL_CMD\" ] && [ \"$SUCCESS_COUNT\" -gt 0 ]; then");
-    bodyLines.push("    avicull render-catalog --input \".\" 2>/dev/null || $AVICULL_CMD render-catalog --input \".\" || echo \"[WARN] Failed to refresh catalog.html\"");
-    bodyLines.push("  fi");
-    bodyLines.push("");
+    bodyLines.push(...renderCatalogRefreshBlock("  "));
 
     bodyLines.push("  echo \"\"");
     bodyLines.push("  if [ \"$FAILED_COUNT\" -gt 0 ]; then");

@@ -88,7 +88,6 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     await expect(page.locator('#correctionModal')).not.toHaveClass(/open/);
 
     const scripts = await page.evaluate(() => {
-      // @ts-ignore
       return {
         // @ts-ignore
         copied: generateBatchScriptContent(false),
