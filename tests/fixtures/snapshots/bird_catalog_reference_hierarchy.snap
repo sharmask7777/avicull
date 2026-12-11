@@ -218,6 +218,45 @@
     .stat-confirmed .stat-val { color: var(--accent-green); }
     .stat-review .stat-val { color: var(--accent-amber); }
     .stat-species .stat-val { color: #38bdf8; }
+    .stat-species.clickable { cursor: pointer; transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+    .stat-species.clickable:hover, .stat-species.clickable:focus-visible {
+      border-color: #38bdf8;
+      transform: translateY(-1px);
+      box-shadow: 0 4px 12px rgba(56, 189, 248, 0.15);
+      outline: none;
+    }
+    .modal-box.species-dd-box { max-width: 980px; width: 92vw; max-height: 86vh; display: flex; flex-direction: column; }
+    .modal-body.species-dd-body { display: grid; grid-template-columns: 290px 1fr; gap: 16px; min-height: 420px; max-height: 68vh; overflow: hidden; }
+    @media (max-width: 760px) {
+      .species-dd-body { grid-template-columns: 1fr; max-height: 72vh; overflow-y: auto; }
+    }
+    .species-dd-sidebar { display: flex; flex-direction: column; gap: 8px; border-right: 1px solid var(--border-color); padding-right: 12px; min-height: 0; }
+    @media (max-width: 760px) {
+      .species-dd-sidebar { border-right: none; border-bottom: 1px solid var(--border-color); padding-right: 0; padding-bottom: 12px; max-height: 240px; }
+    }
+    .species-dd-controls { display: flex; gap: 6px; align-items: center; }
+    .species-dd-controls input { flex: 1; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); font-size: 0.85rem; }
+    .species-dd-list { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
+    .species-dd-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text-primary); cursor: pointer; text-align: left; width: 100%; }
+    .species-dd-item:hover { background: rgba(56, 189, 248, 0.08); }
+    .species-dd-item.active { background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; }
+    .species-dd-item-names { display: flex; flex-direction: column; min-width: 0; }
+    .species-dd-item-common { font-weight: 600; font-size: 0.88rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .species-dd-item-sci { font-size: 0.75rem; font-style: italic; color: var(--text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .species-dd-item-count { font-size: 0.78rem; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; flex-shrink: 0; }
+    .species-dd-detail { overflow-y: auto; display: flex; flex-direction: column; gap: 14px; min-height: 0; padding-right: 4px; }
+    .species-dd-detail-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; }
+    .species-dd-stats-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 8px; }
+    .species-dd-stat { background: rgba(0, 0, 0, 0.15); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; }
+    .species-dd-stat-label { font-size: 0.72rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; display: block; }
+    .species-dd-stat-val { font-size: 1.05rem; font-weight: 700; color: var(--text-primary); }
+    .species-dd-section h4 { margin: 0 0 8px 0; font-size: 0.85rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.03em; }
+    .species-dd-chip-list { display: flex; flex-wrap: wrap; gap: 6px; }
+    .species-dd-chip { font-size: 0.8rem; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--border-color); background: rgba(255, 255, 255, 0.03); }
+    .species-dd-folder { border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 8px; background: rgba(0, 0, 0, 0.12); }
+    .species-dd-folder summary { padding: 8px 10px; cursor: pointer; font-family: monospace; font-size: 0.8rem; display: flex; justify-content: space-between; align-items: center; gap: 8px; word-break: break-all; }
+    .species-dd-file-list { border-top: 1px solid var(--border-color); padding: 6px 10px; display: flex; flex-direction: column; gap: 4px; }
+    .species-dd-file-item { font-family: monospace; font-size: 0.76rem; color: var(--text-secondary); word-break: break-all; padding: 2px 0; }
 
     /* Filters Bar */
     .controls-bar {
@@ -1386,8 +1425,8 @@
       <span class="stat-label">Total Photos</span>
       <span class="stat-val" id="statTotal">2</span>
     </div>
-    <div class="stat-card stat-species">
-      <span class="stat-label">Species Tally</span>
+    <div class="stat-card stat-species clickable" id="statSpeciesCard" role="button" tabindex="0" onclick="openSpeciesDeepDiveModal()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openSpeciesDeepDiveModal();}" title="Click to explore species breakdown, locations, and photo paths">
+      <span class="stat-label">Species Tally ↗</span>
       <span class="stat-val" id="statSpecies">2</span>
     </div>
     <div class="stat-card stat-confirmed">
@@ -1708,6 +1747,31 @@
       <button class="btn btn-secondary" onclick="closeEvictedModal()">Close</button>
       <button class="btn btn-secondary" onclick="copyEvictedBatchScript()">Copy Download Script</button>
       <button class="btn btn-primary" onclick="downloadEvictedBatchScript()">Download materialize_evicted.sh</button>
+    </div>
+  </div>
+</div>
+
+<!-- Species Deep Dive Modal -->
+<div class="modal-backdrop" id="speciesDeepDiveModal" onclick="if(event.target===this)closeSpeciesDeepDiveModal()">
+  <div class="modal-box species-dd-box">
+    <div class="modal-header">
+      <h2>Species Deep Dive (<span id="speciesDdTotalCount">0</span>)</h2>
+      <button class="modal-close" onclick="closeSpeciesDeepDiveModal()">&times;</button>
+    </div>
+    <div class="modal-body species-dd-body">
+      <div class="species-dd-sidebar">
+        <div class="species-dd-controls">
+          <input type="text" id="speciesDdSearchInput" placeholder="Filter species..." oninput="renderSpeciesDeepDiveList()" />
+          <button class="btn btn-secondary" id="speciesDdSortBtn" onclick="toggleSpeciesDeepDiveSort()" title="Toggle sort order" style="padding: 6px 10px; font-size: 0.78rem; white-space: nowrap;">Count ↓</button>
+        </div>
+        <div class="species-dd-list" id="speciesDdList"></div>
+      </div>
+      <div class="species-dd-detail" id="speciesDdDetail">
+        <div style="color: var(--text-secondary); font-size: 0.9rem; padding: 24px 0;">Select a species to view image stats, locations, and file paths.</div>
+      </div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-secondary" onclick="closeSpeciesDeepDiveModal()">Close</button>
     </div>
   </div>
 </div>
@@ -4140,6 +4204,214 @@ fi
   function closeEvictedModal() {
     const modal = document.getElementById('evictedModal');
     if (modal) modal.classList.remove('active');
+  }
+
+  let speciesDeepDiveIndex = [];
+  let speciesDeepDiveSort = 'count';
+  let selectedDeepDiveSpecies = null;
+
+  function parentFolderPath(filePath) {
+    if (!filePath) return '(Unknown Folder)';
+    const normalized = String(filePath).replace(/\\/g, '/');
+    const idx = normalized.lastIndexOf('/');
+    if (idx <= 0) return idx === 0 ? '/' : '.';
+    return normalized.slice(0, idx);
+  }
+
+  function buildSpeciesDeepDiveIndex() {
+    const map = new Map();
+    for (const item of items) {
+      const sp = item.assigned_species;
+      if (!sp || sp.startsWith('_')) continue;
+      let entry = map.get(sp);
+      if (!entry) {
+        entry = {
+          species: sp,
+          scientificName: item.scientific_name || '',
+          total: 0,
+          confirmed: 0,
+          needsReview: 0,
+          minDate: null,
+          maxDate: null,
+          locations: new Map(),
+          folders: new Map()
+        };
+        map.set(sp, entry);
+      }
+      if (!entry.scientificName && item.scientific_name) {
+        entry.scientificName = item.scientific_name;
+      }
+      entry.total += 1;
+      if (item.routing_tier === 'ConfirmedSpecies') entry.confirmed += 1;
+      else if (item.routing_tier === 'NeedsReview') entry.needsReview += 1;
+
+      if (item.capture_date) {
+        const d = String(item.capture_date).slice(0, 10);
+        if (!entry.minDate || d < entry.minDate) entry.minDate = d;
+        if (!entry.maxDate || d > entry.maxDate) entry.maxDate = d;
+      }
+
+      const loc = item.location_name || 'Unknown Location';
+      entry.locations.set(loc, (entry.locations.get(loc) || 0) + 1);
+
+      const filePath = item.current_path || item.primary_filename || '';
+      const folder = parentFolderPath(filePath);
+      if (!entry.folders.has(folder)) entry.folders.set(folder, []);
+      entry.folders.get(folder).push(filePath);
+    }
+    return Array.from(map.values());
+  }
+
+  function openSpeciesDeepDiveModal() {
+    const modal = document.getElementById('speciesDeepDiveModal');
+    if (!modal) return;
+    speciesDeepDiveIndex = buildSpeciesDeepDiveIndex();
+    const totalEl = document.getElementById('speciesDdTotalCount');
+    if (totalEl) totalEl.textContent = speciesDeepDiveIndex.length;
+    const searchEl = document.getElementById('speciesDdSearchInput');
+    if (searchEl) searchEl.value = '';
+    if (!selectedDeepDiveSpecies || !speciesDeepDiveIndex.some(e => e.species === selectedDeepDiveSpecies)) {
+      selectedDeepDiveSpecies = speciesDeepDiveIndex.length > 0 ? speciesDeepDiveIndex[0].species : null;
+    }
+    renderSpeciesDeepDiveList();
+    modal.classList.add('open');
+  }
+
+  function closeSpeciesDeepDiveModal() {
+    const modal = document.getElementById('speciesDeepDiveModal');
+    if (modal) modal.classList.remove('open');
+  }
+
+  function toggleSpeciesDeepDiveSort() {
+    speciesDeepDiveSort = speciesDeepDiveSort === 'count' ? 'name' : 'count';
+    const btn = document.getElementById('speciesDdSortBtn');
+    if (btn) btn.textContent = speciesDeepDiveSort === 'count' ? 'Count ↓' : 'Name A–Z';
+    renderSpeciesDeepDiveList();
+  }
+
+  function renderSpeciesDeepDiveList() {
+    const listEl = document.getElementById('speciesDdList');
+    if (!listEl) return;
+    const q = (document.getElementById('speciesDdSearchInput')?.value || '').trim().toLowerCase();
+    const filtered = speciesDeepDiveIndex
+      .filter(e => !q || e.species.toLowerCase().includes(q) || (e.scientificName && e.scientificName.toLowerCase().includes(q)))
+      .sort((a, b) => {
+        if (speciesDeepDiveSort === 'name') return a.species.localeCompare(b.species);
+        return (b.total - a.total) || a.species.localeCompare(b.species);
+      });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = '<div style="color: var(--text-secondary); font-size: 0.85rem; padding: 12px;">No species match your filter.</div>';
+      renderSpeciesDeepDiveDetail(null);
+      return;
+    }
+
+    if (!selectedDeepDiveSpecies || !filtered.some(e => e.species === selectedDeepDiveSpecies)) {
+      selectedDeepDiveSpecies = filtered[0].species;
+    }
+
+    listEl.innerHTML = '';
+    for (const entry of filtered) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'species-dd-item' + (entry.species === selectedDeepDiveSpecies ? ' active' : '');
+      btn.innerHTML = `
+        <span class="species-dd-item-names">
+          <span class="species-dd-item-common">${escHtml(entry.species)}</span>
+          ${entry.scientificName ? `<span class="species-dd-item-sci">${escHtml(entry.scientificName)}</span>` : ''}
+        </span>
+        <span class="species-dd-item-count">${entry.total}</span>
+      `;
+      btn.addEventListener('click', () => selectSpeciesDeepDive(entry.species));
+      listEl.appendChild(btn);
+    }
+
+    const activeEntry = filtered.find(e => e.species === selectedDeepDiveSpecies) || filtered[0];
+    renderSpeciesDeepDiveDetail(activeEntry);
+  }
+
+  function selectSpeciesDeepDive(speciesName) {
+    selectedDeepDiveSpecies = speciesName;
+    renderSpeciesDeepDiveList();
+  }
+
+  function renderSpeciesDeepDiveDetail(entry) {
+    const detailEl = document.getElementById('speciesDdDetail');
+    if (!detailEl) return;
+    if (!entry) {
+      detailEl.innerHTML = '<div style="color: var(--text-secondary); font-size: 0.9rem; padding: 24px 0;">Select a species to view image stats, locations, and file paths.</div>';
+      return;
+    }
+
+    const dateRange = entry.minDate
+      ? (entry.minDate === entry.maxDate ? entry.minDate : `${entry.minDate} – ${entry.maxDate}`)
+      : 'Unknown';
+
+    const locationsSorted = Array.from(entry.locations.entries()).sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
+    const foldersSorted = Array.from(entry.folders.entries()).sort((a, b) => (b[1].length - a[1].length) || a[0].localeCompare(b[0]));
+
+    const locationsHtml = locationsSorted.map(([loc, count]) =>
+      `<span class="species-dd-chip">${escHtml(loc)} <strong>(${count})</strong></span>`
+    ).join('');
+
+    const foldersHtml = foldersSorted.map(([folder, files], idx) => {
+      const fileItems = files.map(f => `<div class="species-dd-file-item">${escHtml(f)}</div>`).join('');
+      return `
+        <details class="species-dd-folder"${idx === 0 ? ' open' : ''}>
+          <summary>
+            <span>${escHtml(folder)}</span>
+            <span class="species-dd-item-count">${files.length}</span>
+          </summary>
+          <div class="species-dd-file-list">${fileItems}</div>
+        </details>
+      `;
+    }).join('');
+
+    detailEl.innerHTML = `
+      <div class="species-dd-detail-header">
+        <div>
+          <h3 style="margin: 0; font-size: 1.15rem;">${escHtml(entry.species)}</h3>
+          ${entry.scientificName ? `<div style="font-style: italic; font-size: 0.85rem; color: var(--text-secondary); margin-top: 2px;">${escHtml(entry.scientificName)}</div>` : ''}
+        </div>
+        <button type="button" class="btn btn-primary" id="btnSpeciesDdSearchGallery">Search in Gallery</button>
+      </div>
+      <div class="species-dd-stats-row">
+        <div class="species-dd-stat"><span class="species-dd-stat-label">Total Photos</span><span class="species-dd-stat-val">${entry.total}</span></div>
+        <div class="species-dd-stat"><span class="species-dd-stat-label">Confirmed</span><span class="species-dd-stat-val">${entry.confirmed}</span></div>
+        <div class="species-dd-stat"><span class="species-dd-stat-label">Needs Review</span><span class="species-dd-stat-val">${entry.needsReview}</span></div>
+        <div class="species-dd-stat"><span class="species-dd-stat-label">Date Range</span><span class="species-dd-stat-val" style="font-size: 0.85rem;">${escHtml(dateRange)}</span></div>
+      </div>
+      <div class="species-dd-section">
+        <h4>Locations Seen (${locationsSorted.length})</h4>
+        <div class="species-dd-chip-list">${locationsHtml}</div>
+      </div>
+      <div class="species-dd-section">
+        <h4>Folders &amp; File Paths (${foldersSorted.length} folders, ${entry.total} files)</h4>
+        ${foldersHtml}
+      </div>
+    `;
+
+    const searchBtn = document.getElementById('btnSpeciesDdSearchGallery');
+    if (searchBtn) {
+      searchBtn.addEventListener('click', () => searchSpeciesInGallery(entry.species));
+    }
+  }
+
+  function searchSpeciesInGallery(speciesName) {
+    closeSpeciesDeepDiveModal();
+    currentFilter = 'all';
+    document.querySelectorAll('.filter-pills .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.filter === 'all');
+    });
+    currentCategory = 'all';
+    document.querySelectorAll('.category-pills .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.category === 'all');
+    });
+    const searchInput = document.getElementById('searchInput');
+    if (searchInput) {
+      searchInput.value = speciesName;
+    }
+    handleSearch(true);
   }
 
   function generateEvictedBatchScriptContent(evictedItems) {
