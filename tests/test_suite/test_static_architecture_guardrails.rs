@@ -472,3 +472,42 @@ fn test_guardrail_subdirectory_location_token_resolution() {
     assert!((coords.latitude - 40.7128).abs() < 1.0);
     assert!((coords.longitude - (-74.0060)).abs() < 1.0);
 }
+
+#[test]
+fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let template_file = manifest_dir.join("src/catalog/template.rs");
+    let content = fs::read_to_string(&template_file).expect("read catalog/template.rs");
+
+    assert_eq!(
+        content.matches("findAvicullCmd().trim()").count(),
+        3,
+        "findAvicullCmd().trim() must only be called in buildAvicullScriptBlock and generateBatchScriptContent"
+    );
+    assert_eq!(
+        content.matches(r#"render-catalog --input ".""#).count(),
+        1,
+        "render-catalog --input \".\" must only be defined in renderCatalogRefreshBlock"
+    );
+    assert_eq!(
+        content.matches("2>/dev/null || $AVICULL_CMD").count(),
+        1,
+        "avicull fallback invocation must only be defined in buildAvicullInvocation"
+    );
+    for fn_name in [
+        "copyCurrentCommand",
+        "copyLocationCommand",
+        "copyBulkLocationCommands",
+        "copyReclassifyCommand",
+        "copyBatchScript",
+    ] {
+        assert!(
+            content.contains(&format!("function {fn_name}(")),
+            "Expected {fn_name} in template.rs"
+        );
+    }
+    assert!(
+        content.matches("copyCommandTextWithFeedback(").count() >= 5,
+        "All command copy helpers must route through copyCommandTextWithFeedback"
+    );
+}

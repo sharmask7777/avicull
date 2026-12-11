@@ -4286,3 +4286,365 @@ fn test_catalog_stats_counts_human_validated_and_corrected() {
     assert_eq!(stats.human_validated_count, 2);
     assert_eq!(stats.human_corrected_count, 1);
 }
+
+#[test]
+fn test_correct_species_copy_command_has_batch_parity_and_modular_preamble() {
+    let dir = tempdir().expect("tempdir");
+    let catalog_path = dir.path().join("catalog.html");
+
+    let make_item = |id: &str, stem: &str| CatalogItem {
+        bundle_id: id.to_string(),
+        original_stem: stem.to_string(),
+        current_path: PathBuf::from(format!("{stem}.JPG")),
+        primary_image: dir.path().join(format!("{stem}.JPG")),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        relative_preview_path: None,
+        assigned_species: "House Sparrow".to_string(),
+        scientific_name: Some("Passer domesticus".to_string()),
+        routing_tier: RoutingTier::NeedsReview,
+        confidence: 0.65,
+        capture_date: Some("2026-10-25".to_string()),
+        location_name: Some("Leh".to_string()),
+        location_source: None,
+        subdirectory: Some("Day1".to_string()),
+        top_predictions: vec![],
+        is_local: Some(true),
+        category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
+    };
+
+    let items = vec![
+        make_item("bundle-1", "IMG_1001"),
+        make_item("bundle-2", "IMG_1002"),
+    ];
+
+    generate_html_catalog(
+        "Parity Test Trip",
+        &items,
+        OrganizationMode::InPlace,
+        &catalog_path,
+    )
+    .expect("generate_html_catalog");
+
+    let html_content = fs::read_to_string(&catalog_path).expect("read catalog");
+    let marker = r#"<script id="catalog-data" type="application/json">"#;
+    let start_idx = html_content.find(marker).unwrap() + marker.len();
+    let end_idx = html_content[start_idx..].find("</script>").unwrap();
+    let json_str = &html_content[start_idx..start_idx + end_idx];
+
+    let script_start = html_content.find("<script>\n").unwrap() + 9;
+    let script_end = html_content[script_start..].find("</script>").unwrap();
+    let js_code = &html_content[script_start..script_start + script_end];
+
+    let node_runner = format!(
+        r#"
+const rawJson = {raw_json:?};
+const clipboards = [];
+const dom = {{
+  'catalog-data': {{ textContent: rawJson }},
+  commandOutput: {{ textContent: '' }},
+  locationCommandOutput: {{ textContent: '' }},
+  bulkLocationCommandOutput: {{ textContent: '' }},
+  reclassifyCommandOutput: {{ textContent: '' }},
+  locationInput: {{ value: 'Leh' }},
+  locationScopeSelect: {{ value: 'trip' }},
+  reclassifyOnLocationChange: {{ checked: false }},
+  bulkReclassifyOnLocationChange: {{ checked: false }},
+  speciesSearchInput: {{ value: '', disabled: false, placeholder: '' }},
+  btnCopyCommand: {{ textContent: 'Copy Command' }},
+  btnCopyLocationCommand: {{ textContent: 'Copy Command' }},
+  btnCopyReclassifyCommand: {{ textContent: 'Copy Commands' }},
+}};
+const document = {{
+  getElementById: (id) => dom[id] || {{
+    textContent: '', value: '', style: {{}}, dataset: {{}}, innerHTML: '',
+    classList: {{ remove: () => {{}}, add: () => {{}}, toggle: () => {{}} }},
+    appendChild: () => {{}}
+  }},
+  querySelectorAll: () => [],
+  createElement: () => ({{ style: {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}, appendChild: () => {{}} }}),
+  addEventListener: () => {{}}
+}};
+const navigator = {{
+  clipboard: {{
+    writeText: async (t) => {{
+      clipboards.push(t);
+      return Promise.resolve();
+    }}
+  }}
+}};
+class MockImage {{ constructor() {{}} }}
+global.Image = MockImage;
+const window = global;
+
+{js_code}
+
+async function run() {{
+  // 1. Single item copy command must refresh catalog.html
+  openModal(['bundle-1']);
+  selectSpecies('Painted Stork', 'Bird');
+  copyCurrentCommand();
+  await new Promise(r => setTimeout(r, 10));
+  const singleCopied = clipboards.pop();
+
+  // 2. Multi-item command must emit findAvicullCmd once and render-catalog once
+  openModal(['bundle-1', 'bundle-2']);
+  selectSpecies('Painted Stork', 'Bird');
+  const multiCmd = dom.commandOutput.textContent;
+
+  // 3. Batch script must NOT repeat findAvicullCmd or render-catalog per item
+  batchCommands = [];
+  openModal(['bundle-1']);
+  selectSpecies('Painted Stork', 'Bird');
+  addActiveModalToBatch();
+  openModal(['bundle-2']);
+  selectSpecies('Common Rosefinch', 'Bird');
+  addActiveModalToBatch();
+  const batchDownload = generateBatchScriptContent(true);
+  const batchInline = generateBatchScriptContent(false);
+
+  // 4. Reclassify modal must refresh catalog.html and strip comments when copied
+  reclassifyDiffItems = [{{ item: items[0], currentSpecies: 'House Sparrow', proposedSpecies: 'Painted Stork', choice: 'take' }}];
+  updateReclassifyCommandOutput();
+  const reclassifyPreview = dom.reclassifyCommandOutput.textContent;
+  copyReclassifyCommand();
+  await new Promise(r => setTimeout(r, 10));
+  const reclassifyCopied = clipboards.pop();
+
+  // 5. Location copy helpers must strip # comments too
+  handleLocationInput();
+  copyLocationCommand();
+  await new Promise(r => setTimeout(r, 10));
+  const locCopied = clipboards.pop();
+
+  bulkLocationRowsData = [{{ subdir: 'Day1', location: 'Leh' }}];
+  renderBulkLocationPreview();
+  copyBulkLocationCommands();
+  await new Promise(r => setTimeout(r, 10));
+  const bulkLocCopied = clipboards.pop();
+
+  console.log(JSON.stringify({{
+    singleCopied,
+    multiCmd,
+    batchDownload,
+    batchInline,
+    reclassifyPreview,
+    reclassifyCopied,
+    locCopied,
+    bulkLocCopied
+  }}));
+}}
+run().catch(e => {{ console.error(e); process.exit(1); }});
+"#,
+        raw_json = json_str,
+        js_code = js_code
+    );
+
+    let output = Command::new("node")
+        .arg("-e")
+        .arg(&node_runner)
+        .output()
+        .expect("execute node runner");
+    assert!(
+        output.status.success(),
+        "Node runner failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("parse node json output");
+
+    let single_copied = parsed["singleCopied"].as_str().unwrap();
+    assert!(
+        single_copied.contains(r#"render-catalog --input ".""#),
+        "Single Copy Command must invoke render-catalog --input \".\" for parity with bulk scripts:\n{single_copied}"
+    );
+    assert!(
+        single_copied.contains("[WARN] Failed to refresh catalog.html"),
+        "Single Copy Command must emit the same refresh warning as bulk scripts:\n{single_copied}"
+    );
+    assert!(
+        !single_copied.lines().any(|l| l.trim().starts_with('#')),
+        "Copied command must strip # comments:\n{single_copied}"
+    );
+
+    let multi_cmd = parsed["multiCmd"].as_str().unwrap();
+    assert_eq!(
+        multi_cmd.matches("AVICULL_CMD=\"\"").count(),
+        1,
+        "Multi-item command must probe AVICULL_CMD exactly once:\n{multi_cmd}"
+    );
+    assert_eq!(
+        multi_cmd.matches(r#"render-catalog --input ".""#).count(),
+        1,
+        "Multi-item command must invoke render-catalog once at the end:\n{multi_cmd}"
+    );
+    assert_eq!(
+        multi_cmd.matches("avicull correct ").count(),
+        2,
+        "Multi-item command must invoke avicull correct once per item:\n{multi_cmd}"
+    );
+
+    let batch_download = parsed["batchDownload"].as_str().unwrap();
+    let batch_inline = parsed["batchInline"].as_str().unwrap();
+    for (label, script) in [("download", batch_download), ("inline", batch_inline)] {
+        assert_eq!(
+            script.matches("AVICULL_CMD=\"\"").count(),
+            1,
+            "{label} batch script must probe AVICULL_CMD only once at the top, not per item:\n{script}"
+        );
+        assert_eq!(
+            script.matches(r#"render-catalog --input ".""#).count(),
+            1,
+            "{label} batch script must invoke render-catalog only once at the end:\n{script}"
+        );
+    }
+
+    let reclassify_preview = parsed["reclassifyPreview"].as_str().unwrap();
+    assert!(
+        reclassify_preview.contains(r#"render-catalog --input ".""#),
+        "Reclassify commands must refresh catalog.html via render-catalog:\n{reclassify_preview}"
+    );
+    assert!(
+        !reclassify_preview.contains("organize --input"),
+        "Reclassify commands must not call organize --input:\n{reclassify_preview}"
+    );
+
+    for (label, copied_key) in [
+        ("reclassify", "reclassifyCopied"),
+        ("location", "locCopied"),
+        ("bulk location", "bulkLocCopied"),
+    ] {
+        let txt = parsed[copied_key].as_str().unwrap();
+        assert!(
+            !txt.lines().any(|l| l.trim().starts_with('#')),
+            "{label} copied command must strip # comment lines for interactive zsh:\n{txt}"
+        );
+    }
+}
+
+#[test]
+fn test_copied_correct_species_command_updates_catalog_html_across_modes() {
+    for mode_str in ["in-place", "in-place-rename", "hierarchy"] {
+        let dir = tempdir().expect("create temp dir");
+        let input_dir = dir.path().join("TripPhotos");
+        fs::create_dir_all(&input_dir).unwrap();
+
+        let photo = input_dir.join("DSC_7777.JPG");
+        fs::write(&photo, b"JPEG DSC_7777 DATA").unwrap();
+
+        let fixture_models_dir = copy_models_fixture_to_temp(dir.path());
+
+        let org_output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+            .args([
+                "organize",
+                "--input",
+                input_dir.to_str().unwrap(),
+                "--mode",
+                mode_str,
+                "--models-dir",
+                fixture_models_dir.to_str().unwrap(),
+                "--no-prompt",
+            ])
+            .output()
+            .expect("run avicull organize");
+        assert!(
+            org_output.status.success(),
+            "organize ({mode_str}) failed: {}",
+            String::from_utf8_lossy(&org_output.stderr)
+        );
+
+        let catalog_dir = if mode_str == "hierarchy" {
+            input_dir.join("birds_hierarchy")
+        } else {
+            input_dir.clone()
+        };
+        let catalog_path = catalog_dir.join("catalog.html");
+        assert!(
+            catalog_path.exists(),
+            "catalog.html missing for {mode_str} at {}",
+            catalog_path.display()
+        );
+
+        let html_content = fs::read_to_string(&catalog_path).expect("read catalog");
+        let marker = r#"<script id="catalog-data" type="application/json">"#;
+        let start_idx = html_content.find(marker).unwrap() + marker.len();
+        let end_idx = html_content[start_idx..].find("</script>").unwrap();
+        let json_str = &html_content[start_idx..start_idx + end_idx];
+
+        let script_start = html_content.find("<script>\n").unwrap() + 9;
+        let script_end = html_content[script_start..].find("</script>").unwrap();
+        let js_code = &html_content[script_start..script_start + script_end];
+
+        let node_runner = format!(
+            r#"
+const rawJson = {raw_json:?};
+let copied = '';
+const dom = {{
+  'catalog-data': {{ textContent: rawJson }},
+  commandOutput: {{ textContent: '' }},
+  speciesSearchInput: {{ value: '', disabled: false, placeholder: '' }},
+  btnCopyCommand: {{ textContent: 'Copy Command' }},
+}};
+const document = {{
+  getElementById: (id) => dom[id] || {{ textContent: '', value: '', style: {{}}, dataset: {{}}, classList: {{ remove: () => {{}}, add: () => {{}} }} }},
+  querySelectorAll: () => [],
+  addEventListener: () => {{}}
+}};
+const navigator = {{ clipboard: {{ writeText: async (t) => {{ copied = t; }} }} }};
+class MockImage {{ constructor() {{}} }}
+global.Image = MockImage;
+const window = global;
+{js_code}
+openModal([items[0].id]);
+selectSpecies('Painted Stork', 'Bird');
+copyCurrentCommand();
+setTimeout(() => console.log(copied), 15);
+"#,
+            raw_json = json_str,
+            js_code = js_code
+        );
+
+        let node_out = Command::new("node")
+            .arg("-e")
+            .arg(&node_runner)
+            .output()
+            .expect("run node");
+        assert!(node_out.status.success());
+        let copied_cmd = String::from_utf8_lossy(&node_out.stdout).trim().to_string();
+        assert!(
+            copied_cmd.contains(r#"render-catalog --input ".""#),
+            "Copied command for {mode_str} must include render-catalog refresh:\n{copied_cmd}"
+        );
+
+        let bin_dir = Path::new(env!("CARGO_BIN_EXE_avicull")).parent().unwrap();
+        let path_env = format!(
+            "{}:{}",
+            bin_dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let bash_out = Command::new("bash")
+            .arg("-c")
+            .arg(&copied_cmd)
+            .env("PATH", path_env)
+            .env("AVICULL_NO_UPDATE_CHECK", "1")
+            .output()
+            .expect("execute copied command");
+        assert!(
+            bash_out.status.success(),
+            "Copied command failed in {mode_str}: stderr={}\ncmd=\n{copied_cmd}",
+            String::from_utf8_lossy(&bash_out.stderr)
+        );
+
+        let updated_html = fs::read_to_string(&catalog_path).expect("read updated catalog");
+        assert!(
+            updated_html.contains("Painted Stork"),
+            "catalog.html for {mode_str} must reflect Painted Stork after running copied command"
+        );
+        assert!(
+            updated_html.contains("human_corrected"),
+            "catalog.html for {mode_str} must reflect human_corrected review state"
+        );
+    }
+}

@@ -2813,7 +2813,10 @@
     const ids = Array.isArray(itemIds) ? itemIds : [itemIds];
     activeModalItems = items.filter(i => ids.includes(i.id));
     if (activeModalItems.length === 0) return;
-    for (const t of activeModalItems) t._pendingCommands = null;
+    for (const t of activeModalItems) {
+      t._pendingCommands = null;
+      t._pendingAction = null;
+    }
     activeModalItem = activeModalItems[0];
 
     const isMulti = activeModalItems.length > 1;
@@ -3204,40 +3207,80 @@ fi
     return AssetCategory.NO_SUBJECT_DETECTED;
   }
 
-  function buildMoveCommandsForItem(item, species, category) {
-    if (!item) return [];
-    const isHierarchy = CATALOG_DATA.mode === 'hierarchy';
+  function stripShellComments(scriptOrLines) {
+    const lines = Array.isArray(scriptOrLines)
+      ? scriptOrLines
+      : String(scriptOrLines).split('\n');
+    return lines.filter(line => !line.trim().startsWith('#')).join('\n');
+  }
+
+  function copyCommandTextWithFeedback(text, btnId, fallbackTitle, options = {}) {
+    // Filter comment lines before copying to clipboard to prevent 'zsh: command not found: #'
+    const cleanText = stripShellComments(text);
+    navigator.clipboard.writeText(cleanText).then(() => {
+      const btn = btnId ? document.getElementById(btnId) : null;
+      if (btn) {
+        const useHtml = Boolean(options.preserveHtml);
+        const orig = useHtml ? btn.innerHTML : btn.textContent;
+        btn.textContent = options.copiedLabel || "Copied!";
+        setTimeout(() => {
+          if (useHtml) btn.innerHTML = orig;
+          else btn.textContent = orig;
+          if (typeof options.onRestore === 'function') options.onRestore();
+        }, 1500);
+      } else if (options.toastMessage) {
+        showToast(options.toastMessage);
+      }
+    }).catch(() => {
+      alert(`${fallbackTitle}: \n\n` + cleanText);
+    });
+  }
+
+  function buildAvicullInvocation(subcommandArgs) {
+    return `avicull ${subcommandArgs} 2>/dev/null || $AVICULL_CMD ${subcommandArgs}`;
+  }
+
+  function getOrganizeModeFlag() {
+    if (CATALOG_DATA.mode === 'hierarchy') return '--mode hierarchy';
+    if (CATALOG_DATA.mode === 'in-place-rename') return '--mode in-place-rename';
+    return '--mode in-place';
+  }
+
+  function renderCatalogRefreshBlock(indent = "", condition = '[ -n "$AVICULL_CMD" ]') {
+    return [
+      `${indent}if ${condition}; then`,
+      `${indent}  $AVICULL_CMD render-catalog --input "." || echo "[WARN] Failed to refresh catalog.html"`,
+      `${indent}fi`
+    ];
+  }
+
+  function buildCorrectionAction(item, species, category) {
+    const targetItem = item || activeModalItem;
+    if (!targetItem) return { avicullLines: [], fallbackLines: [] };
+
     const isNoBird = species === 'No Bird Detected' || species === '_No_Bird_Detected' || species.toLowerCase() === 'no bird detected' || species.toLowerCase() === 'no_bird_detected';
     const isNoSubject = species === 'No Subject Detected' || species === '_No_Subject_Detected' || species.toLowerCase() === 'no subject detected' || species.toLowerCase() === 'no_subject_detected';
     const isAnyNoSubject = isNoBird || isNoSubject || category === 'No_Subject_Detected';
     const newSlug = isNoBird ? '_No_Bird_Detected' : (isNoSubject || category === 'No_Subject_Detected' ? '_No_Subject_Detected' : (species ? sanitizeSlug(species) : ''));
 
-    let commands = [];
-    if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
-    }
-
-    const targetItem = item || activeModalItem;
-    const stem = (targetItem && targetItem.original_stem) || (activeModalItem && activeModalItem.original_stem) || '';
-    const targetFile = (targetItem && (targetItem.relative_path || targetItem.original_stem)) || (activeModalItem && (activeModalItem.relative_path || activeModalItem.original_stem)) || stem;
+    const stem = targetItem.original_stem || '';
+    const targetFile = targetItem.relative_path || stem;
     const escTargetFile = escapeShellArg(targetFile);
-    const itemCat = (targetItem && targetItem.category) || (activeModalItem && activeModalItem.category) || AssetCategory.NO_SUBJECT_DETECTED;
+    const itemCat = targetItem.category || AssetCategory.NO_SUBJECT_DETECTED;
     const cat = isAnyNoSubject ? 'No_Subject_Detected' : (category || resolveTargetCategory(species, itemCat));
-    commands.push(findAvicullCmd().trim());
-    commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
-    if (newSlug) {
-      commands.push(`  avicull correct --category "${cat}" --species "${newSlug}" --file "${escTargetFile}" 2>/dev/null || $AVICULL_CMD correct --category "${cat}" --species "${newSlug}" --file "${escTargetFile}"`);
-    } else {
-      commands.push(`  avicull correct --category "${cat}" --file "${escTargetFile}" 2>/dev/null || $AVICULL_CMD correct --category "${cat}" --file "${escTargetFile}"`);
-    }
-    commands.push(`else`);
 
-    const currentPath = item.current_path;
+    const args = newSlug
+      ? `correct --category "${cat}" --species "${newSlug}" --file "${escTargetFile}"`
+      : `correct --category "${cat}" --file "${escTargetFile}"`;
+    const avicullLines = [`  ${buildAvicullInvocation(args)}`];
+
+    const commands = [];
+    const currentPath = targetItem.current_path;
     const lastSlash = currentPath.lastIndexOf('/');
     const dir = lastSlash >= 0 ? currentPath.substring(0, lastSlash) : '';
-    const allSidecars = [...(item.sidecar_files || []), ...(item.companion_files || [])];
-
-    const isLocal = item.is_local !== false;
+    const allSidecars = [...(targetItem.sidecar_files || []), ...(targetItem.companion_files || [])];
+    const isLocal = targetItem.is_local !== false;
+    const isHierarchy = CATALOG_DATA.mode === 'hierarchy';
 
     if (isHierarchy) {
       const targetDir = isNoBird
@@ -3262,9 +3305,9 @@ fi
       }
     } else if (CATALOG_DATA.mode === 'in-place-rename') {
       // In-place rename format: <stem>_<Category>_<Species>[_<Date>][_<Location>].<ext>
-      const originalStem = item.original_stem;
-      const datePart = item.capture_date ? item.capture_date.replace(/[-:/]/g, '') : '';
-      const locPart = item.location_name ? sanitizeSlug(item.location_name) : '';
+      const originalStem = targetItem.original_stem;
+      const datePart = targetItem.capture_date ? targetItem.capture_date.replace(/[-:/]/g, '') : '';
+      const locPart = targetItem.location_name ? sanitizeSlug(targetItem.location_name) : '';
 
       let tags = [];
       const isUnclassified = !newSlug || newSlug.startsWith('_No_') || cat === 'No_Subject_Detected' || cat === 'No_Bird_Detected';
@@ -3290,7 +3333,7 @@ fi
       }
 
       // Primary file extension
-      const primaryExt = getExtension(item.primary_filename);
+      const primaryExt = getExtension(targetItem.primary_filename);
       const searchDir = dir || '.';
       const newPrimary = (dir ? dir + '/' : '') + targetStem + primaryExt;
       commands.push(`  PRIMARY_SRC="${currentPath}"`);
@@ -3331,24 +3374,89 @@ fi
     } else {
       commands.push(`  echo "[WARN] avicull executable not found. In default in-place mode, files on disk are strictly read-only; run avicull directly to record corrections in manifest.sqlite."`);
     }
-    commands.push(`fi`);
 
+    return { avicullLines, fallbackLines: commands };
+  }
+
+  function buildValidationAction(item) {
+    const targetFile = item.relative_path || item.original_stem;
+    const escTargetFile = escapeShellArg(targetFile);
+    return {
+      avicullLines: [`  ${buildAvicullInvocation(`correct --validate --file "${escTargetFile}"`)}`],
+      fallbackLines: []
+    };
+  }
+
+  function buildBatchItemCommands(actions, afterAvicullLines = []) {
+    const avicullLines = actions.flatMap(a => a.avicullLines || []);
+    const fallbackLines = actions.flatMap(a => a.fallbackLines || []);
+    if (avicullLines.length === 0 && afterAvicullLines.length === 0 && fallbackLines.length === 0) {
+      return [];
+    }
+    const commands = [];
+    commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
+    commands.push(...avicullLines);
+    commands.push(...afterAvicullLines);
+    if (fallbackLines.length > 0) {
+      commands.push(`else`);
+      commands.push(...fallbackLines);
+    }
+    commands.push(`fi`);
     return commands;
+  }
+
+  function buildAvicullScriptBlock({ actions = [], afterAvicullLines = [], refreshCatalog = false }) {
+    const avicullLines = actions.flatMap(a => a.avicullLines || []);
+    const fallbackLines = actions.flatMap(a => a.fallbackLines || []);
+    if (avicullLines.length === 0 && afterAvicullLines.length === 0 && fallbackLines.length === 0) {
+      return [];
+    }
+
+    const commands = [];
+    if (CATALOG_DATA.catalog_dir) {
+      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
+    }
+    commands.push(findAvicullCmd().trim());
+
+    commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
+    if (refreshCatalog && avicullLines.length > 0) {
+      commands.push(`  AVICULL_UPDATED=0`);
+      commands.push(`  AVICULL_FAILED=0`);
+      for (const line of avicullLines) {
+        const trimmedLine = line.trim();
+        commands.push(`  if ${trimmedLine}; then`);
+        commands.push(`    AVICULL_UPDATED=$((AVICULL_UPDATED + 1))`);
+        commands.push(`  else`);
+        commands.push(`    AVICULL_FAILED=1`);
+        commands.push(`  fi`);
+      }
+      commands.push(...afterAvicullLines);
+      commands.push(...renderCatalogRefreshBlock("  ", '[ "$AVICULL_UPDATED" -gt 0 ]'));
+      commands.push(`  [ "$AVICULL_FAILED" -eq 0 ]`);
+    } else {
+      commands.push(...avicullLines);
+      commands.push(...afterAvicullLines);
+    }
+    if (fallbackLines.length > 0) {
+      commands.push(`else`);
+      commands.push(...fallbackLines);
+    }
+    commands.push(`fi`);
+    return commands;
+  }
+
+  function buildMoveCommandsForItem(item, species, category) {
+    if (!item) return [];
+    const action = buildCorrectionAction(item, species, category);
+    return buildAvicullScriptBlock({ actions: [action], refreshCatalog: true });
   }
 
   function buildMoveCommands(species, category) {
     const targets = activeModalItems.length > 0 ? activeModalItems : (activeModalItem ? [activeModalItem] : []);
     if (targets.length === 0) return [];
     const cat = category || activeModalCategory;
-    if (targets.length === 1) {
-      return buildMoveCommandsForItem(targets[0], species, cat);
-    }
-    // Concatenate commands for all targets
-    let allCommands = [];
-    for (const it of targets) {
-      allCommands.push(...buildMoveCommandsForItem(it, species, cat));
-    }
-    return allCommands;
+    const actions = targets.map(it => buildCorrectionAction(it, species, cat));
+    return buildAvicullScriptBlock({ actions, refreshCatalog: true });
   }
 
   function selectSpecies(species, category, syncInput = true) {
@@ -3362,15 +3470,16 @@ fi
     const targets = activeModalItems.length > 0 ? activeModalItems : (activeModalItem ? [activeModalItem] : []);
     if (targets.length === 0) return;
 
-    for (const it of targets) {
-      it._pendingCommands = buildMoveCommandsForItem(it, species, cat);
-    }
+    const actions = targets.map(it => {
+      const action = buildCorrectionAction(it, species, cat);
+      it._pendingAction = action;
+      it._pendingCommands = buildBatchItemCommands([action]);
+      return action;
+    });
 
-    const commands = buildMoveCommands(species, cat);
-    const cmdStr = commands.join('\n');
+    const commands = buildAvicullScriptBlock({ actions, refreshCatalog: true });
     const cmdOutput = document.getElementById('commandOutput');
-    if (cmdOutput) cmdOutput.textContent = cmdStr;
-    if (activeModalItem) activeModalItem._pendingCommands = commands;
+    if (cmdOutput) cmdOutput.textContent = commands.join('\n');
   }
 
   function getExtension(filename) {
@@ -3386,21 +3495,7 @@ fi
   function copyCurrentCommand() {
     const text = document.getElementById('commandOutput').textContent;
     if (!text || text.startsWith("Select a species")) return;
-
-    // Filter comment lines before copying to clipboard to prevent 'zsh: command not found: #'
-    const cleanText = text
-      .split('\n')
-      .filter(line => !line.trim().startsWith('#'))
-      .join('\n');
-
-    navigator.clipboard.writeText(cleanText).then(() => {
-      const btn = document.getElementById('btnCopyCommand');
-      const orig = btn.textContent;
-      btn.textContent = "Copied!";
-      setTimeout(() => { btn.textContent = orig; }, 1500);
-    }).catch(() => {
-      alert("Command: \n\n" + cleanText);
-    });
+    copyCommandTextWithFeedback(text, 'btnCopyCommand', 'Command');
   }
 
   function recomputeStatsAndPills() {
@@ -3427,6 +3522,14 @@ fi
     setTxt('pillCorrectedCount', corrected);
   }
 
+  function upsertBatchEntry(it, commands) {
+    const itemKey = it.relative_path || it.id || it.original_stem;
+    const existingIdx = batchCommands.findIndex(b => (typeof b === 'object' && b && (b.key ? b.key === itemKey : b.stem === it.original_stem)));
+    const entry = { key: itemKey, stem: it.original_stem, commands: [...commands] };
+    if (existingIdx >= 0) batchCommands[existingIdx] = entry;
+    else batchCommands.push(entry);
+  }
+
   function validateItems(ids) {
     if (!ids || ids.length === 0) return;
     for (const id of ids) {
@@ -3434,24 +3537,11 @@ fi
       if (!it || it.routing_tier !== RoutingTier.NEEDS_REVIEW) continue;
       it.routing_tier = RoutingTier.CONFIRMED_SPECIES;
       it.review_state = 'human_validated';
-      const targetFile = it.relative_path || it.original_stem;
-      const escTargetFile = escapeShellArg(targetFile);
-      const cmds = [];
-      if (CATALOG_DATA.catalog_dir) {
-        cmds.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
-      }
-      cmds.push(findAvicullCmd().trim());
-      cmds.push(`if [ -n "$AVICULL_CMD" ]; then`);
-      cmds.push(`  avicull correct --validate --file "${escTargetFile}" 2>/dev/null || $AVICULL_CMD correct --validate --file "${escTargetFile}"`);
-      cmds.push(`fi`);
-      const itemKey = it.relative_path || it.id || it.original_stem;
-      const existingIdx = batchCommands.findIndex(b => (typeof b === 'object' && b && (b.key ? b.key === itemKey : b.stem === it.original_stem)));
-      const entry = { key: itemKey, stem: it.original_stem, commands: cmds };
-      if (existingIdx >= 0) batchCommands[existingIdx] = entry;
-      else batchCommands.push(entry);
+      const action = buildValidationAction(it);
+      upsertBatchEntry(it, buildBatchItemCommands([action]));
       const cmdOut = document.getElementById('commandOutput');
       if (cmdOut && activeModalItems.some(m => m.id === id)) {
-        cmdOut.textContent = cmds.join('\n');
+        cmdOut.textContent = buildAvicullScriptBlock({ actions: [action], refreshCatalog: true }).join('\n');
       }
     }
     updateBatchUI();
@@ -3486,8 +3576,10 @@ fi
       return;
     }
     for (const it of targets) {
-      if (activeModalCategory === 'Bird' && !newSpeciesVal && !it._pendingCommands) continue;
-      const cmds = it._pendingCommands || buildMoveCommandsForItem(it, newSpeciesVal, activeModalCategory);
+      if (activeModalCategory === 'Bird' && !newSpeciesVal && !it._pendingCommands && !it._pendingAction) continue;
+      const cmds = it._pendingAction
+        ? buildBatchItemCommands([it._pendingAction])
+        : (it._pendingCommands || buildBatchItemCommands([buildCorrectionAction(it, newSpeciesVal, activeModalCategory)]));
       if (cmds && cmds.length > 0) {
         const isNoBird = newSpeciesVal === 'No Bird Detected' || newSpeciesVal === '_No_Bird_Detected' || newSpeciesVal.toLowerCase() === 'no bird detected' || newSpeciesVal.toLowerCase() === 'no_bird_detected';
         const isNoSubject = newSpeciesVal === 'No Subject Detected' || newSpeciesVal === '_No_Subject_Detected' || newSpeciesVal.toLowerCase() === 'no subject detected' || newSpeciesVal.toLowerCase() === 'no_subject_detected';
@@ -3510,21 +3602,7 @@ fi
         it.review_state = 'human_corrected';
         if (activeModalCategory && !isAnyNoSubject) it.category = activeModalCategory;
         refreshItemSearchIndex(it);
-        const itemKey = it.relative_path || it.id || it.original_stem;
-        const existingIdx = batchCommands.findIndex(b => (typeof b === 'object' && b && (b.key ? b.key === itemKey : b.stem === it.original_stem)));
-        if (existingIdx >= 0) {
-          batchCommands[existingIdx] = {
-            key: itemKey,
-            stem: it.original_stem,
-            commands: [...cmds]
-          };
-        } else {
-          batchCommands.push({
-            key: itemKey,
-            stem: it.original_stem,
-            commands: [...cmds]
-          });
-        }
+        upsertBatchEntry(it, cmds);
       }
     }
 
@@ -3539,89 +3617,137 @@ fi
     addActiveModalToBatch();
   }
 
-  function generateBatchScriptContent(forDownload) {
-    const normalizeBatch = (entries) => {
-      let items = [];
-      let currentLines = [];
-      let currentStem = "";
-      let ifDepth = 0;
+  function normalizeBatchEntries(entries) {
+    let items = [];
+    let currentLines = [];
+    let currentStem = "";
+    let ifDepth = 0;
 
-      for (const entry of entries) {
-        if (typeof entry === 'object' && entry && entry.commands) {
-          if (currentLines.length > 0) {
-            items.push({ stem: currentStem || 'item', commands: currentLines });
-            currentLines = [];
-            currentStem = '';
-            ifDepth = 0;
-          }
-          items.push(entry);
-          continue;
-        }
-
-        const str = String(entry);
-        const m = str.match(/--file\s+"([^"]+)"/) || str.match(/mv\s+"[^"]*?([^\/"]+)\.[a-zA-Z0-9]+"/);
-        if (m && !currentStem) currentStem = m[1];
-
-        const lines = str.split('\n');
-        for (const l of lines) {
-          const trimmed = l.trim();
-          if (/^if\b/.test(trimmed)) ifDepth++;
-          if (/^fi\b/.test(trimmed)) ifDepth--;
-        }
-
-        currentLines.push(str);
-
-        if (ifDepth <= 0 && currentStem && currentLines.length > 0) {
-          items.push({ stem: currentStem, commands: currentLines });
+    for (const entry of entries) {
+      if (typeof entry === 'object' && entry && entry.commands) {
+        if (currentLines.length > 0) {
+          items.push({ stem: currentStem || 'item', commands: currentLines });
           currentLines = [];
           currentStem = '';
           ifDepth = 0;
         }
+        items.push(entry);
+        continue;
       }
 
-      if (currentLines.length > 0) {
-        items.push({ stem: currentStem || 'item', commands: currentLines });
+      const str = String(entry);
+      const m = str.match(/--file\s+"([^"]+)"/) || str.match(/mv\s+"[^"]*?([^\/"]+)\.[a-zA-Z0-9]+"/);
+      if (m && !currentStem) currentStem = m[1];
+
+      for (const l of str.split('\n')) {
+        const trimmed = l.trim();
+        if (/^if\b/.test(trimmed)) ifDepth++;
+        if (/^fi\b/.test(trimmed)) ifDepth--;
       }
 
-      return items;
-    };
+      currentLines.push(str);
 
-    const normalizedItems = normalizeBatch(batchCommands);
+      if (ifDepth <= 0 && currentStem && currentLines.length > 0) {
+        items.push({ stem: currentStem, commands: currentLines });
+        currentLines = [];
+        currentStem = '';
+        ifDepth = 0;
+      }
+    }
 
-    const renderItemBlock = (entry, indent) => {
-      const stem = entry.stem || 'item';
-      const cmds = entry.commands || [];
+    if (currentLines.length > 0) {
+      items.push({ stem: currentStem || 'item', commands: currentLines });
+    }
 
-      let cleanCmds = cmds
-        .flatMap(cmd => cmd.split('\n'))
-        .filter(line => {
-          const trimmed = line.trim();
-          return !trimmed.startsWith('#') && !trimmed.startsWith('cd ');
-        })
-        .map(cmd => `${indent}    ${cmd}`);
+    return items;
+  }
 
-      return [
-        `${indent}  if run_correction "${stem}" <<'AVICULL_ITEM_EOF'`,
-        ...cleanCmds,
-        `AVICULL_ITEM_EOF`,
-        `${indent}  then`,
-        `${indent}    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))`,
-        `${indent}  else`,
-        `${indent}    echo "[WARN] Correction failed or file missing for: ${stem} (skipping)"`,
-        `${indent}    FAILED_COUNT=$((FAILED_COUNT + 1))`,
-        `${indent}  fi`
-      ];
-    };
+  function stripWrapperLinesForBatchItem(rawLines) {
+    const cleanCmds = [];
+    let inDiscovery = false;
+    let discoverySawIf = false;
+    let discoveryDepth = 0;
+    let inRefreshBlock = false;
+    let refreshDepth = 0;
 
-    const renderCatalogRefreshBlock = (indent) => [
-      `${indent}if [ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]; then`,
-      `${indent}  $AVICULL_CMD render-catalog --input "." || echo "[WARN] Failed to refresh catalog.html"`,
-      `${indent}fi`,
-      ""
+    for (let i = 0; i < rawLines.length; i++) {
+      const trimmed = rawLines[i].trim();
+      if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('cd ')) continue;
+
+      if (trimmed === 'AVICULL_CMD=""') {
+        inDiscovery = true;
+        discoverySawIf = false;
+        discoveryDepth = 0;
+        continue;
+      }
+      if (inDiscovery) {
+        if (/^if\b/.test(trimmed)) {
+          discoverySawIf = true;
+          discoveryDepth++;
+        } else if (/^fi\b/.test(trimmed)) {
+          discoveryDepth--;
+          if (discoverySawIf && discoveryDepth <= 0) inDiscovery = false;
+        }
+        continue;
+      }
+
+      if (trimmed === 'AVICULL_UPDATED=0' || trimmed === 'AVICULL_FAILED=0' || trimmed === '[ "$AVICULL_FAILED" -eq 0 ]') {
+        continue;
+      }
+      if (trimmed === 'if [ "$AVICULL_UPDATED" -gt 0 ]; then') {
+        inRefreshBlock = true;
+        refreshDepth = 1;
+        continue;
+      }
+      if (inRefreshBlock) {
+        if (/^if\b/.test(trimmed)) refreshDepth++;
+        else if (/^fi\b/.test(trimmed)) refreshDepth--;
+        if (refreshDepth <= 0) inRefreshBlock = false;
+        continue;
+      }
+
+      if (
+        trimmed.startsWith('if ') &&
+        trimmed.endsWith('; then') &&
+        i + 4 < rawLines.length &&
+        rawLines[i + 1].trim() === 'AVICULL_UPDATED=$((AVICULL_UPDATED + 1))' &&
+        rawLines[i + 2].trim() === 'else' &&
+        rawLines[i + 3].trim() === 'AVICULL_FAILED=1' &&
+        rawLines[i + 4].trim() === 'fi'
+      ) {
+        cleanCmds.push(`  ${trimmed.slice(3, -6).trim()}`);
+        i += 4;
+        continue;
+      }
+
+      if (trimmed.includes('render-catalog --input')) continue;
+      cleanCmds.push(rawLines[i]);
+    }
+    return cleanCmds;
+  }
+
+  function renderBatchItemBlock(entry, indent) {
+    const stem = entry.stem || 'item';
+    const rawLines = (entry.commands || []).flatMap(cmd => String(cmd).split('\n'));
+    const cleanCmds = stripWrapperLinesForBatchItem(rawLines).map(cmd => `${indent}    ${cmd}`);
+    return [
+      `${indent}  if run_correction "${stem}" <<'AVICULL_ITEM_EOF'`,
+      ...cleanCmds,
+      `AVICULL_ITEM_EOF`,
+      `${indent}  then`,
+      `${indent}    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))`,
+      `${indent}  else`,
+      `${indent}    echo "[WARN] Correction failed or file missing for: ${stem} (skipping)"`,
+      `${indent}    FAILED_COUNT=$((FAILED_COUNT + 1))`,
+      `${indent}  fi`
     ];
+  }
 
+  function generateBatchScriptContent(forDownload) {
+    const normalizedItems = normalizeBatchEntries(batchCommands);
+    const indent = forDownload ? "" : "  ";
+    let bodyLines = [];
     if (forDownload) {
-      let bodyLines = [];
       bodyLines.push("#!/usr/bin/env bash");
       bodyLines.push("# Avicull Mislabel Corrections Batch Script");
       bodyLines.push("# Generated automatically by avicull standalone catalog");
@@ -3635,73 +3761,42 @@ fi
       bodyLines.push('fi');
       bodyLines.push("");
       bodyLines.push(findAvicullCmd().trim());
-      bodyLines.push("export AVICULL_CMD");
+    } else {
+      bodyLines.push("(");
+      bodyLines.push(`  cd "${escapeShellArg(CATALOG_DATA.catalog_dir || '.')}"`);
       bodyLines.push("");
-      bodyLines.push("SUCCESS_COUNT=0");
-      bodyLines.push("FAILED_COUNT=0");
-      bodyLines.push("");
-      bodyLines.push("run_correction() {");
-      bodyLines.push("  local item_label=\"$1\"");
-      bodyLines.push("  bash -e");
-      bodyLines.push("}");
-      bodyLines.push("");
-
-      for (const item of normalizedItems) {
-        bodyLines.push(...renderItemBlock(item, ""));
-        bodyLines.push("");
-      }
-
-      bodyLines.push(...renderCatalogRefreshBlock(""));
-
-      bodyLines.push("echo \"\"");
-      bodyLines.push("if [ \"$FAILED_COUNT\" -gt 0 ]; then");
-      bodyLines.push("  echo \"⚠️ Completed with $SUCCESS_COUNT succeeded, $FAILED_COUNT failed/skipped.\"");
-      bodyLines.push("  exit 1");
-      bodyLines.push("else");
-      bodyLines.push("  echo '✓ All avicull mislabel corrections applied successfully!'");
-      bodyLines.push("fi");
-      bodyLines.push("");
-
-      return bodyLines.join('\n');
+      const cleanFindCmds = stripShellComments(findAvicullCmd().trim())
+        .split('\n')
+        .map(line => "  " + line);
+      bodyLines.push(...cleanFindCmds);
     }
 
-    let bodyLines = [];
-    bodyLines.push("(");
-    bodyLines.push(`  cd "${escapeShellArg(CATALOG_DATA.catalog_dir || '.')}"`);
+    bodyLines.push(`${indent}export AVICULL_CMD`);
+    if (forDownload) bodyLines.push("");
+    bodyLines.push(`${indent}SUCCESS_COUNT=0`);
+    bodyLines.push(`${indent}FAILED_COUNT=0`);
     bodyLines.push("");
-
-    const cleanFindCmds = findAvicullCmd()
-      .trim()
-      .split('\n')
-      .filter(line => !line.trim().startsWith('#'))
-      .map(line => "  " + line);
-
-    bodyLines.push(...cleanFindCmds);
-    bodyLines.push("  export AVICULL_CMD");
-    bodyLines.push("  SUCCESS_COUNT=0");
-    bodyLines.push("  FAILED_COUNT=0");
-    bodyLines.push("");
-    bodyLines.push("  run_correction() {");
-    bodyLines.push("    local item_label=\"$1\"");
-    bodyLines.push("    bash -e");
-    bodyLines.push("  }");
+    bodyLines.push(`${indent}run_correction() {`);
+    bodyLines.push(`${indent}  local item_label="$1"`);
+    bodyLines.push(`${indent}  bash -e`);
+    bodyLines.push(`${indent}}`);
     bodyLines.push("");
 
     for (const item of normalizedItems) {
-      bodyLines.push(...renderItemBlock(item, ""));
+      bodyLines.push(...renderBatchItemBlock(item, indent));
       bodyLines.push("");
     }
 
-    bodyLines.push(...renderCatalogRefreshBlock("  "));
+    bodyLines.push(...renderCatalogRefreshBlock(indent, '[ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]'), "");
 
-    bodyLines.push("  echo \"\"");
-    bodyLines.push("  if [ \"$FAILED_COUNT\" -gt 0 ]; then");
-    bodyLines.push("    echo \"⚠️ Completed with $SUCCESS_COUNT succeeded, $FAILED_COUNT failed/skipped.\"");
-    bodyLines.push("    return 1 2>/dev/null || exit 1");
-    bodyLines.push("  else");
-    bodyLines.push("    echo '✓ All avicull mislabel corrections applied successfully!'");
-    bodyLines.push("  fi");
-    bodyLines.push(")");
+    bodyLines.push(`${indent}echo ""`);
+    bodyLines.push(`${indent}if [ "$FAILED_COUNT" -gt 0 ]; then`);
+    bodyLines.push(`${indent}  echo "⚠️ Completed with $SUCCESS_COUNT succeeded, $FAILED_COUNT failed/skipped."`);
+    bodyLines.push(forDownload ? `  exit 1` : `    return 1 2>/dev/null || exit 1`);
+    bodyLines.push(`${indent}else`);
+    bodyLines.push(`${indent}  echo '✓ All avicull mislabel corrections applied successfully!'`);
+    bodyLines.push(`${indent}fi`);
+    if (!forDownload) bodyLines.push(")");
     bodyLines.push("");
 
     return bodyLines.join('\n');
@@ -3712,20 +3807,11 @@ fi
       alert("No mislabel corrections have been added to the batch yet. Click 'Correct Species' on any photo and select 'Add to Batch Script'.");
       return;
     }
-
     const scriptContent = generateBatchScriptContent(false);
-    navigator.clipboard.writeText(scriptContent).then(() => {
-      const btn = document.getElementById('btnCopyBatchScript');
-      if (btn) {
-        const origHtml = btn.innerHTML;
-        btn.textContent = "Copied! Run in terminal";
-        setTimeout(() => {
-          btn.innerHTML = origHtml;
-          updateBatchUI();
-        }, 1500);
-      }
-    }).catch(() => {
-      alert("Batch Script: \n\n" + scriptContent);
+    copyCommandTextWithFeedback(scriptContent, 'btnCopyBatchScript', 'Batch Script', {
+      preserveHtml: true,
+      copiedLabel: 'Copied! Run in terminal',
+      onRestore: updateBatchUI
     });
   }
 
@@ -3903,31 +3989,35 @@ fi
     renderBulkLocationPreview();
   }
 
-  function buildBulkLocationCommands() {
+  function buildBulkLocationActionLines() {
     const validRows = bulkLocationRowsData.filter(r => r.subdir && r.location.trim());
-    if (validRows.length === 0) return [];
+    if (validRows.length === 0) return null;
 
     const bulkReclassToggle = document.getElementById('bulkReclassifyOnLocationChange');
     const isReclass = !bulkReclassToggle || bulkReclassToggle.checked;
     const reclassFlag = isReclass ? ' --reclassify' : '';
 
-    const isHierarchy = CATALOG_DATA.mode === 'hierarchy';
-    const modeFlag = isHierarchy ? '--mode hierarchy' : (CATALOG_DATA.mode === 'in-place-rename' ? '--mode in-place-rename' : '--mode in-place');
+    const modeFlag = getOrganizeModeFlag();
 
-    let lines = [];
-    if (CATALOG_DATA.catalog_dir) lines.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
-    lines.push(findAvicullCmd().trim());
-    lines.push(`if [ -n "$AVICULL_CMD" ]; then`);
-    validRows.forEach(r => {
+    const avicullLines = validRows.map(r => {
       const safeDir = escapeShellArg(r.subdir);
       const safeLoc = escapeShellArg(r.location.trim());
-      lines.push(`  avicull location --dir "${safeDir}" --location "${safeLoc}"${reclassFlag} 2>/dev/null || $AVICULL_CMD location --dir "${safeDir}" --location "${safeLoc}"${reclassFlag}`);
+      return `  ${buildAvicullInvocation(`location --dir "${safeDir}" --location "${safeLoc}"${reclassFlag}`)}`;
     });
-    if (isReclass) {
-      lines.push(`  $AVICULL_CMD organize --input "." ${modeFlag} --no-prompt || true`);
-    }
-    lines.push(`fi`);
-    return lines;
+    const afterAvicullLines = isReclass
+      ? [`  $AVICULL_CMD organize --input "." ${modeFlag} --no-prompt || true`]
+      : [];
+    return { avicullLines, afterAvicullLines, refreshCatalog: !isReclass };
+  }
+
+  function buildBulkLocationCommands() {
+    const plan = buildBulkLocationActionLines();
+    if (!plan) return [];
+    return buildAvicullScriptBlock({
+      actions: [{ avicullLines: plan.avicullLines, fallbackLines: [] }],
+      afterAvicullLines: plan.afterAvicullLines,
+      refreshCatalog: plan.refreshCatalog
+    });
   }
 
   function renderBulkLocationPreview() {
@@ -3944,20 +4034,16 @@ fi
 
   function copyBulkLocationCommands() {
     const box = document.getElementById('bulkLocationCommandOutput');
-    if (!box) return;
-    navigator.clipboard.writeText(box.textContent).catch(() => {
-      const ta = document.createElement('textarea');
-      ta.value = box.textContent;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+    if (!box || !box.textContent || box.textContent.startsWith("Add rows above")) return;
+    copyCommandTextWithFeedback(box.textContent, null, 'Commands', {
+      toastMessage: 'Copied location commands to clipboard!'
     });
   }
 
   function applyBulkLocationBatch() {
-    const cmds = buildBulkLocationCommands();
-    if (cmds.length === 0) return;
+    const plan = buildBulkLocationActionLines();
+    if (!plan) return;
+    const cmds = buildBatchItemCommands([{ avicullLines: plan.avicullLines, fallbackLines: [] }], plan.afterAvicullLines);
     batchCommands.push({
       stem: 'bulk_location_overrides',
       commands: cmds
@@ -3966,30 +4052,23 @@ fi
     closeLocationModal();
   }
 
-  function buildLocationCommands(locStr) {
-    let commands = [];
-    if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
-    }
-    commands.push(findAvicullCmd().trim());
-    commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
-
+  function buildLocationActionLines(locStr) {
     const reclassToggle = document.getElementById('reclassifyOnLocationChange');
     const isReclass = !reclassToggle || reclassToggle.checked;
     const reclassFlag = isReclass ? ' --reclassify' : '';
 
-    const isHierarchy = CATALOG_DATA.mode === 'hierarchy';
-    const modeFlag = isHierarchy ? '--mode hierarchy' : (CATALOG_DATA.mode === 'in-place-rename' ? '--mode in-place-rename' : '--mode in-place');
+    const modeFlag = getOrganizeModeFlag();
 
     const escLoc = escapeShellArg(locStr);
     const scope = document.getElementById('locationScopeSelect') ? document.getElementById('locationScopeSelect').value : 'trip';
+    const avicullLines = [];
     if (scope === 'selection' && selectedIds.size > 0) {
       for (const id of selectedIds) {
         const item = items.find(i => i.id === id);
         if (item) {
           const targetFile = item.relative_path || item.original_stem;
           const escTargetFile = escapeShellArg(targetFile);
-          commands.push(`  avicull location --file "${escTargetFile}" --location "${escLoc}"${reclassFlag} 2>/dev/null || $AVICULL_CMD location --file "${escTargetFile}" --location "${escLoc}"${reclassFlag}`);
+          avicullLines.push(`  ${buildAvicullInvocation(`location --file "${escTargetFile}" --location "${escLoc}"${reclassFlag}`)}`);
         }
       }
     } else if (scope === 'directory') {
@@ -3997,18 +4076,26 @@ fi
       const chosenDir = subdirSelect ? subdirSelect.value.trim() : '';
       if (chosenDir) {
         const escDir = escapeShellArg(chosenDir);
-        commands.push(`  avicull location --dir "${escDir}" --location "${escLoc}"${reclassFlag} 2>/dev/null || $AVICULL_CMD location --dir "${escDir}" --location "${escLoc}"${reclassFlag}`);
+        avicullLines.push(`  ${buildAvicullInvocation(`location --dir "${escDir}" --location "${escLoc}"${reclassFlag}`)}`);
       } else {
-        commands.push(`  avicull location --location "${escLoc}"${reclassFlag} 2>/dev/null || $AVICULL_CMD location --location "${escLoc}"${reclassFlag}`);
+        avicullLines.push(`  ${buildAvicullInvocation(`location --location "${escLoc}"${reclassFlag}`)}`);
       }
     } else {
-      commands.push(`  avicull location --location "${escLoc}"${reclassFlag} 2>/dev/null || $AVICULL_CMD location --location "${escLoc}"${reclassFlag}`);
+      avicullLines.push(`  ${buildAvicullInvocation(`location --location "${escLoc}"${reclassFlag}`)}`);
     }
-    if (isReclass) {
-      commands.push(`  $AVICULL_CMD organize --input "." ${modeFlag} --no-prompt || true`);
-    }
-    commands.push(`fi`);
-    return commands;
+    const afterAvicullLines = isReclass
+      ? [`  $AVICULL_CMD organize --input "." ${modeFlag} --no-prompt || true`]
+      : [];
+    return { avicullLines, afterAvicullLines, refreshCatalog: !isReclass };
+  }
+
+  function buildLocationCommands(locStr) {
+    const plan = buildLocationActionLines(locStr);
+    return buildAvicullScriptBlock({
+      actions: [{ avicullLines: plan.avicullLines, fallbackLines: [] }],
+      afterAvicullLines: plan.afterAvicullLines,
+      refreshCatalog: plan.refreshCatalog
+    });
   }
 
   // Reclassification Review & Diff State
@@ -4242,30 +4329,21 @@ fi
     updateReclassifyCommandOutput();
   }
 
-  function buildReclassifyCommands() {
-    let commands = [];
-    if (CATALOG_DATA.catalog_dir) {
-      commands.push(`cd "${escapeShellArg(CATALOG_DATA.catalog_dir)}"`);
-    }
-    commands.push(findAvicullCmd().trim());
-    commands.push(`if [ -n "$AVICULL_CMD" ]; then`);
-
+  function buildReclassifyActionLines() {
+    const avicullLines = [];
     if (reclassifyScopeContext.scope === 'bulk' && reclassifyScopeContext.rows) {
       for (const row of reclassifyScopeContext.rows) {
         if (row.subdir && row.location && row.location.trim()) {
           const escSub = escapeShellArg(row.subdir);
           const escLoc = escapeShellArg(row.location.trim());
-          commands.push(`  avicull location --dir "${escSub}" --location "${escLoc}" --reclassify 2>/dev/null || $AVICULL_CMD location --dir "${escSub}" --location "${escLoc}" --reclassify`);
+          avicullLines.push(`  ${buildAvicullInvocation(`location --dir "${escSub}" --location "${escLoc}" --reclassify`)}`);
         }
       }
     } else if (reclassifyScopeContext.scope === 'directory' && reclassifyScopeContext.dir) {
       const escDir = escapeShellArg(reclassifyScopeContext.dir);
       const escLoc = escapeShellArg(reclassifyScopeContext.location || '');
-      if (escLoc) {
-        commands.push(`  avicull location --dir "${escDir}" --location "${escLoc}" --reclassify 2>/dev/null || $AVICULL_CMD location --dir "${escDir}" --location "${escLoc}" --reclassify`);
-      } else {
-        commands.push(`  avicull location --dir "${escDir}" --reclassify 2>/dev/null || $AVICULL_CMD location --dir "${escDir}" --reclassify`);
-      }
+      const locArg = escLoc ? ` --location "${escLoc}"` : '';
+      avicullLines.push(`  ${buildAvicullInvocation(`location --dir "${escDir}"${locArg} --reclassify`)}`);
     } else if (reclassifyScopeContext.scope === 'selection') {
       const escLoc = escapeShellArg(reclassifyScopeContext.location || '');
       for (const id of (reclassifyScopeContext.selectedIds || [])) {
@@ -4274,17 +4352,14 @@ fi
           const targetFile = item.relative_path || item.original_stem;
           const escTargetFile = escapeShellArg(targetFile);
           if (escLoc) {
-            commands.push(`  avicull location --file "${escTargetFile}" --location "${escLoc}" --reclassify 2>/dev/null || $AVICULL_CMD location --file "${escTargetFile}" --location "${escLoc}" --reclassify`);
+            avicullLines.push(`  ${buildAvicullInvocation(`location --file "${escTargetFile}" --location "${escLoc}" --reclassify`)}`);
           }
         }
       }
     } else {
       const escLoc = escapeShellArg(reclassifyScopeContext.location || '');
-      if (escLoc) {
-        commands.push(`  avicull location --location "${escLoc}" --reclassify 2>/dev/null || $AVICULL_CMD location --location "${escLoc}" --reclassify`);
-      } else {
-        commands.push(`  avicull location --reclassify 2>/dev/null || $AVICULL_CMD location --reclassify`);
-      }
+      const locArg = escLoc ? ` --location "${escLoc}"` : '';
+      avicullLines.push(`  ${buildAvicullInvocation(`location${locArg} --reclassify`)}`);
     }
 
     for (const d of reclassifyDiffItems) {
@@ -4293,12 +4368,15 @@ fi
         const escTargetFile = escapeShellArg(targetFile);
         const escSpec = escapeShellArg(d.proposedSpecies);
         const cat = d.item.category || AssetCategory.NO_SUBJECT_DETECTED;
-        commands.push(`  avicull correct --category "${cat}" --species "${escSpec}" --file "${escTargetFile}" 2>/dev/null || $AVICULL_CMD correct --category "${cat}" --species "${escSpec}" --file "${escTargetFile}"`);
+        avicullLines.push(`  ${buildAvicullInvocation(`correct --category "${cat}" --species "${escSpec}" --file "${escTargetFile}"`)}`);
       }
     }
+    return { avicullLines, fallbackLines: [] };
+  }
 
-    commands.push(`fi`);
-    return commands;
+  function buildReclassifyCommands() {
+    const action = buildReclassifyActionLines();
+    return buildAvicullScriptBlock({ actions: [action], refreshCatalog: true });
   }
 
   function updateReclassifyCommandOutput() {
@@ -4311,20 +4389,12 @@ fi
   function copyReclassifyCommand() {
     const text = document.getElementById('reclassifyCommandOutput').textContent;
     if (!text) return;
-    navigator.clipboard.writeText(text).then(() => {
-      const btn = document.getElementById('btnCopyReclassifyCommand');
-      if (btn) {
-        const orig = btn.textContent;
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = orig; }, 1500);
-      }
-    }).catch(() => {
-      alert("Commands:\n\n" + text);
-    });
+    copyCommandTextWithFeedback(text, 'btnCopyReclassifyCommand', 'Commands');
   }
 
   function applyReclassifyBatch() {
-    const cmds = buildReclassifyCommands();
+    const action = buildReclassifyActionLines();
+    const cmds = buildBatchItemCommands([action]);
     batchCommands.push({
       stem: 'reclassify_updates',
       commands: cmds
@@ -4349,23 +4419,15 @@ fi
   function copyLocationCommand() {
     const text = document.getElementById('locationCommandOutput').textContent;
     if (!text || text.startsWith("Enter a location")) return;
-    navigator.clipboard.writeText(text).then(() => {
-      const btn = document.getElementById('btnCopyLocationCommand');
-      if (btn) {
-        const orig = btn.textContent;
-        btn.textContent = "Copied!";
-        setTimeout(() => { btn.textContent = orig; }, 1500);
-      }
-    }).catch(() => {
-      alert("Command:\n\n" + text);
-    });
+    copyCommandTextWithFeedback(text, 'btnCopyLocationCommand', 'Command');
   }
 
   function addLocationToBatch() {
     const input = document.getElementById('locationInput');
     const val = input ? input.value.trim() : '';
     if (!val) return;
-    const cmds = buildLocationCommands(val);
+    const plan = buildLocationActionLines(val);
+    const cmds = buildBatchItemCommands([{ avicullLines: plan.avicullLines, fallbackLines: [] }], plan.afterAvicullLines);
     batchCommands.push({
       stem: 'location_update',
       commands: cmds
