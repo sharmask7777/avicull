@@ -2716,7 +2716,7 @@ fn backfill_unlinked_hardlink_operations(conn: &Connection) -> Result<()> {
     )?;
     let mut by_stem = conn.prepare(
         "SELECT bundle_id FROM bundles
-         WHERE original_stem = ?1 OR ?1 LIKE original_stem || '_%'
+         WHERE original_stem = ?1 OR ?1 LIKE original_stem || '_%' OR ?1 LIKE original_stem || '.%'
          ORDER BY LENGTH(original_stem) DESC, rowid DESC
          LIMIT 1",
     )?;
