@@ -829,6 +829,16 @@ pub fn generate_html_catalog_with_policy(
     fs::copy(temp_file.path(), output_path)
         .with_context(|| format!("Failed to copy catalog HTML to {}", output_path.display()))?;
 
+    let catalog_files_dir = output_root.join(crate::types::CATALOG_FILES_DIR);
+    if fs::create_dir_all(&catalog_files_dir).is_ok() {
+        let inat_js_path = catalog_files_dir.join("inat_vertebrates.js");
+        let inat_js = format!(
+            "window.INAT_VERTEBRATES={};",
+            crate::types::inat_vertebrates_json()
+        );
+        let _ = fs::write(&inat_js_path, inat_js);
+    }
+
     // Maintain backwards-compatible 'catalog.html' symlink/alias alongside 'bird_catalog.html' (and vice versa)
     let filename = output_path
         .file_name()
