@@ -1888,6 +1888,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
 <div class="catalog-toast" id="catalogToast">Copied to clipboard</div>
 
 <!-- Embedded JSON Data for Offline Interactivity -->
+<script src="avicull_catalog_files/inat_vertebrates.js"></script>
 <script id="catalog-data" type="application/json">
 {json_data}
 </script>
@@ -2109,7 +2110,9 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
 
   const items = CATALOG_DATA.items || [];
   const speciesList = CATALOG_DATA.species_list || [];
-  const multiTaxaList = CATALOG_DATA.multi_taxa || [];
+  const multiTaxaList = (CATALOG_DATA.multi_taxa || []).concat(
+    typeof window !== 'undefined' && Array.isArray(window.INAT_VERTEBRATES) ? window.INAT_VERTEBRATES : []
+  );
   let currentFilter = 'all';
   let currentCategory = 'all';
   let searchQuery = '';
