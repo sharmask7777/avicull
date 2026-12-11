@@ -217,7 +217,7 @@ pub struct ReclassifyArgs {
     #[arg(short, long)]
     pub output: Option<PathBuf>,
 
-    /// Reclassification mode: [fast | forced] (default: fast)
+    /// Reclassification mode: [fast | forced | forced-all] (default: fast). `fast` and `forced` preserve human-reviewed decisions; `forced-all` overwrites them.
     #[arg(long, value_enum, default_value_t = ReclassifyMode::Fast)]
     pub reclassify_mode: ReclassifyMode,
 

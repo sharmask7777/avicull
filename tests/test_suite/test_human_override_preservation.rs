@@ -127,8 +127,39 @@ fn test_organize_preserves_human_overrides_unless_reclassify_passed() {
         "catalog.html must reflect the preserved human override"
     );
 
-    // 4. Re-run organize WITH --reclassify (should redo the entire thing again)
-    let status3 = Command::new(env!("CARGO_BIN_EXE_avicull"))
+    // 4. Re-run organize WITH --reclassify (default fast) and --reclassify-mode forced: both must preserve human overrides
+    for mode in ["fast", "forced"] {
+        let status3 = Command::new(env!("CARGO_BIN_EXE_avicull"))
+            .args([
+                "organize",
+                "--input",
+                input_dir.to_str().unwrap(),
+                "--models-dir",
+                fixture_models.to_str().unwrap(),
+                "--mode",
+                "in-place",
+                "--reclassify",
+                "--reclassify-mode",
+                mode,
+                "--no-prompt",
+            ])
+            .status()
+            .expect("run organize with --reclassify");
+        assert!(
+            status3.success(),
+            "Reclassify ({mode}) organize must succeed"
+        );
+
+        let bundles_after_reclassify = db.get_all_bundles(None).expect("get bundles");
+        let (reclassified_dec, _) = &bundles_after_reclassify[0];
+        assert!(
+            reclassified_dec.is_user_override,
+            "--reclassify --reclassify-mode {mode} must preserve previous human override"
+        );
+    }
+
+    // 5. Re-run organize WITH --reclassify --reclassify-mode forced-all: must reset previous override
+    let status4 = Command::new(env!("CARGO_BIN_EXE_avicull"))
         .args([
             "organize",
             "--input",
@@ -138,18 +169,22 @@ fn test_organize_preserves_human_overrides_unless_reclassify_passed() {
             "--mode",
             "in-place",
             "--reclassify",
+            "--reclassify-mode",
+            "forced-all",
             "--no-prompt",
         ])
         .status()
-        .expect("run organize with --reclassify");
-    assert!(status3.success(), "Reclassify organize must succeed");
-
-    // Verify that with --reclassify, the entire thing was re-done and previous override reset
-    let bundles_after_reclassify = db.get_all_bundles(None).expect("get bundles");
-    let (reclassified_dec, _) = &bundles_after_reclassify[0];
+        .expect("run organize with --reclassify-mode forced-all");
     assert!(
-        !reclassified_dec.is_user_override,
-        "--reclassify must re-evaluate from scratch and reset previous override"
+        status4.success(),
+        "Reclassify (forced-all) organize must succeed"
+    );
+
+    let bundles_after_forced_all = db.get_all_bundles(None).expect("get bundles");
+    let (forced_all_dec, _) = &bundles_after_forced_all[0];
+    assert!(
+        !forced_all_dec.is_user_override,
+        "--reclassify-mode forced-all must re-evaluate from scratch and reset previous override"
     );
 }
 

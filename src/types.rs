@@ -1028,11 +1028,13 @@ impl std::fmt::Display for ConfidenceMode {
 /// Execution mode for species re-classification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default, Serialize, Deserialize)]
 pub enum ReclassifyMode {
-    /// Re-score species assignments and priors from stored visual embeddings in SQLite (Zero ML inference)
+    /// Re-score species assignments and priors from stored visual embeddings in SQLite (Zero ML inference); preserves human-reviewed decisions.
     #[default]
     Fast,
-    /// Force full neural network detection and classification on raw image files
+    /// Force full neural network detection and classification on raw image files; preserves human-reviewed decisions.
     Forced,
+    /// Force full neural network detection and classification on all raw image files, overwriting human-reviewed decisions.
+    ForcedAll,
 }
 
 /// Arguments and options for the core `organize` pipeline.
@@ -1058,7 +1060,7 @@ pub struct OrganizeArgs {
     #[arg(long, default_value_t = false)]
     pub reclassify: bool,
 
-    /// Reclassification mode: [fast | forced] (default: fast)
+    /// Reclassification mode: [fast | forced | forced-all] (default: fast). `fast` and `forced` preserve human-reviewed decisions; `forced-all` overwrites them.
     #[arg(long, value_enum, default_value_t = ReclassifyMode::Fast)]
     pub reclassify_mode: ReclassifyMode,
 
@@ -1158,7 +1160,7 @@ pub struct OrganizeAllArgs {
     #[arg(long, default_value_t = false)]
     pub force: bool,
 
-    /// Reclassification mode: [fast | forced] (default: fast)
+    /// Reclassification mode: [fast | forced | forced-all] (default: fast). `fast` and `forced` preserve human-reviewed decisions; `forced-all` overwrites them.
     #[arg(long, value_enum, default_value_t = ReclassifyMode::Fast)]
     pub reclassify_mode: ReclassifyMode,
 
