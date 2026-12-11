@@ -722,12 +722,14 @@ fn finalize_bundle_action(
         let trip_name = input_root
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str());
-        let _ = crate::organizer::regenerate_catalog_from_manifest(
+        if let Err(err) = crate::organizer::regenerate_catalog_from_manifest(
             db,
             operating_root,
             trip_name,
             Some(mode),
-        );
+        ) {
+            eprintln!("[WARN] Failed to refresh catalog.html: {err}");
+        }
     }
 }
 

@@ -84,6 +84,25 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     expect(commentLines.length).toBe(0);
     expect(copiedText).toContain('avicull correct');
     expect(copiedText).toContain('--file');
+    expect(copiedText).toContain('render-catalog --input "."');
+    expect(copiedText).toContain('[WARN] Failed to refresh catalog.html');
+  });
+
+  test('multi-select correct species command deduplicates preamble and refreshes catalog.html once', async ({ page }) => {
+    const cmdModifier = process.platform === 'darwin' ? 'Meta' : 'Control';
+    await page.locator('#card-bundle-1').click();
+    await page.locator('#card-bundle-2').click({ modifiers: [cmdModifier] });
+    await page.locator('#btnCorrectSelected').click();
+    await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+
+    await page.locator('#speciesSearchInput').fill('Painted Stork');
+    await page.locator('#speciesSuggestions .suggestion-item:has-text("Painted Stork")').click();
+
+    const cmdText = await page.locator('#commandOutput').textContent();
+    expect(cmdText).not.toBeNull();
+    expect((cmdText!.match(/AVICULL_CMD=""/g) || []).length).toBe(1);
+    expect((cmdText!.match(/avicull correct /g) || []).length).toBe(2);
+    expect((cmdText!.match(/render-catalog --input "\."/g) || []).length).toBe(1);
   });
 
   test('batch scripts implicitly refresh catalog.html when AVICULL_CMD is non-empty and SUCCESS_COUNT -gt 0', async ({ page }) => {
