@@ -52,4 +52,38 @@ test.describe('Species Deep Dive Modal', () => {
     const visibleCards = page.locator('#galleryGrid .card');
     expect(await visibleCards.count()).toBeGreaterThan(0);
   });
+
+  test('filters species list by category pills', async ({ page }) => {
+    await page.locator('#statSpeciesCard').click();
+    const modal = page.locator('#speciesDeepDiveModal');
+    await expect(modal).toHaveClass(/open/);
+
+    const pills = page.locator('#speciesDdCategoryPills .pill');
+    const pillCount = await pills.count();
+    expect(pillCount).toBeGreaterThanOrEqual(2);
+
+    const allPill = pills.first();
+    await expect(allPill).toHaveClass(/active/);
+    await expect(allPill).toContainText('All (');
+
+    const totalItems = await page.locator('#speciesDdList .species-dd-item').count();
+    expect(totalItems).toBeGreaterThan(0);
+
+    // Click the second pill (first specific category, e.g., Bird)
+    const categoryPill = pills.nth(1);
+    const pillText = (await categoryPill.textContent()) || '';
+    const match = pillText.match(/\((\d+)\)/);
+    const expectedCategoryCount = match ? Number(match[1]) : 0;
+    expect(expectedCategoryCount).toBeGreaterThan(0);
+
+    await categoryPill.click();
+    await expect(categoryPill).toHaveClass(/active/);
+    await expect(allPill).not.toHaveClass(/active/);
+    await expect(page.locator('#speciesDdList .species-dd-item')).toHaveCount(expectedCategoryCount);
+
+    // Click All pill to restore full list
+    await allPill.click();
+    await expect(allPill).toHaveClass(/active/);
+    await expect(page.locator('#speciesDdList .species-dd-item')).toHaveCount(totalItems);
+  });
 });
