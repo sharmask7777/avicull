@@ -1855,6 +1855,148 @@
     ]
   },
   {
+    "taxon_id": "rept_green_sea_turtle",
+    "category": "Reptilia",
+    "common_name": "Green Sea Turtle",
+    "scientific_name": "Chelonia mydas",
+    "aliases": [
+      "Green Turtle",
+      "Sea Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_hawksbill_sea_turtle",
+    "category": "Reptilia",
+    "common_name": "Hawksbill Sea Turtle",
+    "scientific_name": "Eretmochelys imbricata",
+    "aliases": [
+      "Hawksbill Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_loggerhead_sea_turtle",
+    "category": "Reptilia",
+    "common_name": "Loggerhead Sea Turtle",
+    "scientific_name": "Caretta caretta",
+    "aliases": [
+      "Loggerhead Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_olive_ridley_sea_turtle",
+    "category": "Reptilia",
+    "common_name": "Olive Ridley Sea Turtle",
+    "scientific_name": "Lepidochelys olivacea",
+    "aliases": [
+      "Olive Ridley Turtle",
+      "Olive Ridley"
+    ]
+  },
+  {
+    "taxon_id": "rept_leatherback_sea_turtle",
+    "category": "Reptilia",
+    "common_name": "Leatherback Sea Turtle",
+    "scientific_name": "Dermochelys coriacea",
+    "aliases": [
+      "Leatherback Turtle",
+      "Lute Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_indian_star_tortoise",
+    "category": "Reptilia",
+    "common_name": "Indian Star Tortoise",
+    "scientific_name": "Geochelone elegans",
+    "aliases": [
+      "Star Tortoise"
+    ]
+  },
+  {
+    "taxon_id": "rept_indian_flapshell_turtle",
+    "category": "Reptilia",
+    "common_name": "Indian Flapshell Turtle",
+    "scientific_name": "Lissemys punctata",
+    "aliases": [
+      "Flapshell Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_indian_roofed_turtle",
+    "category": "Reptilia",
+    "common_name": "Indian Roofed Turtle",
+    "scientific_name": "Pangshura tecta",
+    "aliases": [
+      "Indian Tent Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_red_eared_slider",
+    "category": "Reptilia",
+    "common_name": "Red-eared Slider",
+    "scientific_name": "Trachemys scripta elegans",
+    "aliases": [
+      "Red-eared Terrapin",
+      "Slider Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_painted_turtle",
+    "category": "Reptilia",
+    "common_name": "Painted Turtle",
+    "scientific_name": "Chrysemys picta",
+    "aliases": [
+      "Eastern Painted Turtle",
+      "Midland Painted Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_common_snapping_turtle",
+    "category": "Reptilia",
+    "common_name": "Common Snapping Turtle",
+    "scientific_name": "Chelydra serpentina",
+    "aliases": [
+      "Snapping Turtle"
+    ]
+  },
+  {
+    "taxon_id": "rept_galapagos_tortoise",
+    "category": "Reptilia",
+    "common_name": "Galapagos Tortoise",
+    "scientific_name": "Chelonoidis niger",
+    "aliases": [
+      "Galapagos Giant Tortoise",
+      "Giant Tortoise"
+    ]
+  },
+  {
+    "taxon_id": "rept_aldabra_giant_tortoise",
+    "category": "Reptilia",
+    "common_name": "Aldabra Giant Tortoise",
+    "scientific_name": "Aldabrachelys gigantea",
+    "aliases": [
+      "Aldabra Tortoise"
+    ]
+  },
+  {
+    "taxon_id": "rept_african_spurred_tortoise",
+    "category": "Reptilia",
+    "common_name": "African Spurred Tortoise",
+    "scientific_name": "Centrochelys sulcata",
+    "aliases": [
+      "Sulcata Tortoise"
+    ]
+  },
+  {
+    "taxon_id": "rept_eastern_box_turtle",
+    "category": "Reptilia",
+    "common_name": "Eastern Box Turtle",
+    "scientific_name": "Terrapene carolina",
+    "aliases": [
+      "Box Turtle",
+      "Common Box Turtle"
+    ]
+  },
+  {
     "taxon_id": "amph_indian_bullfrog",
     "category": "Amphibia",
     "common_name": "Indian Bullfrog",

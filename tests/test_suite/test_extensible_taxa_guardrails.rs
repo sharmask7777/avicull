@@ -698,6 +698,35 @@ fn test_guardrail_curated_multi_taxa_full_dataset_coverage() {
 }
 
 #[test]
+fn test_guardrail_reptilia_includes_turtle_species() {
+    let entries = avicull::catalog::load_curated_multi_taxa();
+    let reptilia_names: Vec<String> = entries
+        .iter()
+        .filter(|e| e.category.eq_ignore_ascii_case("Reptilia"))
+        .map(|e| e.common_name.to_lowercase())
+        .collect();
+
+    assert!(
+        reptilia_names.iter().any(|n| n.contains("turtle")),
+        "Reptilia curated taxa must include turtle species, found: {:?}",
+        reptilia_names
+    );
+    assert!(
+        reptilia_names.iter().any(|n| n.contains("tortoise")),
+        "Reptilia curated taxa must include tortoise species, found: {:?}",
+        reptilia_names
+    );
+    assert_eq!(
+        AssetCategory::from_slug("Green Sea Turtle"),
+        AssetCategory::Reptilia
+    );
+    assert_eq!(
+        AssetCategory::from_slug("Indian Star Tortoise"),
+        AssetCategory::Reptilia
+    );
+}
+
+#[test]
 fn test_guardrail_never_fallback_to_bird_on_unknown_or_botanical_slugs() {
     // 1. AssetCategory::default() MUST NOT be Bird
     assert_ne!(
