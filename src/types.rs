@@ -22,7 +22,20 @@ pub const CATALOG_FILES_DIR: &str = "avicull_catalog_files";
 pub const LEGACY_CATALOG_FILES_DIR: &str = ".avicull";
 
 pub const CURATED_MULTI_TAXA_JSON: &str = include_str!("../data/curated_multi_taxa.json");
+static INAT_VERTEBRATES_JSON_GZ: &[u8] = include_bytes!("../data/inat_vertebrates.json.gz");
 static TAXONOMY_JSON: &str = include_str!("../data/taxonomy.json");
+
+/// Decompresses and returns the embedded iNaturalist vertebrate species JSON.
+#[must_use]
+pub fn inat_vertebrates_json() -> &'static str {
+    static INAT_JSON: LazyLock<String> = LazyLock::new(|| {
+        let mut decoder = flate2::read::GzDecoder::new(INAT_VERTEBRATES_JSON_GZ);
+        let mut out = String::new();
+        let _ = std::io::Read::read_to_string(&mut decoder, &mut out);
+        out
+    });
+    &INAT_JSON
+}
 
 static KNOWN_BIRD_SET: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
     let mut set = std::collections::HashSet::new();
@@ -209,6 +222,34 @@ static CURATED_MULTI_TAXA_MAP: LazyLock<HashMap<String, AssetCategory>> = LazyLo
     map
 });
 
+static INAT_VERTEBRATES_MAP: LazyLock<HashMap<String, AssetCategory>> = LazyLock::new(|| {
+    let mut map = HashMap::new();
+    if let Ok(records) = serde_json::from_str::<Vec<serde_json::Value>>(inat_vertebrates_json()) {
+        for r in records {
+            let Some(cat_str) = r.get("category").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let cat = match cat_str {
+                "Mammalia" => AssetCategory::Mammalia,
+                "Reptilia" => AssetCategory::Reptilia,
+                "Amphibia" => AssetCategory::Amphibia,
+                _ => continue,
+            };
+            if let Some(cname) = r.get("common_name").and_then(|v| v.as_str()) {
+                let lower = cname.to_lowercase();
+                map.insert(lower.clone(), cat.clone());
+                map.insert(lower.replace(' ', "_"), cat.clone());
+            }
+            if let Some(sname) = r.get("scientific_name").and_then(|v| v.as_str()) {
+                let lower = sname.to_lowercase();
+                map.insert(lower.clone(), cat.clone());
+                map.insert(lower.replace(' ', "_"), cat);
+            }
+        }
+    }
+    map
+});
+
 /// Returns a reference to the shared curated multi-taxa category map.
 #[must_use]
 pub fn curated_multi_taxa_map() -> &'static HashMap<String, AssetCategory> {
@@ -342,15 +383,24 @@ impl AssetCategory {
         }
 
         // 2. Direct match in curated non-avian registry (exact taxon_id, common_name, or folder_slug)
-        if let Some(cat) = CURATED_MULTI_TAXA_MAP.get(clean) {
+        if let Some(cat) = CURATED_MULTI_TAXA_MAP
+            .get(clean)
+            .or_else(|| INAT_VERTEBRATES_MAP.get(clean))
+        {
             return cat.clone();
         }
         let clean_hyph = clean.replace('-', "_");
-        if let Some(cat) = CURATED_MULTI_TAXA_MAP.get(&clean_hyph) {
+        if let Some(cat) = CURATED_MULTI_TAXA_MAP
+            .get(&clean_hyph)
+            .or_else(|| INAT_VERTEBRATES_MAP.get(&clean_hyph))
+        {
             return cat.clone();
         }
         let with_spaces = clean.replace('_', " ");
-        if let Some(cat) = CURATED_MULTI_TAXA_MAP.get(&with_spaces) {
+        if let Some(cat) = CURATED_MULTI_TAXA_MAP
+            .get(&with_spaces)
+            .or_else(|| INAT_VERTEBRATES_MAP.get(&with_spaces))
+        {
             return cat.clone();
         }
 

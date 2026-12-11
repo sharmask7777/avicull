@@ -155,6 +155,7 @@ dependencies = [
  "chrono",
  "clap",
  "dav-server",
+ "flate2",
  "futures-util",
  "image",
  "kamadak-exif",

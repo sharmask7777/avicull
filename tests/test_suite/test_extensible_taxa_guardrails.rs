@@ -698,6 +698,20 @@ fn test_guardrail_curated_multi_taxa_full_dataset_coverage() {
 }
 
 #[test]
+fn test_guardrail_inat_vertebrates_embedded_and_merged() {
+    let raw = avicull::types::inat_vertebrates_json();
+    assert!(
+        raw.len() > 1_000_000,
+        "inat_vertebrates_json() should decompress to >1MB, got {} bytes",
+        raw.len()
+    );
+    assert_eq!(
+        AssetCategory::from_slug("Green Turtle"),
+        AssetCategory::Reptilia
+    );
+}
+
+#[test]
 fn test_guardrail_never_fallback_to_bird_on_unknown_or_botanical_slugs() {
     // 1. AssetCategory::default() MUST NOT be Bird
     assert_ne!(
