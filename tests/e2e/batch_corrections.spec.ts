@@ -77,4 +77,31 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     expect(copiedText).toContain('avicull correct');
     expect(copiedText).toContain('--file');
   });
+
+  test('batch scripts implicitly refresh catalog.html when AVICULL_CMD is non-empty and SUCCESS_COUNT -gt 0', async ({ page }) => {
+    await page.locator('#card-bundle-1 .btn-correct').click();
+    await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+
+    await page.locator('#speciesSearchInput').fill('Painted Stork');
+    await page.locator('#speciesSuggestions .suggestion-item:has-text("Painted Stork")').click();
+    await page.locator('#btnAddToBatch').click();
+    await expect(page.locator('#correctionModal')).not.toHaveClass(/open/);
+
+    const scripts = await page.evaluate(() => {
+      // @ts-ignore
+      return {
+        // @ts-ignore
+        copied: generateBatchScriptContent(false),
+        // @ts-ignore
+        downloaded: generateBatchScriptContent(true),
+      };
+    });
+
+    for (const [label, script] of Object.entries(scripts)) {
+      expect(script, `${label} script should guard on AVICULL_CMD and SUCCESS_COUNT`).toContain('if [ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]; then');
+      expect(script, `${label} script should invoke render-catalog --input`).toContain('render-catalog --input "."');
+      expect(script, `${label} script should fall back to $AVICULL_CMD`).toContain('$AVICULL_CMD render-catalog --input "."');
+      expect(script, `${label} script should warn on render-catalog failure`).toContain('[WARN] Failed to refresh catalog.html');
+    }
+  });
 });

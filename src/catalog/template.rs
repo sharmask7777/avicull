@@ -3693,6 +3693,11 @@ fi
         bodyLines.push("");
       }}
 
+      bodyLines.push("if [ -n \"$AVICULL_CMD\" ] && [ \"$SUCCESS_COUNT\" -gt 0 ]; then");
+      bodyLines.push("  avicull render-catalog --input \".\" 2>/dev/null || $AVICULL_CMD render-catalog --input \".\" || echo \"[WARN] Failed to refresh catalog.html\"");
+      bodyLines.push("fi");
+      bodyLines.push("");
+
       bodyLines.push("echo \"\"");
       bodyLines.push("if [ \"$FAILED_COUNT\" -gt 0 ]; then");
       bodyLines.push("  echo \"⚠️ Completed with $SUCCESS_COUNT succeeded, $FAILED_COUNT failed/skipped.\"");
@@ -3731,6 +3736,11 @@ fi
       bodyLines.push(...renderItemBlock(item, ""));
       bodyLines.push("");
     }}
+
+    bodyLines.push("  if [ -n \"$AVICULL_CMD\" ] && [ \"$SUCCESS_COUNT\" -gt 0 ]; then");
+    bodyLines.push("    avicull render-catalog --input \".\" 2>/dev/null || $AVICULL_CMD render-catalog --input \".\" || echo \"[WARN] Failed to refresh catalog.html\"");
+    bodyLines.push("  fi");
+    bodyLines.push("");
 
     bodyLines.push("  echo \"\"");
     bodyLines.push("  if [ \"$FAILED_COUNT\" -gt 0 ]; then");
