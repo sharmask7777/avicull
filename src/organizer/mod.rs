@@ -675,7 +675,7 @@ pub fn should_reclassify_bundle(
     if force_reclassify {
         return true;
     }
-    if existing_decision.is_user_override {
+    if existing_decision.is_human_reviewed() {
         return false;
     }
     if bundle.gps_coords != old_bundle.gps_coords {

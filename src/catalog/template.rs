@@ -532,6 +532,46 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       color: #ffffff;
     }}
 
+    .badge-review-state {{
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      margin-left: 6px;
+      vertical-align: middle;
+    }}
+
+    .badge-validated {{
+      background: rgba(59, 130, 246, 0.9);
+      color: #ffffff;
+    }}
+
+    .badge-corrected {{
+      background: rgba(168, 85, 247, 0.9);
+      color: #ffffff;
+    }}
+
+    .btn-validate {{
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px 10px;
+      border-radius: 6px;
+      border: 1px solid rgba(59, 130, 246, 0.4);
+      background: rgba(59, 130, 246, 0.12);
+      color: #60a5fa;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }}
+
+    .btn-validate:hover {{
+      background: rgba(59, 130, 246, 0.25);
+      border-color: #60a5fa;
+    }}
+
     .card-body {{
       padding: 16px;
       display: flex;
@@ -1149,7 +1189,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       display: none;
       align-items: center;
       justify-content: center;
-      z-index: 50;
+      z-index: 200;
       padding: 20px;
     }}
 
@@ -1497,9 +1537,11 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
         <span class="pills-group-label">Status</span>
         <div class="filter-pills">
           <button class="pill active" data-filter="all" onclick="setFilter('all', this)">All</button>
-          <button class="pill" data-filter="ConfirmedSpecies" onclick="setFilter('ConfirmedSpecies', this)">Confirmed ({confirmed_count})</button>
-          <button class="pill" data-filter="NeedsReview" onclick="setFilter('NeedsReview', this)">Needs Review ({needs_review_count})</button>
-          <button class="pill" data-filter="NoBirdDetected" onclick="setFilter('NoBirdDetected', this)">No Subject ({no_bird_count})</button>
+          <button class="pill" data-filter="ConfirmedSpecies" onclick="setFilter('ConfirmedSpecies', this)">Confirmed (<span id="pillConfirmedCount">{confirmed_count}</span>)</button>
+          <button class="pill" data-filter="NeedsReview" onclick="setFilter('NeedsReview', this)">Needs Review (<span id="pillNeedsReviewCount">{needs_review_count}</span>)</button>
+          <button class="pill" data-filter="NoBirdDetected" onclick="setFilter('NoBirdDetected', this)">No Subject (<span id="pillNoBirdCount">{no_bird_count}</span>)</button>
+          <button class="pill" data-filter="HumanValidated" onclick="setFilter('HumanValidated', this)">Human-Validated (<span id="pillValidatedCount">{human_validated_count}</span>)</button>
+          <button class="pill" data-filter="HumanCorrected" onclick="setFilter('HumanCorrected', this)">Human-Corrected (<span id="pillCorrectedCount">{human_corrected_count}</span>)</button>
         </div>
       </div>
     </div>
@@ -1553,6 +1595,9 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
   <div class="selection-bar-actions">
     <button class="btn btn-secondary btn-sm" onclick="clearSelection()" title="Clear selection (Esc)" style="padding: 6px 12px; font-size: 0.8rem;">
       Clear
+    </button>
+    <button class="btn btn-primary btn-sm" id="btnValidateSelected" onclick="validateSelectedItems()" style="padding: 6px 14px; font-size: 0.8rem; background: #2563eb; color: #fff; font-weight: 600; border-radius: 9999px;">
+      ✓ Mark Validated
     </button>
     <button class="btn btn-primary btn-sm" id="btnCorrectSelected" onclick="openModalForSelection()" style="padding: 6px 14px; font-size: 0.8rem; background: var(--accent-blue); color: #fff; font-weight: 600; border-radius: 9999px;">
       <svg width="14" height="14" fill="currentColor" viewBox="0 0 20 20" style="vertical-align: middle; margin-right: 4px;"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z"/></svg>
@@ -1616,6 +1661,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       </div>
     </div>
     <div class="modal-footer">
+      <button class="btn btn-secondary" id="btnValidateModal" onclick="validateActiveModalItems()" style="border-color: rgba(59, 130, 246, 0.5); color: #60a5fa;">✓ Validate</button>
       <button class="btn btn-secondary" id="btnCopyCommand" onclick="copyCurrentCommand()">Copy Command</button>
       <button class="btn btn-primary" id="btnAddToBatch" onclick="addToBatch()">Add to Batch Script</button>
     </div>
@@ -2101,8 +2147,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       .trim();
   }}
 
-  // Pre-index search tokens on items for instant sub-millisecond filtering without memory pressure
-  items.forEach(item => {{
+  function refreshItemSearchIndex(item) {{
     const itemCat = item.category || AssetCategory.NO_SUBJECT_DETECTED;
     const topPredTerms = Array.isArray(item.top_predictions)
       ? item.top_predictions.flatMap(p => [p && p.common_name, p && p.scientific_name])
@@ -2119,7 +2164,10 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     ].filter(Boolean))];
     item._searchIndex = searchFields.join(' ').toLowerCase();
     item._searchNormalizedIndex = searchFields.map(normalizeSearchText).filter(Boolean).join(' ');
-  }});
+  }}
+
+  // Pre-index search tokens on items for instant sub-millisecond filtering without memory pressure
+  items.forEach(refreshItemSearchIndex);
 
   function escHtml(str) {{
     if (!str) return '';
@@ -2252,11 +2300,18 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     `;
   }}
 
+  function matchesFilter(item, filter) {{
+    if (filter === 'all') return true;
+    if (filter === 'HumanValidated') return item.review_state === 'human_validated';
+    if (filter === 'HumanCorrected') return item.review_state === 'human_corrected';
+    return item.routing_tier === filter;
+  }}
+
   function getFilteredItems() {{
     const q = searchQuery ? searchQuery.toLowerCase() : '';
     const normQ = q ? normalizeSearchText(q) : '';
     return items.filter(item => {{
-      const matchFilter = currentFilter === 'all' || item.routing_tier === currentFilter;
+      const matchFilter = matchesFilter(item, currentFilter);
       if (!matchFilter) return false;
 
       const itemCat = item.category || AssetCategory.NO_SUBJECT_DETECTED;
@@ -2481,6 +2536,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       if (!localSrc || isRawFormat(localSrc)) return;
       const card = document.getElementById('card-' + item.id);
       if (!card) return;
+      if (!card || typeof card.querySelector !== 'function') return;
       const img = card.querySelector('img');
       if (!img || img.src.endsWith(localSrc)) return;
       queue.push({{ item, card, img, localSrc }});
@@ -2592,6 +2648,15 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       const category = item.category || AssetCategory.NO_SUBJECT_DETECTED;
       const catLower = category.toLowerCase();
       const categoryBadgeMarkup = `<span class="badge-category badge-cat-${{catLower}}">${{category}}</span>`;
+      let reviewBadgeMarkup = '';
+      if (item.review_state === 'human_validated') {{
+        reviewBadgeMarkup = `<span class="badge-review-state badge-validated">✓ Human-Validated</span>`;
+      }} else if (item.review_state === 'human_corrected') {{
+        reviewBadgeMarkup = `<span class="badge-review-state badge-corrected">✎ Human-Corrected</span>`;
+      }}
+      const validateBtnMarkup = item.routing_tier === RoutingTier.NEEDS_REVIEW
+        ? `<button class="btn-validate" onclick="event.stopPropagation(); validateItem('${{item.id}}')">✓ Validate</button>`
+        : '';
 
       return `
         <div class="card${{evictedClass}}${{selectedClass}}" id="card-${{item.id}}" onclick="handleCardClick('${{item.id}}', event)" data-local-src="${{item.local_src || item.current_path}}" data-thumb-src="${{item.thumb_src || item.preview_url}}" data-embedded-src="${{item.embedded_thumb_data_uri || ''}}" data-is-local="${{isLocal}}">
@@ -2605,7 +2670,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
           </div>
           <div class="card-body">
             <div class="card-species-title">
-              ${{categoryBadgeMarkup}}${{item.assigned_species ? ` • <span>${{item.assigned_species}}</span>` : ''}}
+              ${{categoryBadgeMarkup}}${{item.assigned_species ? ` • <span>${{item.assigned_species}}</span>` : ''}}${{reviewBadgeMarkup}}
             </div>
             ${{scientificMarkup}}
             ${{dateMarkup}}
@@ -2615,6 +2680,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
               <span class="path-icon" title="Inspect Asset Access Details">🔍</span>
             </div>
             <div class="card-actions">
+              ${{validateBtnMarkup}}
               <button class="btn-correct" onclick="event.stopPropagation(); handleCorrectButtonClick('${{item.id}}')">
                 <svg width="14" height="14" fill="currentColor" viewBox="0 0 20 20"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z"/></svg>
                 Correct Species
@@ -2725,9 +2791,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
   }}
 
   function updateCategoryCounts() {{
-    const scopeItems = currentFilter === 'all'
-      ? items
-      : items.filter(i => i.routing_tier === currentFilter);
+    const scopeItems = items.filter(i => matchesFilter(i, currentFilter));
 
     const counts = {{ all: scopeItems.length, Bird: 0, Mammalia: 0, Insecta: 0, Reptilia: 0, Amphibia: 0, Scenery: 0, Architecture: 0, Portrait: 0, Abstract: 0, No_Subject_Detected: 0 }};
     scopeItems.forEach(i => {{
@@ -2798,6 +2862,7 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
     const ids = Array.isArray(itemIds) ? itemIds : [itemIds];
     activeModalItems = items.filter(i => ids.includes(i.id));
     if (activeModalItems.length === 0) return;
+    for (const t of activeModalItems) t._pendingCommands = null;
     activeModalItem = activeModalItems[0];
 
     const isMulti = activeModalItems.length > 1;
@@ -2815,7 +2880,15 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
         pathEl.textContent = stems + more;
       }}
     }} else {{
-      if (speciesEl) speciesEl.textContent = activeModalItem.assigned_species;
+      if (speciesEl) {{
+        let badge = '';
+        if (activeModalItem.review_state === 'human_validated') {{
+          badge = ' <span class="badge-review-state badge-validated">✓ Human-Validated</span>';
+        }} else if (activeModalItem.review_state === 'human_corrected') {{
+          badge = ' <span class="badge-review-state badge-corrected">✎ Human-Corrected</span>';
+        }}
+        speciesEl.innerHTML = `${{escHtml(activeModalItem.assigned_species || 'No Subject')}}${{badge}}`;
+      }}
       if (pathEl) pathEl.textContent = activeModalItem.current_path;
     }}
 
@@ -2870,6 +2943,11 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
       }}
     }}
     selectModalCategory(initCat);
+
+    const btnValidateModal = document.getElementById('btnValidateModal');
+    if (btnValidateModal) {{
+      btnValidateModal.style.display = activeModalItems.some(t => t.routing_tier === RoutingTier.NEEDS_REVIEW) ? '' : 'none';
+    }}
 
     const modal = document.getElementById('correctionModal');
     if (modal) modal.classList.add('open');
@@ -3374,13 +3452,113 @@ fi
     }});
   }}
 
+  function recomputeStatsAndPills() {{
+    let confirmed = 0, needsReview = 0, noBird = 0, validated = 0, corrected = 0;
+    const speciesSet = new Set();
+    for (const it of items) {{
+      if (it.routing_tier !== RoutingTier.NO_BIRD_DETECTED && it.assigned_species && it.assigned_species !== 'No Subject Detected' && it.assigned_species !== 'No Bird Detected') {{
+        speciesSet.add(it.assigned_species);
+      }}
+      if (it.routing_tier === RoutingTier.CONFIRMED_SPECIES) confirmed++;
+      else if (it.routing_tier === RoutingTier.NEEDS_REVIEW) needsReview++;
+      else if (it.routing_tier === RoutingTier.NO_BIRD_DETECTED) noBird++;
+      if (it.review_state === 'human_validated') validated++;
+      else if (it.review_state === 'human_corrected') corrected++;
+    }}
+    const setTxt = (id, val) => {{ const el = document.getElementById(id); if (el) el.textContent = val; }};
+    setTxt('statSpecies', speciesSet.size);
+    setTxt('statConfirmed', confirmed);
+    setTxt('statReview', needsReview);
+    setTxt('pillConfirmedCount', confirmed);
+    setTxt('pillNeedsReviewCount', needsReview);
+    setTxt('pillNoBirdCount', noBird);
+    setTxt('pillValidatedCount', validated);
+    setTxt('pillCorrectedCount', corrected);
+  }}
+
+  function validateItems(ids) {{
+    if (!ids || ids.length === 0) return;
+    for (const id of ids) {{
+      const it = items.find(x => x.id === id);
+      if (!it || it.routing_tier !== RoutingTier.NEEDS_REVIEW) continue;
+      it.routing_tier = RoutingTier.CONFIRMED_SPECIES;
+      it.review_state = 'human_validated';
+      const targetFile = it.relative_path || it.original_stem;
+      const escTargetFile = escapeShellArg(targetFile);
+      const cmds = [];
+      if (CATALOG_DATA.catalog_dir) {{
+        cmds.push(`cd "${{escapeShellArg(CATALOG_DATA.catalog_dir)}}"`);
+      }}
+      cmds.push(findAvicullCmd().trim());
+      cmds.push(`if [ -n "$AVICULL_CMD" ]; then`);
+      cmds.push(`  avicull correct --validate --file "${{escTargetFile}}" 2>/dev/null || $AVICULL_CMD correct --validate --file "${{escTargetFile}}"`);
+      cmds.push(`fi`);
+      const itemKey = it.relative_path || it.id || it.original_stem;
+      const existingIdx = batchCommands.findIndex(b => (typeof b === 'object' && b && (b.key ? b.key === itemKey : b.stem === it.original_stem)));
+      const entry = {{ key: itemKey, stem: it.original_stem, commands: cmds }};
+      if (existingIdx >= 0) batchCommands[existingIdx] = entry;
+      else batchCommands.push(entry);
+      const cmdOut = document.getElementById('commandOutput');
+      if (cmdOut && activeModalItems.some(m => m.id === id)) {{
+        cmdOut.textContent = cmds.join('\n');
+      }}
+    }}
+    updateBatchUI();
+    recomputeStatsAndPills();
+    updateCategoryCounts();
+    renderGallery();
+  }}
+
+  function validateItem(id) {{
+    validateItems([id]);
+  }}
+
+  function validateSelectedItems() {{
+    if (selectedIds.size === 0) return;
+    validateItems(Array.from(selectedIds));
+    clearSelection();
+  }}
+
+  function validateActiveModalItems() {{
+    const targets = activeModalItems.length > 0 ? activeModalItems : (activeModalItem ? [activeModalItem] : []);
+    if (targets.length === 0) return;
+    validateItems(targets.map(t => t.id));
+    closeModal();
+  }}
+
   function addActiveModalToBatch() {{
     const targets = activeModalItems.length > 0 ? activeModalItems : (activeModalItem ? [activeModalItem] : []);
     if (targets.length === 0) return;
 
+    const newSpeciesVal = (document.getElementById('speciesSearchInput')?.value || '').trim();
+    if (activeModalCategory === 'Bird' && !newSpeciesVal && !targets.some(t => t._pendingCommands)) {{
+      return;
+    }}
     for (const it of targets) {{
-      const cmds = it._pendingCommands || buildMoveCommandsForItem(it, document.getElementById('speciesSearchInput')?.value || '', activeModalCategory);
+      if (activeModalCategory === 'Bird' && !newSpeciesVal && !it._pendingCommands) continue;
+      const cmds = it._pendingCommands || buildMoveCommandsForItem(it, newSpeciesVal, activeModalCategory);
       if (cmds && cmds.length > 0) {{
+        const isNoBird = newSpeciesVal === 'No Bird Detected' || newSpeciesVal === '_No_Bird_Detected' || newSpeciesVal.toLowerCase() === 'no bird detected' || newSpeciesVal.toLowerCase() === 'no_bird_detected';
+        const isNoSubject = newSpeciesVal === 'No Subject Detected' || newSpeciesVal === '_No_Subject_Detected' || newSpeciesVal.toLowerCase() === 'no subject detected' || newSpeciesVal.toLowerCase() === 'no_subject_detected';
+        const isAnyNoSubject = isNoBird || isNoSubject || activeModalCategory === 'No_Subject_Detected';
+        if (isAnyNoSubject) {{
+          it.routing_tier = RoutingTier.NO_BIRD_DETECTED;
+          it.category = 'No_Subject_Detected';
+          it.assigned_species = 'No Subject Detected';
+          it.scientific_name = null;
+        }} else {{
+          it.routing_tier = RoutingTier.CONFIRMED_SPECIES;
+          if (newSpeciesVal) {{
+            it.assigned_species = newSpeciesVal;
+            it.scientific_name = null;
+          }} else if (activeModalCategory && activeModalCategory !== 'Bird') {{
+            it.assigned_species = activeModalCategory.replace(/_/g, ' ');
+            it.scientific_name = null;
+          }}
+        }}
+        it.review_state = 'human_corrected';
+        if (activeModalCategory && !isAnyNoSubject) it.category = activeModalCategory;
+        refreshItemSearchIndex(it);
         const itemKey = it.relative_path || it.id || it.original_stem;
         const existingIdx = batchCommands.findIndex(b => (typeof b === 'object' && b && (b.key ? b.key === itemKey : b.stem === it.original_stem)));
         if (existingIdx >= 0) {{
@@ -3400,6 +3578,9 @@ fi
     }}
 
     updateBatchUI();
+    recomputeStatsAndPills();
+    updateCategoryCounts();
+    renderGallery();
     closeModal();
   }}
 
@@ -4601,6 +4782,9 @@ fi
     window.selectSpecies = selectSpecies;
     window.setCategoryFilter = setCategoryFilter;
     window.setFilter = setFilter;
+    window.validateItem = validateItem;
+    window.validateSelectedItems = validateSelectedItems;
+    window.validateActiveModalItems = validateActiveModalItems;
     window.goToPrevPage = goToPrevPage;
     window.goToNextPage = goToNextPage;
     window.setPage = setPage;
@@ -4645,6 +4829,8 @@ fi
         portrait_count = payload.stats.portrait_count,
         abstract_count = payload.stats.abstract_count,
         no_subject_count = payload.stats.no_subject_count,
+        human_validated_count = payload.stats.human_validated_count,
+        human_corrected_count = payload.stats.human_corrected_count,
         trip_location_display = trip_location_display,
         json_data = json_data,
         curated_multi_taxa_json = CURATED_MULTI_TAXA_JS_OBJ.as_str()
@@ -4696,6 +4882,7 @@ mod tests {
             portrait_count: 0,
             abstract_count: 0,
             no_subject_count: 0,
+            ..Default::default()
         };
 
         let payload_hierarchy = CatalogPayload {
@@ -4766,6 +4953,7 @@ mod tests {
                 portrait_count: 0,
                 abstract_count: 0,
                 no_subject_count: 0,
+                ..Default::default()
             },
             items: vec![],
             species_list: vec![],

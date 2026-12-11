@@ -56,6 +56,7 @@ fn test_correct_non_avian_granular_and_top_level_inplace() -> anyhow::Result<()>
         classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_bundles(run_id, &[dec], &[bundle])?;
 
@@ -167,6 +168,7 @@ fn test_correct_custom_avian_hybrid_without_suggestion_preserves_bird() -> anyho
         classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_bundles(run_id, &[dec], &[bundle])?;
 
@@ -239,6 +241,7 @@ fn test_correct_botanical_species_demotes_to_no_subject_detected() -> anyhow::Re
         classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_bundles(run_id, &[dec], &[bundle])?;
 
@@ -306,6 +309,7 @@ fn test_correct_non_avian_top_level_hierarchy_and_rename() -> anyhow::Result<()>
         classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_bundles(run_id, &[dec], &[bundle])?;
 
@@ -377,6 +381,7 @@ fn test_correct_non_avian_top_level_hierarchy_and_rename() -> anyhow::Result<()>
         classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     r_db.record_bundles("run_rename", &[r_dec], &[r_bundle])?;
 

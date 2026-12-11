@@ -201,6 +201,8 @@ pub struct CatalogItem {
     pub top_predictions: Vec<SpeciesPrediction>,
     #[serde(default)]
     pub category: AssetCategory,
+    #[serde(default)]
+    pub review_state: crate::types::ReviewState,
 }
 
 impl CatalogItem {
@@ -241,6 +243,7 @@ impl Default for CatalogItem {
             subdirectory: None,
             top_predictions: Vec::new(),
             category: AssetCategory::NoSubjectDetected,
+            review_state: crate::types::ReviewState::None,
         }
     }
 }
@@ -276,6 +279,21 @@ impl CatalogItem {
                         None,
                         RoutingTier::NoBirdDetected,
                     )
+                } else if decision.review_state == crate::types::ReviewState::HumanValidated {
+                    if let Some(top) = decision
+                        .top_predictions
+                        .first()
+                        .filter(|t| t.folder_slug == decision.assigned_species_slug())
+                    {
+                        (
+                            top.common_name.clone(),
+                            Some(top.scientific_name.clone()),
+                            decision.routing_tier,
+                        )
+                    } else {
+                        let cleaned = decision.assigned_species_slug().replace('_', " ");
+                        (cleaned, None, decision.routing_tier)
+                    }
                 } else if decision.is_user_override {
                     let cleaned = decision.assigned_species_slug().replace('_', " ");
                     (cleaned, None, decision.routing_tier)
@@ -327,6 +345,7 @@ impl CatalogItem {
             subdirectory,
             top_predictions: decision.top_predictions.clone(),
             category,
+            review_state: decision.review_state,
         }
     }
 }
@@ -359,6 +378,10 @@ pub struct CatalogStats {
     pub abstract_count: usize,
     #[serde(default)]
     pub no_subject_count: usize,
+    #[serde(default)]
+    pub human_validated_count: usize,
+    #[serde(default)]
+    pub human_corrected_count: usize,
 }
 
 /// Full JSON data structure embedded inside `<script id="catalog-data">`.
@@ -412,6 +435,8 @@ pub struct CatalogPayloadItem {
     pub top_predictions: Vec<PayloadPrediction>,
     #[serde(default)]
     pub category: String,
+    #[serde(default)]
+    pub review_state: String,
     /// Archive-relative path of the primary asset for unambiguous CLI command generation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relative_path: Option<String>,
@@ -504,11 +529,19 @@ pub fn generate_html_catalog(
 }
 
 /// Computes category distribution and routing tier statistics across all catalog items.
-fn count_catalog_stats(items: &[CatalogItem]) -> CatalogStats {
+///
+/// # Arguments
+/// * `items` - Slice of [`CatalogItem`] entries to aggregate.
+///
+/// # Returns
+/// Aggregated [`CatalogStats`] covering routing tiers, categories, unique species, and review states.
+pub fn count_catalog_stats(items: &[CatalogItem]) -> CatalogStats {
     let mut confirmed_count = 0;
     let mut needs_review_count = 0;
     let mut no_bird_count = 0;
     let mut unique_species = HashSet::new();
+    let mut human_validated_count = 0;
+    let mut human_corrected_count = 0;
 
     let mut bird_count = 0;
     let mut mammalia_count = 0;
@@ -560,6 +593,12 @@ fn count_catalog_stats(items: &[CatalogItem]) -> CatalogStats {
             AssetCategory::NoSubjectDetected => no_subject_count += 1,
             AssetCategory::Other(_) => {}
         }
+
+        match item.review_state {
+            crate::types::ReviewState::HumanValidated => human_validated_count += 1,
+            crate::types::ReviewState::HumanCorrected => human_corrected_count += 1,
+            crate::types::ReviewState::None => {}
+        }
     }
 
     CatalogStats {
@@ -578,6 +617,8 @@ fn count_catalog_stats(items: &[CatalogItem]) -> CatalogStats {
         portrait_count,
         abstract_count,
         no_subject_count,
+        human_validated_count,
+        human_corrected_count,
     }
 }
 
@@ -1118,6 +1159,7 @@ fn build_catalog_payload_item(
         sidecar_files,
         top_predictions: top_preds,
         category: item.category.as_str().to_string(),
+        review_state: item.review_state.as_str().to_string(),
         relative_path,
     };
 
@@ -1743,6 +1785,7 @@ mod tests {
             classification: Classification::granular(AssetCategory::Bird, "House_Sparrow"),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: crate::types::ReviewState::None,
         };
 
         let item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
@@ -1782,6 +1825,7 @@ mod tests {
             classification: Classification::from_slug(RoutingTier::SENTINEL_NO_BIRD_DETECTED),
             routing_tier: RoutingTier::NoBirdDetected,
             is_user_override: false,
+            review_state: crate::types::ReviewState::None,
         };
 
         let item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
@@ -1818,6 +1862,7 @@ mod tests {
             classification: Classification::granular(AssetCategory::Bird, "Eurasian_Tree_Sparrow"),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: true,
+            review_state: crate::types::ReviewState::HumanCorrected,
         };
 
         let item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);

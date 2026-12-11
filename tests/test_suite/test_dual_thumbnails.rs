@@ -31,6 +31,7 @@ fn make_test_item(id: &str, stem: &str, subdir: Option<&str>) -> CatalogItem {
         subdirectory: subdir.map(String::from),
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     }
 }
 
@@ -174,6 +175,7 @@ fn test_size_comparison_suppressed_vs_embedded_1000_items() {
             subdirectory: None,
             top_predictions: vec![],
             category: AssetCategory::Bird,
+            review_state: avicull::types::ReviewState::None,
         });
     }
 

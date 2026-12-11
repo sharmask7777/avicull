@@ -24,6 +24,7 @@ fn dummy_item(id: &str, stem: &str) -> CatalogItem {
         subdirectory: None,
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     }
 }
 

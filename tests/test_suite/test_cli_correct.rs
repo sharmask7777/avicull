@@ -961,6 +961,7 @@ fn test_cli_correct_renamed_file_does_not_match_different_stem_in_same_directory
         routing_tier: avicull::types::RoutingTier::ConfirmedSpecies,
         top_predictions: vec![],
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // Record a bundle whose file has been renamed on disk with date and location prefix
@@ -1959,4 +1960,251 @@ fn test_cli_correct_without_input_flag_resolves_root_not_avicull_dir() {
         updated_catalog_content.contains("Indian Roller"),
         "catalog.html in input_dir should contain updated species 'Indian Roller'"
     );
+}
+
+#[test]
+fn test_correct_validate_promotes_needs_review_to_human_validated() {
+    let dir = tempdir().expect("create temp dir");
+    let input_dir = dir.path().join("Photos");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    let photo = input_dir.join("DSC_0001.JPG");
+    File::create(&photo)
+        .unwrap()
+        .write_all(b"JPEG DSC_0001 DATA")
+        .unwrap();
+    let src_ino = fs::metadata(&photo).unwrap().ino();
+
+    let db_dir = input_dir.join(avicull::CATALOG_FILES_DIR);
+    fs::create_dir_all(&db_dir).unwrap();
+    let db_path = db_dir.join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run_test_1";
+    db.record_run(
+        run_id,
+        &input_dir,
+        input_dir.join("birds_hierarchy"),
+        false,
+        "{}",
+    )
+    .unwrap();
+
+    let bundle = AssetBundle {
+        bundle_id: "b1".to_string(),
+        source_inode: src_ino,
+        trip_folder_name: "Photos".to_string(),
+        original_stem: "DSC_0001".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("DSC_0001.JPG")),
+    };
+    let decision = BundleDecision {
+        bundle_id: "b1".to_string(),
+        burst_id: None,
+        detection_confidence: 0.65,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.65,
+        final_confidence: 0.65,
+        classification: Classification::granular(AssetCategory::Bird, "Painted_Stork"),
+        routing_tier: RoutingTier::NeedsReview,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .args([
+            "correct",
+            "--input",
+            input_dir.to_str().unwrap(),
+            "--file",
+            "DSC_0001",
+            "--validate",
+        ])
+        .output()
+        .expect("failed to run avicull correct --validate");
+
+    assert!(
+        output.status.success(),
+        "avicull correct --validate failed: stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let updated = db.get_all_bundles(None).unwrap();
+    assert_eq!(updated.len(), 1);
+    let (dec, _) = &updated[0];
+    assert_eq!(dec.routing_tier, RoutingTier::ConfirmedSpecies);
+    assert_eq!(dec.review_state, ReviewState::HumanValidated);
+    assert!(dec.is_user_override);
+    assert!((dec.final_confidence - 1.0).abs() < f32::EPSILON);
+    assert_eq!(dec.assigned_species_slug(), "Painted_Stork");
+}
+
+#[test]
+fn test_correct_validate_preserves_no_bird_detected_tier() {
+    let dir = tempdir().expect("create temp dir");
+    let input_dir = dir.path().join("Photos");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    let photo = input_dir.join("DSC_0002.JPG");
+    File::create(&photo)
+        .unwrap()
+        .write_all(b"JPEG DSC_0002 DATA")
+        .unwrap();
+    let src_ino = fs::metadata(&photo).unwrap().ino();
+
+    let db_dir = input_dir.join(avicull::CATALOG_FILES_DIR);
+    fs::create_dir_all(&db_dir).unwrap();
+    let db_path = db_dir.join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run_test_2";
+    db.record_run(
+        run_id,
+        &input_dir,
+        input_dir.join("birds_hierarchy"),
+        false,
+        "{}",
+    )
+    .unwrap();
+
+    let bundle = AssetBundle {
+        bundle_id: "b2".to_string(),
+        source_inode: src_ino,
+        trip_folder_name: "Photos".to_string(),
+        original_stem: "DSC_0002".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("DSC_0002.JPG")),
+    };
+    let decision = BundleDecision {
+        bundle_id: "b2".to_string(),
+        burst_id: None,
+        detection_confidence: 0.12,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.12,
+        final_confidence: 0.12,
+        classification: Classification::top_level(AssetCategory::Bird),
+        routing_tier: RoutingTier::NoBirdDetected,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .args([
+            "correct",
+            "--input",
+            input_dir.to_str().unwrap(),
+            "--file",
+            "DSC_0002",
+            "--validate",
+        ])
+        .output()
+        .expect("failed to run avicull correct --validate");
+
+    assert!(
+        output.status.success(),
+        "avicull correct --validate failed: stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let updated = db.get_all_bundles(None).unwrap();
+    assert_eq!(updated.len(), 1);
+    let (dec, _) = &updated[0];
+    assert_eq!(dec.routing_tier, RoutingTier::NoBirdDetected);
+    assert_eq!(dec.review_state, ReviewState::HumanValidated);
+    assert!(dec.is_user_override);
+    assert!((dec.final_confidence - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn test_correct_manual_override_sets_human_corrected() {
+    let dir = tempdir().expect("create temp dir");
+    let input_dir = dir.path().join("Photos");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    let photo = input_dir.join("DSC_0003.JPG");
+    File::create(&photo)
+        .unwrap()
+        .write_all(b"JPEG DSC_0003 DATA")
+        .unwrap();
+    let src_ino = fs::metadata(&photo).unwrap().ino();
+
+    let db_dir = input_dir.join(avicull::CATALOG_FILES_DIR);
+    fs::create_dir_all(&db_dir).unwrap();
+    let db_path = db_dir.join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run_test_3";
+    db.record_run(
+        run_id,
+        &input_dir,
+        input_dir.join("birds_hierarchy"),
+        false,
+        "{}",
+    )
+    .unwrap();
+
+    let bundle = AssetBundle {
+        bundle_id: "b3".to_string(),
+        source_inode: src_ino,
+        trip_folder_name: "Photos".to_string(),
+        original_stem: "DSC_0003".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("DSC_0003.JPG")),
+    };
+    let decision = BundleDecision {
+        bundle_id: "b3".to_string(),
+        burst_id: None,
+        detection_confidence: 0.65,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.65,
+        final_confidence: 0.65,
+        classification: Classification::granular(AssetCategory::Bird, "Painted_Stork"),
+        routing_tier: RoutingTier::NeedsReview,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .args([
+            "correct",
+            "--input",
+            input_dir.to_str().unwrap(),
+            "--file",
+            "DSC_0003",
+            "--species",
+            "Indian Roller",
+        ])
+        .output()
+        .expect("failed to run avicull correct");
+
+    assert!(
+        output.status.success(),
+        "avicull correct failed: stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let updated = db.get_all_bundles(None).unwrap();
+    assert_eq!(updated.len(), 1);
+    let (dec, _) = &updated[0];
+    assert_eq!(dec.routing_tier, RoutingTier::ConfirmedSpecies);
+    assert_eq!(dec.review_state, ReviewState::HumanCorrected);
+    assert_eq!(dec.assigned_species_slug(), "Indian_Roller");
 }

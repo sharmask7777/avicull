@@ -23,3 +23,4 @@ tests/e2e/fixtures/*.html
 uv.lock
 .agents/
 skills-lock.json
+.superpowers/

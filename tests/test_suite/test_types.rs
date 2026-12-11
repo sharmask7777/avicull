@@ -69,6 +69,7 @@ fn test_bundle_decision_serialization_roundtrip() {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: avicull::types::ReviewState::HumanCorrected,
     };
 
     let serialized = serde_json::to_string(&decision).expect("serialization failed");

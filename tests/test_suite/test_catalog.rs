@@ -66,6 +66,7 @@ fn test_generate_html_catalog_basic() {
         }],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let item2 = ClassifiedBundleItem {
@@ -97,6 +98,7 @@ fn test_generate_html_catalog_basic() {
         }],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let item3 = CatalogItem {
@@ -120,6 +122,7 @@ fn test_generate_html_catalog_basic() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let items = vec![item1, item2, item3];
@@ -236,6 +239,7 @@ fn test_generate_html_catalog_raw_preview_extraction() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -293,6 +297,7 @@ fn test_generate_html_catalog_cloud_evicted_error_handling() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     // Should succeed gracefully despite unreadable cloud-evicted image bytes
@@ -344,6 +349,7 @@ fn test_generate_html_catalog_reuses_existing_preview_without_reading_raw() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -403,6 +409,7 @@ fn test_generate_html_catalog_cloud_evicted_dataless_does_not_read_raw() {
         top_predictions: vec![],
         is_local: Some(false),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -454,6 +461,7 @@ fn test_generate_html_catalog_hierarchy_mode() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -506,6 +514,7 @@ fn test_resolve_or_extract_preview_inplace_renamed() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     // Case 2: In-place renamed web image (JPEG)
@@ -532,6 +541,7 @@ fn test_resolve_or_extract_preview_inplace_renamed() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -590,6 +600,7 @@ fn test_mislabel_correction_script_generation_sidecars_and_extensions() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -658,6 +669,7 @@ fn test_single_command_copy_is_executable_in_interactive_zsh_without_comment_err
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -788,6 +800,7 @@ fn test_catalog_local_files_do_not_emit_fileproviderctl_evict() {
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let item_cloud = CatalogItem {
@@ -809,6 +822,7 @@ fn test_catalog_local_files_do_not_emit_fileproviderctl_evict() {
         top_predictions: vec![],
         is_local: Some(false),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -916,6 +930,7 @@ fn test_batch_script_updates_consecutive_corrections_and_deduplicates_by_stem() 
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let item2 = CatalogItem {
@@ -937,6 +952,7 @@ fn test_batch_script_updates_consecutive_corrections_and_deduplicates_by_stem() 
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -1095,6 +1111,7 @@ fn test_inplace_move_commands_resolve_source_dynamically_when_file_already_renam
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -1192,6 +1209,7 @@ fn test_catalog_species_autocomplete_token_normalization_and_ranking() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -1352,6 +1370,7 @@ fn test_catalog_reclassify_modal_resolves_all_curated_multi_taxa_species() {
         subdirectory: None,
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -1458,6 +1477,7 @@ fn test_catalog_no_bird_detected_support_and_command_generation() {
         top_predictions: vec![],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -1632,6 +1652,7 @@ fn test_catalog_item_from_bundle_and_decision_user_override_display() {
         classification: avicull::types::Classification::from_slug("White-cheeked_Barbet"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     let catalog_item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
@@ -1681,6 +1702,7 @@ fn test_catalog_template_generates_command_structure_and_binary_discovery() {
         }],
         is_local: None,
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -2256,6 +2278,7 @@ fn test_batch_and_single_correction_scripts_do_not_contain_organize_call() {
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -2412,6 +2435,7 @@ fn test_regenerate_catalog_from_manifest_applies_location_overrides() {
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_run("run-loc-1", dir.path(), dir.path(), false, "{}")
@@ -2495,6 +2519,7 @@ fn test_catalog_embedded_base64_thumbnails() {
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -2574,6 +2599,7 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -3073,6 +3099,7 @@ fn test_catalog_finder_multiselect_and_bulk_correction_js() {
                 top_predictions: vec![],
                 is_local: Some(true),
                 category: AssetCategory::Bird,
+                review_state: avicull::types::ReviewState::None,
             }
         })
         .collect();
@@ -3243,6 +3270,7 @@ fn test_catalog_item_serialization_includes_category_mammalia() {
         original_stem: "IMG_8888".to_string(),
         assigned_species: "Malabar Giant Squirrel".to_string(),
         category: AssetCategory::Mammalia,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3264,6 +3292,7 @@ fn test_catalog_html_template_contains_category_filter_pills() {
         original_stem: "IMG_8888".to_string(),
         assigned_species: "Malabar Giant Squirrel".to_string(),
         category: AssetCategory::Mammalia,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3342,6 +3371,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-25".to_string()),
         location_name: Some("Leh Palace".to_string()),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3361,6 +3391,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-25".to_string()),
         location_name: Some("Okhla Bird Sanctuary".to_string()),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3380,6 +3411,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-26".to_string()),
         location_name: Some("Western Ghats".to_string()),
         category: AssetCategory::Mammalia,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3396,6 +3428,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-26".to_string()),
         location_name: Some("Ranthambore National Park".to_string()),
         category: AssetCategory::Mammalia,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3412,6 +3445,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-27".to_string()),
         location_name: Some("Coorg Rainforest".to_string()),
         category: AssetCategory::Insecta,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3431,6 +3465,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-27".to_string()),
         location_name: Some("K Gudi Wilderness".to_string()),
         category: AssetCategory::Insecta,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3447,6 +3482,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-28".to_string()),
         location_name: Some("Ladakh High Altitude".to_string()),
         category: AssetCategory::Scenery,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3463,6 +3499,7 @@ fn test_generate_taxa_catalog_fixture_for_playwright() {
         capture_date: Some("2026-10-28".to_string()),
         location_name: Some("Tromsø Fjord".to_string()),
         category: AssetCategory::Scenery,
+        review_state: avicull::types::ReviewState::None,
         ..CatalogItem::default()
     };
 
@@ -3505,6 +3542,7 @@ fn test_resolve_category_for_decision_mammals_preservation() {
             classification: avicull::types::Classification::from_slug(slug),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         };
         assert_eq!(
             resolve_category_for_decision(&decision_slug),
@@ -3532,6 +3570,7 @@ fn test_resolve_category_for_decision_mammals_preservation() {
             classification: avicull::types::Classification::from_slug("Unknown"),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         };
         assert_eq!(
             resolve_category_for_decision(&decision_pred),
@@ -3552,6 +3591,7 @@ fn test_resolve_category_for_decision_mammals_preservation() {
         classification: avicull::types::Classification::from_slug("Cultural_Street_Portrait"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
     assert_eq!(
         resolve_category_for_decision(&portrait_dec),
@@ -3588,6 +3628,7 @@ fn test_resolve_category_for_decision_mammals_preservation() {
             classification: avicull::types::Classification::from_slug(b_slug),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         };
         assert_eq!(
             resolve_category_for_decision(&bird_dec),
@@ -3624,6 +3665,7 @@ fn test_catalog_item_from_bundle_and_decision_never_resolves_non_bird_to_bird() 
         classification: avicull::types::Classification::from_slug("Sacred_Lotus"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     let cat_item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
@@ -3675,6 +3717,7 @@ fn test_generate_html_catalog_purges_bad_fallbacks_from_bird_count_and_species_s
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let lotus_item = CatalogItem {
@@ -3696,6 +3739,7 @@ fn test_generate_html_catalog_purges_bad_fallbacks_from_bird_count_and_species_s
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::NoSubjectDetected,
+        review_state: avicull::types::ReviewState::None,
     };
 
     let banyan_item = CatalogItem {
@@ -3717,6 +3761,7 @@ fn test_generate_html_catalog_purges_bad_fallbacks_from_bird_count_and_species_s
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::NoSubjectDetected,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -3796,6 +3841,7 @@ fn test_catalog_item_from_bundle_and_decision_preserves_no_subject_detected_sent
         ),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let cat_item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
@@ -3840,6 +3886,7 @@ fn test_generate_html_catalog_does_not_include_non_avian_predictions_in_species_
         }],
         is_local: Some(true),
         category: AssetCategory::Mammalia,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -3895,6 +3942,7 @@ fn test_catalog_nfs_responsiveness_and_search_optimizations() {
         top_predictions: vec![],
         is_local: Some(true),
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -3996,6 +4044,7 @@ fn test_catalog_search_normalizes_hyphens_and_indexes_top_predictions() {
             },
         ],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -4103,6 +4152,7 @@ fn test_catalog_modal_species_input_preserves_spaces_and_matches_black_ibis() {
         subdirectory: None,
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     };
 
     generate_html_catalog(
@@ -4197,4 +4247,42 @@ fn test_catalog_modal_species_input_preserves_spaces_and_matches_black_ibis() {
         "Node modal space test failed: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn test_catalog_stats_counts_human_validated_and_corrected() {
+    let make_item = |id: &str, review_state: avicull::types::ReviewState| CatalogItem {
+        bundle_id: id.to_string(),
+        original_stem: id.to_string(),
+        current_path: PathBuf::from(format!("{id}.jpg")),
+        primary_image: PathBuf::from(format!("{id}.jpg")),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        relative_preview_path: None,
+        is_local: Some(true),
+        assigned_species: "Painted Stork".to_string(),
+        scientific_name: Some("Mycteria leucocephala".to_string()),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        confidence: 0.92,
+        capture_date: None,
+        location_name: None,
+        location_source: None,
+        subdirectory: None,
+        top_predictions: vec![],
+        category: AssetCategory::Bird,
+        review_state,
+    };
+
+    let items = vec![
+        make_item("b1", avicull::types::ReviewState::None),
+        make_item("b2", avicull::types::ReviewState::HumanValidated),
+        make_item("b3", avicull::types::ReviewState::HumanValidated),
+        make_item("b4", avicull::types::ReviewState::HumanCorrected),
+    ];
+
+    let stats = avicull::catalog::count_catalog_stats(&items);
+    assert_eq!(stats.total_photos, 4);
+    assert_eq!(stats.confirmed_count, 4);
+    assert_eq!(stats.human_validated_count, 2);
+    assert_eq!(stats.human_corrected_count, 1);
 }

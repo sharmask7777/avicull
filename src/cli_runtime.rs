@@ -453,16 +453,27 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
     };
 
-    let results = crate::organizer::apply_bundle_correction_with_category(
-        &db,
-        &operating_root,
-        mode,
-        &args.file,
-        &args.category,
-        &args.species,
-        args.input.as_deref(),
-        args.propagate_burst,
-    )?;
+    let results = if args.validate {
+        crate::organizer::apply_bundle_validation(
+            &db,
+            &operating_root,
+            mode,
+            &args.file,
+            args.input.as_deref(),
+            args.propagate_burst,
+        )?
+    } else {
+        crate::organizer::apply_bundle_correction_with_category(
+            &db,
+            &operating_root,
+            mode,
+            &args.file,
+            &args.category,
+            &args.species,
+            args.input.as_deref(),
+            args.propagate_burst,
+        )?
+    };
 
     print!("{}", render_correction_summary(&results));
     Ok(())

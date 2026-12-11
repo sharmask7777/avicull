@@ -21,6 +21,7 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 - **Opt-in `--mode in-place-rename` & `--mode hierarchy`**: Rename primary+sidecar pairs atomically with SQLite journaling (`avicull clean` rollback); in `hierarchy`, use zero-byte `std::fs::hard_link` (`dst_meta.ino() == src_ino`) supporting parent/child coexistence.
 - **Traversal & Dataless Guards**: Always skip `birds_hierarchy`, `avicull_catalog_files`, `.avicull`, `*.photoslibrary`, `@eaDir`, and `.*`; never eagerly open Darwin `SF_DATALESS` (`0x40000000`) files during pre-scans.
 - **Decoupled View & Performance Modes**: Keep `render-catalog` / `organize-all --view-only` pure SQLite->HTML with zero image I/O, honoring `DualThumbnailStrategy` (`CONCEPTS.md`), depth-8 directory-only NAS probes, incremental bundle caching, and `--reclassify-mode fast` as default.
+- **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by `test_architecture_contracts.rs`). UI modal/overlay changes in `src/catalog/template.rs` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
 - **Clean & Generic Code**: No hardcoded personal paths, trip names, or regional heuristics; no procedural AI meta-comments (`// Step 1: ...`).
 
 ## 3. Workflow & Verification Commands

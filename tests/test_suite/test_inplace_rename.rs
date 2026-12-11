@@ -381,6 +381,7 @@ fn test_inplace_mode_skips_rename_when_no_bird_detected() {
         classification: avicull::types::Classification::from_slug("Unknown_Bird"),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // When routing tier is NoBirdDetected, in-place renames must be empty (files untouched)
@@ -855,6 +856,7 @@ fn test_reconcile_inplace_renames_cleanses_botanical_and_bogus_fallback_filename
         classification: avicull::types::Classification::from_slug("Sacred_Lotus"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle])
@@ -913,4 +915,113 @@ fn test_parse_inplace_slug_and_tier_two_level_botanical_demotes_to_no_subject_de
     assert_eq!(cat, AssetCategory::NoSubjectDetected);
     assert_eq!(slug, RoutingTier::SENTINEL_NO_SUBJECT_DETECTED);
     assert_eq!(tier, RoutingTier::NoBirdDetected);
+}
+
+#[test]
+fn test_inplace_rename_strips_needs_review_after_validation() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = tempdir().unwrap();
+    let input_dir = temp.path().join("photos");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    let nef_path = input_dir.join("DSC_0042_Needs_Review_Bird_Painted_Stork_20251002.NEF");
+    let xmp_path = input_dir.join("DSC_0042_Needs_Review_Bird_Painted_Stork_20251002.NEF.xmp");
+    fs::write(&nef_path, b"raw nef").unwrap();
+    fs::write(&xmp_path, b"xmp sidecar").unwrap();
+
+    let ino = fs::metadata(&nef_path).unwrap().ino();
+    let db_path = input_dir
+        .join(avicull::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = avicull::db::ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run_val_inplace";
+    db.record_run(run_id, &input_dir, &input_dir, false, "{}")
+        .unwrap();
+
+    let bundle = AssetBundle {
+        bundle_id: "b_dsc_0042".to_string(),
+        source_inode: ino,
+        trip_folder_name: "photos".to_string(),
+        original_stem: "DSC_0042".to_string(),
+        primary_image: nef_path.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![xmp_path.clone()],
+        capture_timestamp_ms: Some(1759363200000), // 2025-10-02
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from(
+            "DSC_0042_Needs_Review_Bird_Painted_Stork_20251002.NEF",
+        )),
+    };
+    let decision = BundleDecision {
+        bundle_id: "b_dsc_0042".to_string(),
+        burst_id: None,
+        detection_confidence: 0.75,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.75,
+        final_confidence: 0.75,
+        classification: avicull::types::Classification::from_slug("Painted_Stork"),
+        routing_tier: RoutingTier::NeedsReview,
+        is_user_override: false,
+        review_state: Default::default(),
+    };
+    db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
+
+    let updated = avicull::organizer::correct::apply_bundle_validation(
+        &db,
+        &input_dir,
+        OrganizationMode::InPlaceRename,
+        "DSC_0042",
+        Some(&input_dir),
+        false,
+    )
+    .expect("apply_bundle_validation should succeed");
+    assert_eq!(updated.len(), 1);
+    assert_eq!(
+        updated[0].0.review_state,
+        avicull::types::ReviewState::HumanValidated
+    );
+    assert_eq!(updated[0].0.routing_tier, RoutingTier::ConfirmedSpecies);
+
+    let expected_nef = input_dir.join("DSC_0042_Bird_Painted_Stork_20251002.NEF");
+    let expected_xmp = input_dir.join("DSC_0042_Bird_Painted_Stork_20251002.NEF.xmp");
+    assert!(
+        expected_nef.exists(),
+        "Renamed NEF without Needs_Review_ must exist"
+    );
+    assert!(
+        expected_xmp.exists(),
+        "Renamed XMP without Needs_Review_ must exist"
+    );
+    assert!(
+        !nef_path.exists(),
+        "Old NEF with Needs_Review_ must be gone"
+    );
+    assert!(
+        !xmp_path.exists(),
+        "Old XMP with Needs_Review_ must be gone"
+    );
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT bundle_id FROM hardlink_operations")
+        .unwrap();
+    let bundle_ids: Vec<Option<String>> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    assert!(
+        !bundle_ids.is_empty(),
+        "Expected at least one inplace_rename row in hardlink_operations"
+    );
+    for bid in bundle_ids {
+        assert_eq!(
+            bid.as_deref(),
+            Some("b_dsc_0042"),
+            "hardlink_operations.bundle_id must be non-NULL and match bundle_id"
+        );
+    }
 }

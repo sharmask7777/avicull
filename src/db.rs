@@ -265,6 +265,7 @@ impl ManifestDb {
                 top5_predictions_json TEXT NOT NULL,
                 bundle_json TEXT NOT NULL,
                 is_user_override INTEGER NOT NULL DEFAULT 0,
+                review_state TEXT NOT NULL DEFAULT 'none',
                 relative_path TEXT,
                 was_dataless INTEGER DEFAULT 0,
                 category TEXT NOT NULL DEFAULT 'No_Subject_Detected',
@@ -567,8 +568,8 @@ impl ManifestDb {
                         capture_timestamp_ms, lat, lon, location_source, burst_id,
                         detection_conf, bbox_json, assigned_species_slug, frame_conf,
                         final_conf, routing_tier, top5_predictions_json, bundle_json,
-                        is_user_override, relative_path, was_dataless, category
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                        is_user_override, review_state, relative_path, was_dataless, category
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                     params![
                         dec.bundle_id,
                         run_id,
@@ -589,6 +590,7 @@ impl ManifestDb {
                         top5_json,
                         bundle_json,
                         i32::from(dec.is_user_override),
+                        dec.review_state.as_str(),
                         bundle.relative_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                         was_dataless_val,
                         category.as_str(),
@@ -624,6 +626,7 @@ impl ManifestDb {
     /// * `new_species_slug` - Sanitized subject directory slug.
     /// * `routing_tier` - Destination sorting tier ([`RoutingTier`]).
     /// * `final_conf` - Final confidence score (typically 1.0 for manual overrides).
+    /// * `review_state` - Explicit human review state ([`crate::types::ReviewState`]).
     ///
     /// # Errors
     /// Returns an error if SQLite update statements fail.
@@ -634,7 +637,59 @@ impl ManifestDb {
         new_species_slug: &str,
         routing_tier: RoutingTier,
         final_conf: f32,
+        review_state: crate::types::ReviewState,
     ) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let tier_str = match routing_tier {
+            RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
+            RoutingTier::NeedsReview => "NeedsReview",
+            RoutingTier::NoBirdDetected => "NoBirdDetected",
+        };
+        let review_state_str = review_state.as_str();
+        conn.execute(
+            "UPDATE bundles
+             SET category = ?1,
+                 assigned_species_slug = ?2,
+                 routing_tier = ?3,
+                 final_conf = ?4,
+                 is_user_override = 1,
+                 review_state = ?6
+             WHERE bundle_id = ?5",
+            params![
+                category,
+                new_species_slug,
+                tier_str,
+                final_conf,
+                bundle_id,
+                review_state_str
+            ],
+        )?;
+        let _ = conn.execute(
+            "UPDATE bundle_decisions
+             SET category = ?1,
+                 assigned_species_slug = ?2,
+                 routing_tier = ?3,
+                 final_conf = ?4,
+                 is_user_override = 1,
+                 review_state = ?6
+             WHERE bundle_id = ?5",
+            params![
+                category,
+                new_species_slug,
+                tier_str,
+                final_conf,
+                bundle_id,
+                review_state_str
+            ],
+        );
+        Ok(())
+    }
+
+    /// Marks a bundle as human-validated without changing its species or category.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite update statements fail.
+    pub fn validate_bundle(&self, bundle_id: &str, routing_tier: RoutingTier) -> Result<()> {
         let conn = self.lock_conn()?;
         let tier_str = match routing_tier {
             RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
@@ -643,23 +698,21 @@ impl ManifestDb {
         };
         conn.execute(
             "UPDATE bundles
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1
-             WHERE bundle_id = ?5",
-            params![category, new_species_slug, tier_str, final_conf, bundle_id],
+             SET routing_tier = ?1,
+                 final_conf = 1.0,
+                 is_user_override = 1,
+                 review_state = 'human_validated'
+             WHERE bundle_id = ?2",
+            params![tier_str, bundle_id],
         )?;
         let _ = conn.execute(
             "UPDATE bundle_decisions
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1
-             WHERE bundle_id = ?5",
-            params![category, new_species_slug, tier_str, final_conf, bundle_id],
+             SET routing_tier = ?1,
+                 final_conf = 1.0,
+                 is_user_override = 1,
+                 review_state = 'human_validated'
+             WHERE bundle_id = ?2",
+            params![tier_str, bundle_id],
         );
         Ok(())
     }
@@ -736,6 +789,7 @@ impl ManifestDb {
             new_species_slug,
             routing_tier,
             final_conf,
+            crate::types::ReviewState::HumanCorrected,
         )
     }
 
@@ -1324,10 +1378,10 @@ impl ManifestDb {
     ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
         let conn = self.lock_conn()?;
         let query = if run_id.is_some() {
-            "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier, top5_predictions_json, bundle_json, is_user_override, relative_path, category
+            "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier, top5_predictions_json, bundle_json, is_user_override, relative_path, category, review_state
              FROM bundles WHERE run_id = ?1"
         } else {
-            "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier, top5_predictions_json, bundle_json, is_user_override, relative_path, category
+            "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier, top5_predictions_json, bundle_json, is_user_override, relative_path, category, review_state
              FROM bundles"
         };
 
@@ -1346,6 +1400,7 @@ impl ManifestDb {
             let is_user_override_val: i64 = row.get(10).unwrap_or(0);
             let relative_path_str: Option<String> = row.get(11).unwrap_or(None);
             let category_str: Option<String> = row.get(12).unwrap_or(None);
+            let review_state_str: Option<String> = row.get(13).unwrap_or(None);
 
             let bbox_xyxy_norm: Option<[f32; 4]> = serde_json::from_str(&bbox_json).ok();
             let top_predictions: Vec<SpeciesPrediction> =
@@ -1385,6 +1440,10 @@ impl ManifestDb {
                 classification,
                 routing_tier,
                 is_user_override: is_user_override_val != 0,
+                review_state: resolve_review_state(
+                    review_state_str.as_deref(),
+                    is_user_override_val != 0,
+                ),
             };
 
             Ok((decision, asset_bundle))
@@ -2654,6 +2713,16 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
                 [],
             )?;
         }
+        if !has_column(conn, "bundle_decisions", "review_state")? {
+            conn.execute(
+                "ALTER TABLE bundle_decisions ADD COLUMN review_state TEXT NOT NULL DEFAULT 'none'",
+                [],
+            )?;
+        }
+        conn.execute(
+            "UPDATE bundle_decisions SET review_state = 'human_corrected' WHERE is_user_override = 1 AND review_state = 'none'",
+            [],
+        )?;
     } else {
         conn.execute(
             r#"
@@ -2668,6 +2737,7 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
                 routing_tier TEXT NOT NULL,
                 top5_predictions_json TEXT NOT NULL,
                 is_user_override INTEGER NOT NULL DEFAULT 0,
+                review_state TEXT NOT NULL DEFAULT 'none',
                 category TEXT NOT NULL DEFAULT 'No_Subject_Detected',
                 visual_embedding BLOB
             );
@@ -2687,6 +2757,16 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
         if !has_column(conn, "bundles", "visual_embedding")? {
             conn.execute("ALTER TABLE bundles ADD COLUMN visual_embedding BLOB", [])?;
         }
+        if !has_column(conn, "bundles", "review_state")? {
+            conn.execute(
+                "ALTER TABLE bundles ADD COLUMN review_state TEXT NOT NULL DEFAULT 'none'",
+                [],
+            )?;
+        }
+        conn.execute(
+            "UPDATE bundles SET review_state = 'human_corrected' WHERE is_user_override = 1 AND review_state = 'none'",
+            [],
+        )?;
     }
 
     // Generic, data-driven reconciliation to fix legacy deprecated categories and slugs in SQLite
@@ -2730,7 +2810,8 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
                  detection_conf = 0.0,
                  frame_conf = 0.0,
                  final_conf = 0.0,
-                 is_user_override = 0
+                 is_user_override = 0,
+                 review_state = 'none'
              WHERE category = 'Botanical' OR assigned_species_slug IN ('Banyan_Tree', 'Sacred_Lotus', 'Rhododendron', 'Rhododendron_arboreum', 'Wild_Mushroom', 'Indian_Lotus', 'Water_Lily', 'Indian_Banyan', 'Vada_Tree')",
             [],
         );
@@ -2776,7 +2857,20 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
         }
 
         // Remap deprecated Botanical or non-biological subjects to neutral sentinel
-        let botanical_sql = if has_override {
+        let has_review_state = has_column(conn, "bundles", "review_state")?;
+        let botanical_sql = if has_override && has_review_state {
+            "UPDATE bundles
+             SET category = 'No_Subject_Detected',
+                 assigned_species_slug = '_No_Subject_Detected',
+                 routing_tier = 'NoBirdDetected',
+                 top5_predictions_json = '[]',
+                 detection_conf = 0.0,
+                 frame_conf = 0.0,
+                 final_conf = 0.0,
+                 is_user_override = 0,
+                 review_state = 'none'
+             WHERE category = 'Botanical' OR assigned_species_slug IN ('Banyan_Tree', 'Sacred_Lotus', 'Rhododendron', 'Rhododendron_arboreum', 'Wild_Mushroom', 'Indian_Lotus', 'Water_Lily', 'Indian_Banyan', 'Vada_Tree')"
+        } else if has_override {
             "UPDATE bundles
              SET category = 'No_Subject_Detected',
                  assigned_species_slug = '_No_Subject_Detected',
@@ -2852,8 +2946,8 @@ pub fn insert_bundle_decision(
         "INSERT INTO bundle_decisions (
             bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
             frame_conf, final_conf, routing_tier, top5_predictions_json,
-            is_user_override, category, visual_embedding
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            is_user_override, review_state, category, visual_embedding
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
         ON CONFLICT(bundle_id) DO UPDATE SET
             burst_id = excluded.burst_id,
             detection_conf = excluded.detection_conf,
@@ -2864,6 +2958,7 @@ pub fn insert_bundle_decision(
             routing_tier = excluded.routing_tier,
             top5_predictions_json = excluded.top5_predictions_json,
             is_user_override = excluded.is_user_override,
+            review_state = excluded.review_state,
             category = excluded.category,
             visual_embedding = COALESCE(excluded.visual_embedding, bundle_decisions.visual_embedding)",
         params![
@@ -2877,6 +2972,7 @@ pub fn insert_bundle_decision(
             routing_tier_str,
             top5_json,
             i32::from(decision.is_user_override),
+            decision.review_state.as_str(),
             category.as_str(),
             blob_bytes,
         ],
@@ -2893,10 +2989,11 @@ pub fn insert_bundle_decision(
                 burst_id = ?6,
                 assigned_species_slug = ?7,
                 is_user_override = ?8,
-                detection_conf = ?9,
-                bbox_json = ?10,
-                top5_predictions_json = ?11
-             WHERE bundle_id = ?12",
+                review_state = ?9,
+                detection_conf = ?10,
+                bbox_json = ?11,
+                top5_predictions_json = ?12
+             WHERE bundle_id = ?13",
             params![
                 category.as_str(),
                 blob_bytes,
@@ -2906,6 +3003,7 @@ pub fn insert_bundle_decision(
                 decision.burst_id,
                 decision.assigned_species_slug(),
                 i32::from(decision.is_user_override),
+                decision.review_state.as_str(),
                 decision.detection_confidence,
                 bbox_json,
                 top5_json,
@@ -2915,6 +3013,17 @@ pub fn insert_bundle_decision(
     }
 
     Ok(())
+}
+
+fn resolve_review_state(raw: Option<&str>, is_user_override: bool) -> crate::types::ReviewState {
+    let parsed = raw
+        .and_then(|s| s.parse::<crate::types::ReviewState>().ok())
+        .unwrap_or(crate::types::ReviewState::None);
+    if is_user_override && parsed == crate::types::ReviewState::None {
+        crate::types::ReviewState::HumanCorrected
+    } else {
+        parsed
+    }
 }
 
 /// Queries all bundle decisions along with their taxonomic category and visual embedding.
@@ -2933,7 +3042,7 @@ pub fn query_decisions(conn: &Connection) -> Result<Vec<QueriedDecision>> {
     let mut stmt = conn.prepare(
         "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
                 frame_conf, final_conf, routing_tier, top5_predictions_json,
-                is_user_override, category, visual_embedding
+                is_user_override, category, visual_embedding, review_state
          FROM bundle_decisions
          ORDER BY bundle_id ASC",
     )?;
@@ -2953,6 +3062,7 @@ pub fn query_decisions(conn: &Connection) -> Result<Vec<QueriedDecision>> {
             .get(10)
             .unwrap_or_else(|_| "No_Subject_Detected".to_string());
         let blob_opt: Option<Vec<u8>> = row.get(11)?;
+        let review_state_str: Option<String> = row.get(12).unwrap_or(None);
 
         let bbox_xyxy_norm: Option<[f32; 4]> =
             bbox_json.and_then(|s| serde_json::from_str(&s).ok());
@@ -3012,6 +3122,7 @@ pub fn query_decisions(conn: &Connection) -> Result<Vec<QueriedDecision>> {
             classification,
             routing_tier,
             is_user_override: is_override_bool,
+            review_state: resolve_review_state(review_state_str.as_deref(), is_override_bool),
         };
 
         Ok((decision, category, embedding))

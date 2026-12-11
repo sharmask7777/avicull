@@ -673,6 +673,44 @@ impl Classification {
     }
 }
 
+/// Human review status for a [`BundleDecision`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewState {
+    /// Not yet reviewed by a human.
+    #[default]
+    None,
+    /// Human confirmed the machine classification is accurate.
+    HumanValidated,
+    /// Human corrected or overrode the machine classification.
+    HumanCorrected,
+}
+
+impl ReviewState {
+    /// Returns the snake_case string representation of this review state.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::HumanValidated => "human_validated",
+            Self::HumanCorrected => "human_corrected",
+        }
+    }
+}
+
+impl std::str::FromStr for ReviewState {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "none" => Ok(Self::None),
+            "human_validated" => Ok(Self::HumanValidated),
+            "human_corrected" => Ok(Self::HumanCorrected),
+            _ => Err(format!("invalid review_state: {s}")),
+        }
+    }
+}
+
 /// Final classification, routing tier, and confidence decision for an [`AssetBundle`].
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BundleDecision {
@@ -697,6 +735,9 @@ pub struct BundleDecision {
     /// Whether this decision was forced by explicit human curation or manual override.
     #[serde(default)]
     pub is_user_override: bool,
+    /// Human review state for this decision.
+    #[serde(default)]
+    pub review_state: ReviewState,
 }
 
 #[derive(Deserialize)]
@@ -718,6 +759,8 @@ struct BundleDecisionHelper {
     routing_tier: RoutingTier,
     #[serde(default)]
     is_user_override: bool,
+    #[serde(default)]
+    review_state: ReviewState,
 }
 
 impl<'de> Deserialize<'de> for BundleDecision {
@@ -733,6 +776,11 @@ impl<'de> Deserialize<'de> for BundleDecision {
         } else {
             Classification::top_level(AssetCategory::Bird)
         };
+        let review_state = if helper.review_state == ReviewState::None && helper.is_user_override {
+            ReviewState::HumanCorrected
+        } else {
+            helper.review_state
+        };
         Ok(Self {
             bundle_id: helper.bundle_id,
             burst_id: helper.burst_id,
@@ -744,11 +792,18 @@ impl<'de> Deserialize<'de> for BundleDecision {
             classification,
             routing_tier: helper.routing_tier,
             is_user_override: helper.is_user_override,
+            review_state,
         })
     }
 }
 
 impl BundleDecision {
+    /// Returns `true` if this decision has been reviewed (validated or corrected) by a human.
+    #[must_use]
+    pub fn is_human_reviewed(&self) -> bool {
+        self.is_user_override || self.review_state != ReviewState::None
+    }
+
     /// Returns the primary domain category.
     ///
     /// # Returns

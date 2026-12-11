@@ -78,6 +78,7 @@ fn test_reconcile_manual_species_directory_move() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-001";
@@ -189,6 +190,7 @@ fn test_reconcile_promote_from_needs_review_to_confirmed_same_species() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-002";
@@ -275,6 +277,7 @@ fn test_reconcile_manual_move_to_no_bird_detected() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-003";
@@ -363,6 +366,7 @@ fn test_reconcile_does_not_mark_auto_no_bird_as_user_override() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-0099";
@@ -442,6 +446,7 @@ fn test_reconcile_stem_matching_when_inode_differs() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-004";
@@ -520,6 +525,7 @@ fn test_reconcile_inplace_manual_filename_rename() {
         classification: avicull::types::Classification::from_slug("Mallard"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-001";
@@ -635,6 +641,7 @@ fn test_reconcile_inplace_does_not_override_unrenamed_photos_to_no_bird() {
         classification: avicull::types::Classification::from_slug("Rose-ringed_Parakeet"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-001";
@@ -878,6 +885,7 @@ fn test_reconcile_inplace_manual_two_level_rename_and_legacy_promotion() {
         classification: avicull::types::Classification::from_slug("Common_Kingfisher"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let dec_mammal = BundleDecision {
@@ -891,6 +899,7 @@ fn test_reconcile_inplace_manual_two_level_rename_and_legacy_promotion() {
         classification: avicull::types::Classification::from_slug("Indian_Palm_Squirrel"),
         routing_tier: RoutingTier::NeedsReview,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-reconcile-two-level";
@@ -1009,6 +1018,7 @@ fn test_apply_bundle_correction_rejects_or_corrects_non_bird_assigned_to_bird() 
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
@@ -1100,6 +1110,7 @@ fn test_apply_bundle_correction_with_botanical_category_normalizes_to_no_subject
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
@@ -1184,6 +1195,7 @@ fn test_reconcile_manual_disk_moves_never_resolves_botanical_or_non_bird_to_bird
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
@@ -1207,5 +1219,87 @@ fn test_reconcile_manual_disk_moves_never_resolves_botanical_or_non_bird_to_bird
     assert_eq!(
         cat_in_db, "No_Subject_Detected",
         "Sacred_Lotus must resolve to No_Subject_Detected"
+    );
+}
+
+#[test]
+fn test_reconcile_manual_needs_review_removal_sets_human_validated() {
+    let temp = tempdir().unwrap();
+    let input_dir = temp.path().join("photos");
+    fs::create_dir_all(&input_dir).unwrap();
+
+    let new_path = input_dir.join("DSC_0042_Bird_Painted_Stork_20251002.NEF");
+    fs::write(&new_path, b"raw nef").unwrap();
+    let ino = fs::metadata(&new_path).unwrap().ino();
+
+    let db_path = input_dir
+        .join(avicull::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run_reconcile_val";
+    db.record_run(run_id, &input_dir, &input_dir, false, "{}")
+        .unwrap();
+
+    let old_path = input_dir.join("DSC_0042_Needs_Review_Bird_Painted_Stork_20251002.NEF");
+    let bundle = AssetBundle {
+        bundle_id: "b_reconcile_val".to_string(),
+        source_inode: ino,
+        trip_folder_name: "photos".to_string(),
+        original_stem: "DSC_0042".to_string(),
+        primary_image: old_path,
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: Some(1759363200000),
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from(
+            "DSC_0042_Needs_Review_Bird_Painted_Stork_20251002.NEF",
+        )),
+    };
+    let decision = BundleDecision {
+        bundle_id: "b_reconcile_val".to_string(),
+        burst_id: None,
+        detection_confidence: 0.75,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.75,
+        final_confidence: 0.75,
+        classification: avicull::types::Classification::from_slug("Painted_Stork"),
+        routing_tier: RoutingTier::NeedsReview,
+        is_user_override: false,
+        review_state: Default::default(),
+    };
+    db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
+
+    let mut existing_bundle_map = db.get_existing_bundle_map().unwrap();
+    let reconciled = avicull::organizer::reconcile::reconcile_inplace_manual_renames(
+        &input_dir,
+        &db,
+        &mut existing_bundle_map,
+    )
+    .unwrap();
+    assert!(
+        reconciled > 0,
+        "Must reconcile manual Needs_Review_ removal"
+    );
+
+    let (updated_dec, _) = existing_bundle_map
+        .get("b_reconcile_val")
+        .expect("bundle in map");
+    assert_eq!(updated_dec.routing_tier, RoutingTier::ConfirmedSpecies);
+    assert_eq!(
+        updated_dec.review_state,
+        avicull::types::ReviewState::HumanValidated
+    );
+
+    let all_bundles = db.get_all_bundles(None).unwrap();
+    let (db_dec, _) = all_bundles
+        .iter()
+        .find(|(_, b)| b.bundle_id == "b_reconcile_val")
+        .expect("bundle in SQLite");
+    assert_eq!(
+        db_dec.review_state,
+        avicull::types::ReviewState::HumanValidated
     );
 }
