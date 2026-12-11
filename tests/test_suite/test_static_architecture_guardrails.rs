@@ -512,30 +512,56 @@ fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
     );
 }
 
+/// Recursively collects all `.rs` files under `dir`.
+fn collect_rs_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let entries = fs::read_dir(dir)
+        .unwrap_or_else(|e| panic!("failed to read directory {}: {e}", dir.display()));
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files_recursive(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(path);
+        }
+    }
+}
+
 #[test]
 fn test_guardrail_test_suite_hermetic_isolation() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let suite_dir = manifest_dir.join("tests/test_suite");
-    let entries = fs::read_dir(&suite_dir).expect("read tests/test_suite");
+    let mut rs_files = Vec::new();
+    collect_rs_files_recursive(&suite_dir, &mut rs_files);
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
-            continue;
-        }
-        let file_name = path
+    for path in rs_files {
+        let is_self_guardrail_file = path
             .file_name()
             .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        if file_name == "test_static_architecture_guardrails.rs" {
-            continue;
-        }
+            .is_some_and(|name| name == "test_static_architecture_guardrails.rs");
 
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
 
+        let mut in_self_guardrail_fn = false;
+        let mut brace_depth = 0usize;
+
         for (idx, raw_line) in content.lines().enumerate() {
             let trimmed = raw_line.trim();
+            if is_self_guardrail_file {
+                if trimmed.starts_with("fn test_guardrail_test_suite_hermetic_isolation(") {
+                    in_self_guardrail_fn = true;
+                    brace_depth = 0;
+                }
+                if in_self_guardrail_fn {
+                    brace_depth += raw_line.matches('{').count();
+                    brace_depth = brace_depth.saturating_sub(raw_line.matches('}').count());
+                    if brace_depth == 0 && raw_line.contains('}') {
+                        in_self_guardrail_fn = false;
+                    }
+                    continue;
+                }
+            }
+
             if trimmed.starts_with("//") {
                 continue;
             }
@@ -549,7 +575,9 @@ fn test_guardrail_test_suite_hermetic_isolation() {
                 idx + 1
             );
             assert!(
-                !trimmed.contains(r#"join("fixtures/"#),
+                !trimmed.contains(".join(\"fixtures\"")
+                    && !trimmed.contains("Path::new(\"fixtures\"")
+                    && !trimmed.contains("PathBuf::from(\"fixtures\""),
                 "Test isolation violation in {}:{}: never write directly to repo `fixtures/`; write to `tempfile::tempdir()` instead.",
                 path.display(),
                 idx + 1

@@ -8,6 +8,45 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// Strips `pub`, `pub(crate)`, `pub(super)`, or `pub(in ...)` visibility prefix from a struct field line.
+fn strip_visibility_prefix(trimmed: &str) -> &str {
+    if let Some(after_pub) = trimmed.strip_prefix("pub") {
+        let rest = after_pub.trim_start();
+        if let Some(after_paren) = rest.strip_prefix('(') {
+            if let Some(close_idx) = after_paren.find(')') {
+                return after_paren[close_idx + 1..].trim_start();
+            }
+        } else if after_pub.starts_with(char::is_whitespace) {
+            return rest;
+        }
+    }
+    trimmed
+}
+
+/// Finds the byte offset of an exact `struct <struct_name>` declaration (avoiding prefix matches).
+fn find_exact_struct_decl(source: &str, struct_name: &str) -> usize {
+    let needle = format!("struct {struct_name}");
+    let mut search_from = 0usize;
+    while let Some(rel) = source[search_from..].find(&needle) {
+        let abs = search_from + rel;
+        let prev_ok = abs == 0
+            || source[..abs]
+                .chars()
+                .next_back()
+                .is_some_and(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let after = &source[abs + needle.len()..];
+        let next_ok = after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || matches!(c, '{' | '<' | '('));
+        if prev_ok && next_ok {
+            return abs;
+        }
+        search_from = abs + needle.len();
+    }
+    panic!("struct {struct_name} not found")
+}
+
 /// Extracts field names from a Rust struct definition (`struct Name { ... }`) in source text.
 ///
 /// # Arguments
@@ -17,10 +56,7 @@ use std::path::{Path, PathBuf};
 /// # Returns
 /// A sorted set of field names declared inside the struct body.
 fn extract_rust_struct_fields(source: &str, struct_name: &str) -> BTreeSet<String> {
-    let needle = format!("struct {struct_name}");
-    let start = source
-        .find(&needle)
-        .unwrap_or_else(|| panic!("struct {struct_name} not found"));
+    let start = find_exact_struct_decl(source, struct_name);
     let body_start = source[start..]
         .find('{')
         .map(|off| start + off + 1)
@@ -52,8 +88,8 @@ fn extract_rust_struct_fields(source: &str, struct_name: &str) -> BTreeSet<Strin
         {
             continue;
         }
-        let without_pub = trimmed.strip_prefix("pub ").unwrap_or(trimmed).trim_start();
-        if let Some((field_name, _)) = without_pub.split_once(':') {
+        let without_vis = strip_visibility_prefix(trimmed);
+        if let Some((field_name, _)) = without_vis.split_once(':') {
             let ident = field_name.trim();
             if !ident.is_empty() && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
                 fields.insert(ident.to_string());

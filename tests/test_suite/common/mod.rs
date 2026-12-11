@@ -334,9 +334,6 @@ const window = globalThis;
 
 {test_snippet}
 "#,
-        raw_json = raw_json,
-        js_code = js_code,
-        test_snippet = test_snippet
     );
 
     let dir = tempdir().expect("create temp dir for node runner");
