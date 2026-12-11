@@ -659,3 +659,52 @@ def test_guardrail_visual_dominance_overrides_prior_for_captive_or_vagrant(tmp_p
     toucan = next(p for p in res["top_predictions"] if p["taxon_id"] == "toctou1")
     assert toucan["geo_prior"] == pytest.approx(0.05)
     assert toucan["visual_prob"] > 0.4
+
+
+def test_refine_multi_detection_crop_prefers_higher_relevance_box():
+    """When YOLO returns a large stump/background box and a smaller bird box,
+    _refine_multi_detection_crop must pick the crop with higher BioCLIP peak similarity.
+    """
+    from PIL import Image
+
+    from scripts.infer import AvianInferenceEngine
+
+    engine = AvianInferenceEngine.__new__(AvianInferenceEngine)
+    img = Image.new("RGB", (1000, 1000), color=(120, 120, 120))
+    stump_crop = Image.new("RGB", (400, 400), color=(100, 80, 60))
+
+    detections = [
+        {"class_id": 14, "confidence": 0.85, "bbox_xyxy": [100.0, 100.0, 700.0, 700.0]},
+        {"class_id": 14, "confidence": 0.76, "bbox_xyxy": [50.0, 50.0, 150.0, 150.0]},
+    ]
+
+    def fake_eval(cand_crop, _cand_conf):
+        if cand_crop.size[0] < 200:
+            sims = torch.tensor([[0.10, 0.45]])
+            return cand_crop, torch.zeros((1, 512)), sims
+        sims = torch.tensor([[0.28, 0.12]])
+        return cand_crop, torch.zeros((1, 512)), sims
+
+    engine._evaluate_detected_crop = fake_eval
+
+    # Case 1: primary crop passed relevance floor, but smaller box has much higher peak_sim
+    chosen_crop, chosen_conf, _, chosen_sims = engine._refine_multi_detection_crop(
+        img,
+        (stump_crop, 0.85, torch.zeros((1, 512)), torch.tensor([[0.28, 0.12]])),
+        detections,
+        min_detect=0.25,
+    )
+    assert chosen_conf == pytest.approx(0.76)
+    assert float(chosen_sims.max().item()) == pytest.approx(0.45)
+    assert chosen_crop.size[0] < 200
+
+    # Case 2: primary crop failed relevance floor (None), smaller box rescues it
+    rescued_crop, rescued_conf, _, rescued_sims = engine._refine_multi_detection_crop(
+        img,
+        (None, 0.85, None, None),
+        detections,
+        min_detect=0.25,
+    )
+    assert rescued_crop is not None
+    assert rescued_conf == pytest.approx(0.76)
+    assert float(rescued_sims.max().item()) == pytest.approx(0.45)

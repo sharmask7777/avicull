@@ -324,8 +324,8 @@ fn test_fast_reclassify_preserves_user_override() {
     assert_eq!(post.len(), 1);
     let (post_dec, _) = &post[0];
     assert!(
-        !post_dec.is_user_override,
-        "explicit --reclassify is the documented full reset: override flag must clear"
+        post_dec.is_user_override,
+        "fast reclassify must preserve human-reviewed/user-override decisions"
     );
     // Re-ranked under refreshed prior: capercaillie (vis 0.76) stays top-1 only
     // if its visual truly dominates; crseag1 (vis 0.02, geo 1.0) must not be

@@ -1564,8 +1564,8 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
         decisions.len()
     );
 
-    // Preserve user manual overrides across burst consensus and re-runs (unless --reclassify was passed)
-    if !args.reclassify {
+    // Preserve user manual overrides across burst consensus and re-runs (unless --reclassify-mode forced-all was passed)
+    if !(args.reclassify && args.reclassify_mode == ReclassifyMode::ForcedAll) {
         for (bundle, decision) in processable_discovered.iter().zip(decisions.iter_mut()) {
             if let Some((existing_dec, _)) = existing_bundle_map.get_by_bundle(bundle) {
                 if existing_dec.is_human_reviewed() {
@@ -1574,7 +1574,14 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
                         .clone_from(&existing_dec.classification);
                     decision.routing_tier = existing_dec.routing_tier;
                     decision.final_confidence = existing_dec.final_confidence;
-                    decision.is_user_override = true;
+                    decision.detection_confidence = existing_dec.detection_confidence;
+                    decision.bbox_xyxy_norm = existing_dec.bbox_xyxy_norm;
+                    decision.frame_confidence = existing_dec.frame_confidence;
+                    decision.burst_id = existing_dec.burst_id.clone();
+                    decision
+                        .top_predictions
+                        .clone_from(&existing_dec.top_predictions);
+                    decision.is_user_override = existing_dec.is_user_override;
                     decision.review_state = existing_dec.review_state;
                 }
             }
@@ -1892,7 +1899,7 @@ pub fn reclassify_from_cached_embeddings(
         .count();
     if override_count > 0 {
         println!(
-            "[avicull] Fast reclassification will reset {override_count} user override(s) (--reclassify semantics); run without --reclassify to preserve them."
+            "[avicull] Fast reclassification will preserve {override_count} human-reviewed decision(s) (use --reclassify-mode forced-all to overwrite)."
         );
     }
 
@@ -1947,13 +1954,39 @@ pub fn reclassify_from_cached_embeddings(
 
     // Re-evaluate burst consensus smoothing with updated min_confidence threshold
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
-    let updated_decisions = smooth_burst_consensus(
+    let mut updated_decisions = smooth_burst_consensus(
         &classified_items,
         args.burst_window_ms,
         0.80,
         conf_mode,
         args.min_confidence,
     );
+
+    // Preserve human-reviewed decisions (Fast mode never overwrites them).
+    let human_reviewed_by_id: std::collections::HashMap<&str, &crate::types::BundleDecision> =
+        existing_records
+            .iter()
+            .filter(|(dec, _)| dec.is_human_reviewed())
+            .map(|(dec, _)| (dec.bundle_id.as_str(), dec))
+            .collect();
+    for decision in &mut updated_decisions {
+        if let Some(existing_dec) = human_reviewed_by_id.get(decision.bundle_id.as_str()) {
+            decision
+                .classification
+                .clone_from(&existing_dec.classification);
+            decision.routing_tier = existing_dec.routing_tier;
+            decision.final_confidence = existing_dec.final_confidence;
+            decision.detection_confidence = existing_dec.detection_confidence;
+            decision.bbox_xyxy_norm = existing_dec.bbox_xyxy_norm;
+            decision.frame_confidence = existing_dec.frame_confidence;
+            decision.burst_id = existing_dec.burst_id.clone();
+            decision
+                .top_predictions
+                .clone_from(&existing_dec.top_predictions);
+            decision.is_user_override = existing_dec.is_user_override;
+            decision.review_state = existing_dec.review_state;
+        }
+    }
 
     let embeddings_by_id: std::collections::HashMap<&str, &[f32]> = classified_items
         .iter()
