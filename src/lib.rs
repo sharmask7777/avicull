@@ -31,15 +31,24 @@
 //!
 //! ## Core Architecture
 //!
-//! The pipeline is split into modular stages:
-//! - [`scanner`]: Traverses source trees, filters paths, groups companion formats (RAW + JPEG) and sidecars (`.xmp`).
-//! - [`detector`]: Runs YOLO bird detection to crop bounding boxes with square aspect-ratio padding.
-//! - [`classifier`]: Executes species inference, applying Bayesian spatial-temporal priors and logit temperature scaling.
+//! The library is organized into cohesive, layered subsystems:
+//! - [`types`]: Pure domain models (`AssetBundle`, `BundleDecision`, `AssetCategory`, `OrganizeConfig`) and canonical filesystem primitives (`SF_DATALESS`, `is_dataless_file`, `write_file_atomically`).
+//! - [`cli`]: `clap` subcommand definitions, argument groups, and `ValueEnum` adapters.
+//! - [`cli_runtime`]: In-process execution handlers for non-daemon CLI subcommands.
+//! - [`help`]: Embedded topic reference and user manual renderer.
+//! - [`scanner`]: Traverses source trees, filters paths, groups companion formats (RAW + JPEG) and sidecars (`.xmp`), and computes directory-only NAS probes.
+//! - [`storage`]: Storage backends (local APFS, iCloud/FileProvider eviction checks, remote S3/OpenDAL, preview extraction, WebDAV virtual mount).
+//! - [`geo`]: Fast parallel EXIF GPS/timestamp extraction, sibling propagation, and TOML/gazetteer location resolution.
+//! - [`location`]: Tolerant coordinate normalization, path tokenization, embedded gazetteer lookup, and 4-tier location precedence.
+//! - [`detector`]: Runs YOLO bird detection to crop bounding boxes with padding.
+//! - [`classifier`]: Executes species inference, applying Bayesian spatial-temporal priors, regional checklists, and logit temperature scaling.
 //! - [`burst`]: Clusters consecutive shots into bursts and calculates confidence-weighted consensus pooling.
-//! - [`location`]: Cascades EXIF GPS, nearest gazetteer waypoints, directory heuristics, and trigram fuzzy matching.
-//! - [`organizer`]: Materializes APFS zero-byte hardlink trees or performs atomic in-place renaming.
+//! - [`db`]: Embeds SQLite manifest storage for sub-second incremental delta re-runs and atomic rename journaling.
+//! - [`manifest`]: Portable manifest schema helpers and serialization adapters.
+//! - [`organizer`]: Materializes APFS zero-byte hardlink trees, performs atomic in-place renaming, reconciles disk moves, and orchestrates `organize`/`organize-all`.
 //! - [`catalog`]: Produces a standalone, interactive, zero-dependency HTML5 review and curation dashboard.
-//! - [`db`]: Embeds SQLite manifest storage for sub-second incremental delta re-runs.
+//! - [`dataset`]: Generates anonymized, synthetic multi-taxa mini-datasets and gazetteer fixtures.
+//! - [`update`]: Self-update checker and prebuilt release downloader.
 
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]

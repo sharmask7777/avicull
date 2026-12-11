@@ -266,6 +266,63 @@ fn test_types_module_is_pure_leaf() {
             imp
         );
     }
+
+    let raw_types = fs::read_to_string(&types_path).expect("read src/types.rs");
+    let stripped_types = strip_comments_and_strings(&raw_types);
+    assert!(
+        !stripped_types.contains("clap"),
+        "Architecture contract violated: src/types.rs must not import or derive from `clap`"
+    );
+}
+
+#[test]
+fn test_sf_dataless_defined_in_single_source_file() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let src_dir = manifest_dir.join("src");
+    let mut files_with_const = Vec::new();
+    let mut files_with_magic = Vec::new();
+
+    fn visit_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    visit_rs(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+
+    let mut rs_files = Vec::new();
+    visit_rs(&src_dir, &mut rs_files);
+    for path in rs_files {
+        let raw = fs::read_to_string(&path).expect("read src file");
+        let stripped = strip_comments_and_strings(&raw);
+        let rel = path
+            .strip_prefix(&manifest_dir)
+            .unwrap_or(&path)
+            .display()
+            .to_string();
+        if stripped.contains("const SF_DATALESS") {
+            files_with_const.push(rel.clone());
+        }
+        if stripped.contains("0x4000_0000") || stripped.contains("0x40000000") {
+            files_with_magic.push(rel);
+        }
+    }
+
+    assert_eq!(
+        files_with_const,
+        vec!["src/types.rs".to_string()],
+        "SF_DATALESS constant must be defined in exactly 1 file (src/types.rs), found: {files_with_const:?}"
+    );
+    assert_eq!(
+        files_with_magic,
+        vec!["src/types.rs".to_string()],
+        "0x4000_0000 magic literal must appear in exactly 1 file (src/types.rs), found: {files_with_magic:?}"
+    );
 }
 
 #[test]

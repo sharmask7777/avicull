@@ -26,7 +26,7 @@ fn test_reclassify_mode_enum_default_is_fast() {
         .expect("parse organize default");
     match cli_org.command {
         Commands::Organize(args) => {
-            assert_eq!(args.reclassify_mode, ReclassifyMode::Fast);
+            assert_eq!(args.shared.reclassify_mode, ReclassifyMode::Fast);
             assert!(!args.reclassify);
         }
         _ => panic!("Expected Organize variant"),
@@ -43,7 +43,7 @@ fn test_reclassify_mode_enum_default_is_fast() {
     .expect("parse organize forced");
     match cli_org_forced.command {
         Commands::Organize(args) => {
-            assert_eq!(args.reclassify_mode, ReclassifyMode::Forced);
+            assert_eq!(args.shared.reclassify_mode, ReclassifyMode::Forced);
         }
         _ => panic!("Expected Organize variant"),
     }
@@ -52,7 +52,7 @@ fn test_reclassify_mode_enum_default_is_fast() {
         .expect("parse organize-all default");
     match cli_all.command {
         Commands::OrganizeAll(args) => {
-            assert_eq!(args.reclassify_mode, ReclassifyMode::Fast);
+            assert_eq!(args.shared.reclassify_mode, ReclassifyMode::Fast);
         }
         _ => panic!("Expected OrganizeAll variant"),
     }
@@ -61,8 +61,8 @@ fn test_reclassify_mode_enum_default_is_fast() {
         .expect("parse reclassify default");
     match cli_reclass.command {
         Commands::Reclassify(args) => {
-            assert_eq!(args.reclassify_mode, ReclassifyMode::Fast);
-            assert!((args.min_confidence - 0.65).abs() < f32::EPSILON);
+            assert_eq!(args.shared.reclassify_mode, ReclassifyMode::Fast);
+            assert!((args.shared.min_confidence - 0.65).abs() < f32::EPSILON);
         }
         _ => panic!("Expected Reclassify variant"),
     }
@@ -79,7 +79,7 @@ fn test_fast_reclassify_updates_routing_tier_without_raw_reads() {
 
     // 1. Initial organize to create manifest and catalog files with min_confidence = 0.85
     let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
-    org_args.min_confidence = 0.85;
+    org_args.shared.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
     let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
@@ -121,8 +121,8 @@ fn test_fast_reclassify_updates_routing_tier_without_raw_reads() {
     // 3. Run fast reclassify with min_confidence = 0.65
     let mut reclass_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     reclass_args.reclassify = true;
-    reclass_args.reclassify_mode = ReclassifyMode::Fast;
-    reclass_args.min_confidence = 0.65;
+    reclass_args.shared.reclassify_mode = ReclassifyMode::Fast;
+    reclass_args.shared.min_confidence = 0.65;
 
     run_organize(&reclass_args).expect("fast reclassify must succeed with zero raw reads");
 
@@ -161,7 +161,7 @@ fn test_reclassify_command_cli_execution() {
 
     // 1. Initial organize with min_confidence = 0.85
     let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
-    org_args.min_confidence = 0.85;
+    org_args.shared.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
     let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
@@ -238,7 +238,7 @@ fn test_fast_reclassify_preserves_user_override() {
     fs::write(trip_dir.join("DSC_0003.JPG"), b"test_jpeg_bytes").expect("write raw photo");
 
     let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
-    org_args.min_confidence = 0.85;
+    org_args.shared.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
     let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
@@ -287,8 +287,8 @@ fn test_fast_reclassify_preserves_user_override() {
     // re-pooling stale posteriors.
     let mut reclass_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     reclass_args.reclassify = true;
-    reclass_args.reclassify_mode = ReclassifyMode::Fast;
-    reclass_args.min_confidence = 0.65;
+    reclass_args.shared.reclassify_mode = ReclassifyMode::Fast;
+    reclass_args.shared.min_confidence = 0.65;
     run_organize(&reclass_args).expect("fast reclassify must succeed");
 
     let post = db.get_all_bundles(None).expect("get post bundles");
@@ -349,8 +349,8 @@ fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
     .expect("seed region cache");
 
     let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
-    org_args.min_confidence = 0.85;
-    org_args.models_dir = Some(models_dir.clone());
+    org_args.shared.min_confidence = 0.85;
+    org_args.shared.models_dir = Some(models_dir.clone());
     run_organize(&org_args).expect("initial organize");
 
     let db_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");

@@ -31,7 +31,7 @@ use crate::types::{
     AssetBundle, AssetCategory, ConfidenceMode, GpsCoordinate, LocationSource, OrganizationMode,
     RoutingTier,
 };
-use crate::types::{OrganizeArgs, ReclassifyMode};
+use crate::types::{OrganizeConfig, ReclassifyMode};
 use anyhow::{anyhow, bail, Context, Result};
 use image::DynamicImage;
 use std::fs::File;
@@ -488,7 +488,7 @@ fn run_fallback_parallel_classification(
 /// Returns `true` when the recorded directory signature and run mode match the current directory.
 ///
 /// Used to short-circuit organize runs that would find nothing new.
-fn directory_signature_matches(db: &crate::db::ManifestDb, args: &OrganizeArgs) -> bool {
+fn directory_signature_matches(db: &crate::db::ManifestDb, args: &OrganizeConfig) -> bool {
     let Ok(Some(saved_sig)) = db.get_directory_sync_state(".") else {
         return false;
     };
@@ -629,7 +629,7 @@ impl<'a> RegionCollection<'a> {
     /// then their trip-folder siblings, then other regions until the cap; an all-fresh set
     /// refreshes nothing.
     #[must_use]
-    pub fn plan(&self, models_dir: &Path, args: &OrganizeArgs) -> Vec<String> {
+    pub fn plan(&self, models_dir: &Path, args: &OrganizeConfig) -> Vec<String> {
         if args.update_region_cache {
             return self.representatives.keys().cloned().collect();
         }
@@ -656,7 +656,7 @@ impl<'a> RegionCollection<'a> {
 /// summary line per run (`fetched/skipped-fresh/failed/over-cap`) so the 15-region cap
 /// truncation is never silent.
 fn refresh_region_checklists(
-    args: &OrganizeArgs,
+    args: &OrganizeConfig,
     models_dir: Option<&Path>,
     selected: &[&AssetBundle],
     regions_for: &TripRegionMap,
@@ -812,7 +812,9 @@ fn resolve_or_prompt_models_dir(
 // Architectural justification: run_organize is the top-level execution coordinator bridging filesystem
 // scanning, model inference, APFS hard-linking, SQLite journaling, and HTML catalog emission.
 #[allow(clippy::cognitive_complexity)]
-pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
+pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -> Result<()> {
+    let args = args.into();
+    let args = args.as_ref();
     println!("== avicull organize ==");
     if let Some(t) = args.threads {
         rayon::ThreadPoolBuilder::new()
@@ -1870,7 +1872,7 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
 pub fn reclassify_from_cached_embeddings(
     db: &ManifestDb,
     operating_root: &Path,
-    args: &crate::types::OrganizeArgs,
+    args: &OrganizeConfig,
 ) -> Result<()> {
     let existing_records = db.get_all_bundles(None)?;
     if existing_records.is_empty() {
@@ -2060,7 +2062,7 @@ pub fn reclassify_from_cached_embeddings(
 #[must_use]
 pub fn fast_prior_checklists(
     models_dir: Option<&Path>,
-    args: &crate::types::OrganizeArgs,
+    args: &OrganizeConfig,
 ) -> std::collections::HashMap<String, std::collections::HashSet<String>> {
     if args.update_region_cache {
         if let Some(dir) = models_dir {

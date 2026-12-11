@@ -195,3 +195,160 @@ fn test_geo_load_locations_toml_valid_and_malformed() {
     let err = load_locations_toml(&invalid_toml);
     assert!(err.is_err());
 }
+
+/// Builds a minimal valid JPEG containing a TIFF/EXIF APP1 segment with GPSLatitude and GPSLongitude.
+fn build_jpeg_with_exif_gps(lat_deg: u32, lat_ref: u8, lon_deg: u32, lon_ref: u8) -> Vec<u8> {
+    // Little-endian TIFF header + IFD0 (1 tag: GPSInfoIFDPointer 0x8825) + GPS IFD (4 tags)
+    let mut tiff = Vec::new();
+    // TIFF header: "II", 42, offset to IFD0 = 8
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+
+    // IFD0 at offset 8: 1 entry (12 bytes) + next IFD (4 bytes) -> GPS IFD starts at offset 26
+    let gps_ifd_offset: u32 = 26;
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    // Tag 0x8825 (GPSInfoIFDPointer), LONG (4), count 1, value = gps_ifd_offset
+    tiff.extend_from_slice(&0x8825u16.to_le_bytes());
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&gps_ifd_offset.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+    // GPS IFD at offset 26: 4 entries (4 * 12 = 48 bytes) + next IFD (4 bytes) -> data starts at 26 + 2 + 48 + 4 = 80
+    let lat_data_offset: u32 = 80;
+    let lon_data_offset: u32 = 80 + 24;
+    tiff.extend_from_slice(&4u16.to_le_bytes());
+
+    // Tag 0x0001 GPSLatitudeRef (ASCII=2, count=2, inline: [lat_ref, 0, 0, 0])
+    tiff.extend_from_slice(&0x0001u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&2u32.to_le_bytes());
+    tiff.extend_from_slice(&[lat_ref, 0, 0, 0]);
+
+    // Tag 0x0002 GPSLatitude (RATIONAL=5, count=3, offset=lat_data_offset)
+    tiff.extend_from_slice(&0x0002u16.to_le_bytes());
+    tiff.extend_from_slice(&5u16.to_le_bytes());
+    tiff.extend_from_slice(&3u32.to_le_bytes());
+    tiff.extend_from_slice(&lat_data_offset.to_le_bytes());
+
+    // Tag 0x0003 GPSLongitudeRef (ASCII=2, count=2, inline: [lon_ref, 0, 0, 0])
+    tiff.extend_from_slice(&0x0003u16.to_le_bytes());
+    tiff.extend_from_slice(&2u16.to_le_bytes());
+    tiff.extend_from_slice(&2u32.to_le_bytes());
+    tiff.extend_from_slice(&[lon_ref, 0, 0, 0]);
+
+    // Tag 0x0004 GPSLongitude (RATIONAL=5, count=3, offset=lon_data_offset)
+    tiff.extend_from_slice(&0x0004u16.to_le_bytes());
+    tiff.extend_from_slice(&5u16.to_le_bytes());
+    tiff.extend_from_slice(&3u32.to_le_bytes());
+    tiff.extend_from_slice(&lon_data_offset.to_le_bytes());
+
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+    // Latitude 3 rationals (deg/1, 0/1, 0/1)
+    for (num, den) in [(lat_deg, 1u32), (0, 1), (0, 1)] {
+        tiff.extend_from_slice(&num.to_le_bytes());
+        tiff.extend_from_slice(&den.to_le_bytes());
+    }
+    // Longitude 3 rationals (deg/1, 0/1, 0/1)
+    for (num, den) in [(lon_deg, 1u32), (0, 1), (0, 1)] {
+        tiff.extend_from_slice(&num.to_le_bytes());
+        tiff.extend_from_slice(&den.to_le_bytes());
+    }
+
+    let app1_payload_len = (2 + 6 + tiff.len()) as u16;
+    let mut jpeg = Vec::new();
+    jpeg.extend_from_slice(&[0xFF, 0xD8]); // SOI
+    jpeg.extend_from_slice(&[0xFF, 0xE1]); // APP1
+    jpeg.extend_from_slice(&app1_payload_len.to_be_bytes());
+    jpeg.extend_from_slice(b"Exif\0\0");
+    jpeg.extend_from_slice(&tiff);
+    jpeg.extend_from_slice(&[0xFF, 0xD9]); // EOI
+    jpeg
+}
+
+#[test]
+fn test_geo_extracts_gps_even_when_timestamp_already_present() {
+    let dir = tempdir().expect("create temp dir");
+    let img_path = dir.path().join("with_gps.jpg");
+    std::fs::write(&img_path, build_jpeg_with_exif_gps(27, b'N', 77, b'E')).unwrap();
+
+    let mut bundles = vec![AssetBundle {
+        bundle_id: "b_ts_set".to_string(),
+        source_inode: 1,
+        trip_folder_name: "Unknown_Trip".to_string(),
+        original_stem: "with_gps".to_string(),
+        primary_image: img_path,
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: Some(1_700_000_000_000),
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    }];
+
+    resolve_locations(&mut bundles, None, None).expect("resolve_locations");
+    let gps = bundles[0]
+        .gps_coords
+        .expect("EXIF GPS must still be extracted when capture_timestamp_ms is already Some(...)");
+    assert_eq!(gps.source, LocationSource::ExifGps);
+    assert!((gps.latitude - 27.0).abs() < 1e-4);
+    assert!((gps.longitude - 77.0).abs() < 1e-4);
+}
+
+#[test]
+fn test_geo_invalid_locations_file_returns_err() {
+    let dir = tempdir().expect("create temp dir");
+    let missing_toml = dir.path().join("does_not_exist.toml");
+    let mut bundles = vec![];
+    let res = resolve_locations(&mut bundles, Some(&missing_toml), None);
+    assert!(
+        res.is_err(),
+        "Explicit missing --locations-file must return Err instead of silently falling back"
+    );
+}
+
+#[test]
+fn test_geo_rejects_out_of_bounds_exif_lat_and_lon() {
+    let dir = tempdir().expect("create temp dir");
+    let bad_lat_path = dir.path().join("bad_lat.jpg");
+    std::fs::write(&bad_lat_path, build_jpeg_with_exif_gps(95, b'N', 77, b'E')).unwrap();
+    let (coords_bad_lat, _) = extract_exif_metadata(&bad_lat_path);
+    assert!(
+        coords_bad_lat.is_none(),
+        "Out-of-range EXIF latitude (|lat| > 90.0) must be rejected, got {coords_bad_lat:?}"
+    );
+
+    let bad_lon_path = dir.path().join("bad_lon.jpg");
+    std::fs::write(&bad_lon_path, build_jpeg_with_exif_gps(27, b'N', 185, b'E')).unwrap();
+    let (coords_bad_lon, _) = extract_exif_metadata(&bad_lon_path);
+    assert!(
+        coords_bad_lon.is_none(),
+        "Out-of-range EXIF longitude (|lon| > 180.0) must be rejected, got {coords_bad_lon:?}"
+    );
+}
+
+#[test]
+fn test_geo_skips_os_username_and_volume_prefixes_during_gazetteer_match() {
+    let mut bundles = vec![AssetBundle {
+        bundle_id: "b_os_prefix".to_string(),
+        source_inode: 1,
+        trip_folder_name: "Unknown_Trip".to_string(),
+        original_stem: "IMG_1".to_string(),
+        primary_image: PathBuf::from("/Users/leh/Unknown_Trip/IMG_1.JPG"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    }];
+
+    resolve_locations(&mut bundles, None, None).expect("resolve_locations");
+    assert!(
+        bundles[0].gps_coords.is_none(),
+        "OS username path segment '/Users/leh/' must NOT match 'Leh' in gazetteer, got {:?}",
+        bundles[0].gps_coords
+    );
+}

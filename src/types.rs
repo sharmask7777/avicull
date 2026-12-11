@@ -10,22 +10,86 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-/// Canonical unhidden directory name for catalog internal SQLite manifests and previews
-/// Default presentation output filename
-pub const DEFAULT_CATALOG_FILENAME: &str = "catalog.html";
+/// Canonical unhidden directory name for catalog internal SQLite manifests and previews.
 pub const CATALOG_FILES_DIR: &str = "avicull_catalog_files";
 
-/// Backward-compatible legacy hidden directory name for catalog manifests
+/// Default presentation output filename for standalone HTML catalogs.
+pub const DEFAULT_CATALOG_FILENAME: &str = "catalog.html";
+
+/// Backward-compatible legacy hidden directory name for catalog manifests.
 pub const LEGACY_CATALOG_FILES_DIR: &str = ".avicull";
 
+/// Darwin BSD `st_flags` bit marking an unhydrated macOS FileProvider / iCloud Drive dataless placeholder.
+pub const SF_DATALESS: u32 = 0x4000_0000;
+
+/// Checks whether a path refers to an unhydrated dataless placeholder on macOS FileProvider.
+///
+/// Inspects BSD `st_flags` via `std::fs::symlink_metadata` without opening the file descriptor,
+/// preventing blocking cloud hydration faults during archive pre-scans.
+///
+/// # Arguments
+/// * `path` - Filesystem path to inspect.
+///
+/// # Returns
+/// `true` if Darwin [`SF_DATALESS`] (`0x4000_0000`) is set on `st_flags`; `false` otherwise
+/// or on non-macOS platforms.
+#[must_use]
+pub fn is_dataless_file(path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::darwin::fs::MetadataExt;
+        if let Ok(meta) = std::fs::symlink_metadata(path) {
+            return (meta.st_flags() & SF_DATALESS) != 0;
+        }
+    }
+    let _ = path;
+    false
+}
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file and atomic rename.
+///
+/// Creates missing parent directories if needed, writes all bytes to a temporary file inside
+/// `path`'s parent directory, flushes the buffered writer, and atomically replaces `path`
+/// via [`tempfile::NamedTempFile::persist`].
+///
+/// # Arguments
+/// * `path` - Destination file path.
+/// * `bytes` - Raw byte slice to persist atomically.
+///
+/// # Returns
+/// `Ok(())` once the temporary file has been persisted to `path`.
+///
+/// # Errors
+/// Returns any [`std::io::Error`] encountered while creating parent directories, creating or
+/// writing the temporary file, flushing, or persisting the rename.
+pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !parent.exists() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut temp_file = tempfile::NamedTempFile::new_in(parent)?;
+    temp_file.write_all(bytes)?;
+    temp_file.flush()?;
+    temp_file.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Embedded curated non-avian multi-taxa registry JSON payload.
 pub const CURATED_MULTI_TAXA_JSON: &str = include_str!("../data/curated_multi_taxa.json");
 static INAT_VERTEBRATES_JSON_GZ: &[u8] = include_bytes!("../data/inat_vertebrates.json.gz");
 static TAXONOMY_JSON: &str = include_str!("../data/taxonomy.json");
 
 /// Decompresses and returns the embedded iNaturalist vertebrate species JSON.
+///
+/// # Returns
+/// Static string slice containing the decompressed iNaturalist vertebrate records JSON.
 #[must_use]
 pub fn inat_vertebrates_json() -> &'static str {
     static INAT_JSON: LazyLock<String> = LazyLock::new(|| {
@@ -37,67 +101,94 @@ pub fn inat_vertebrates_json() -> &'static str {
     &INAT_JSON
 }
 
-static KNOWN_BIRD_SET: LazyLock<std::collections::HashSet<String>> = LazyLock::new(|| {
-    let mut set = std::collections::HashSet::new();
+#[derive(Deserialize)]
+struct RawTaxonomyRecord {
+    taxon_id: Option<String>,
+    category: Option<String>,
+    common_name: Option<String>,
+    folder_slug: Option<String>,
+    scientific_name: Option<String>,
+}
 
-    // Ingest authoritative eBird taxonomy (11,240+ species) from canonical dataset
-    if let Ok(records) = serde_json::from_str::<Vec<serde_json::Value>>(TAXONOMY_JSON) {
+/// Inserts normalized lowercase, hyphen/underscore, and space variants of `raw` into `set`.
+fn insert_slug_variants(set: &mut HashSet<String>, raw: &str) {
+    let lower = raw.to_lowercase();
+    set.insert(lower.clone());
+    let slug = lower.replace(' ', "_");
+    set.insert(slug.clone());
+    set.insert(slug.replace('-', "_"));
+    set.insert(lower.replace('-', "_"));
+    set.insert(lower.replace('_', " "));
+    set.insert(lower.replace('-', " "));
+}
+
+/// Inserts normalized lowercase, hyphen/underscore, and space variants of `raw` into `map`.
+fn insert_map_variants(map: &mut HashMap<String, AssetCategory>, raw: &str, cat: &AssetCategory) {
+    let lower = raw.to_lowercase();
+    map.insert(lower.clone(), cat.clone());
+    map.insert(lower.replace('-', "_"), cat.clone());
+    map.insert(lower.replace('_', " "), cat.clone());
+    let slug = lower.replace(' ', "_");
+    map.insert(slug.clone(), cat.clone());
+    map.insert(slug.replace('-', "_"), cat.clone());
+}
+
+/// Unified single-pass index of the embedded eBird taxonomy (`data/taxonomy.json`).
+struct TaxonomyIndex {
+    known_bird_set: HashSet<String>,
+    canonical_bird_common_names: Vec<String>,
+}
+
+static TAXONOMY_INDEX: LazyLock<TaxonomyIndex> = LazyLock::new(|| {
+    let mut known_bird_set = HashSet::new();
+    let mut canonical_bird_common_names = Vec::new();
+
+    if let Ok(records) = serde_json::from_str::<Vec<RawTaxonomyRecord>>(TAXONOMY_JSON) {
         for r in records {
-            let cat = r.get("category").and_then(|v| v.as_str()).unwrap_or("Bird");
+            let cat = r.category.as_deref().unwrap_or("Bird");
             if cat == "Bird" {
-                if let Some(tid) = r.get("taxon_id").and_then(|v| v.as_str()) {
-                    set.insert(tid.to_lowercase());
+                if let Some(tid) = r.taxon_id.as_deref() {
+                    known_bird_set.insert(tid.to_lowercase());
                 }
-                if let Some(cname) = r.get("common_name").and_then(|v| v.as_str()) {
-                    let lower = cname.to_lowercase();
-                    set.insert(lower.clone());
-                    let slug = lower.replace(' ', "_");
-                    set.insert(slug.clone());
-                    set.insert(slug.replace('-', "_"));
-                    set.insert(lower.replace('-', " "));
+                if let Some(cname) = r.common_name.as_deref() {
+                    insert_slug_variants(&mut known_bird_set, cname);
+                    canonical_bird_common_names.push(cname.to_string());
                 }
-                if let Some(slug) = r.get("folder_slug").and_then(|v| v.as_str()) {
-                    let lower = slug.to_lowercase();
-                    set.insert(lower.clone());
-                    set.insert(lower.replace('-', "_"));
-                    set.insert(lower.replace('_', " "));
+                if let Some(slug) = r.folder_slug.as_deref() {
+                    insert_slug_variants(&mut known_bird_set, slug);
                 }
-                if let Some(sci) = r.get("scientific_name").and_then(|v| v.as_str()) {
-                    let lower = sci.to_lowercase();
-                    set.insert(lower.clone());
-                    set.insert(lower.replace(' ', "_"));
+                if let Some(sci) = r.scientific_name.as_deref() {
+                    insert_slug_variants(&mut known_bird_set, sci);
                 }
             }
         }
     }
 
-    set
-});
+    canonical_bird_common_names.sort();
+    canonical_bird_common_names.dedup();
 
-static CANONICAL_BIRD_COMMON_NAMES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    let mut names = Vec::new();
-    if let Ok(records) = serde_json::from_str::<Vec<serde_json::Value>>(TAXONOMY_JSON) {
-        for r in records {
-            let cat = r.get("category").and_then(|v| v.as_str()).unwrap_or("Bird");
-            if cat == "Bird" {
-                if let Some(cname) = r.get("common_name").and_then(|v| v.as_str()) {
-                    names.push(cname.to_string());
-                }
-            }
-        }
+    TaxonomyIndex {
+        known_bird_set,
+        canonical_bird_common_names,
     }
-    names.sort();
-    names.dedup();
-    names
 });
 
 /// Returns the slice of all canonical eBird bird common names.
+///
+/// # Returns
+/// Sorted, deduplicated slice of canonical bird common names from `data/taxonomy.json`.
 #[must_use]
 pub fn canonical_bird_common_names() -> &'static [String] {
-    &CANONICAL_BIRD_COMMON_NAMES
+    &TAXONOMY_INDEX.canonical_bird_common_names
 }
 
 /// Checks whether an entity slug or species name belongs to authoritative eBird taxonomy.
+///
+/// # Arguments
+/// * `slug` - Raw species slug, taxon ID, common name, or scientific name.
+///
+/// # Returns
+/// `true` if `slug` matches a known avian entry in the embedded taxonomy index.
 #[must_use]
 pub fn is_known_bird_slug(slug: &str) -> bool {
     let lower = slug.to_lowercase();
@@ -105,19 +196,20 @@ pub fn is_known_bird_slug(slug: &str) -> bool {
     if clean.is_empty() {
         return false;
     }
-    if KNOWN_BIRD_SET.contains(clean) {
+    let set = &TAXONOMY_INDEX.known_bird_set;
+    if set.contains(clean) {
         return true;
     }
     let hyph = clean.replace('-', "_");
-    if KNOWN_BIRD_SET.contains(&hyph) {
+    if set.contains(&hyph) {
         return true;
     }
     let spaces = clean.replace('_', " ");
-    if KNOWN_BIRD_SET.contains(&spaces) {
+    if set.contains(&spaces) {
         return true;
     }
     let spaces_hyph = clean.replace('-', " ");
-    KNOWN_BIRD_SET.contains(&spaces_hyph)
+    set.contains(&spaces_hyph)
 }
 
 static KNOWN_BOTANICAL_SET: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
@@ -189,30 +281,15 @@ static CURATED_MULTI_TAXA_MAP: LazyLock<HashMap<String, AssetCategory>> = LazyLo
                     map.insert(lower.replace('-', "_"), cat.clone());
                 }
                 if let Some(cname) = r.get("common_name").and_then(|v| v.as_str()) {
-                    let lower = cname.to_lowercase();
-                    map.insert(lower.clone(), cat.clone());
-                    map.insert(lower.replace('-', "_"), cat.clone());
-                    map.insert(lower.replace('_', " "), cat.clone());
-                    let slug = lower.replace(' ', "_");
-                    map.insert(slug.clone(), cat.clone());
-                    map.insert(slug.replace('-', "_"), cat.clone());
+                    insert_map_variants(&mut map, cname, &cat);
                 }
                 if let Some(slug) = r.get("folder_slug").and_then(|v| v.as_str()) {
-                    let lower = slug.to_lowercase();
-                    map.insert(lower.clone(), cat.clone());
-                    map.insert(lower.replace('-', "_"), cat.clone());
-                    map.insert(lower.replace('_', " "), cat.clone());
+                    insert_map_variants(&mut map, slug, &cat);
                 }
                 if let Some(aliases) = r.get("aliases").and_then(|v| v.as_array()) {
                     for a in aliases {
                         if let Some(s) = a.as_str() {
-                            let lower = s.to_lowercase();
-                            map.insert(lower.clone(), cat.clone());
-                            map.insert(lower.replace('-', "_"), cat.clone());
-                            map.insert(lower.replace('_', " "), cat.clone());
-                            let slug = lower.replace(' ', "_");
-                            map.insert(slug.clone(), cat.clone());
-                            map.insert(slug.replace('-', "_"), cat.clone());
+                            insert_map_variants(&mut map, s, &cat);
                         }
                     }
                 }
@@ -251,12 +328,18 @@ static INAT_VERTEBRATES_MAP: LazyLock<HashMap<String, AssetCategory>> = LazyLock
 });
 
 /// Returns a reference to the shared curated multi-taxa category map.
+///
+/// # Returns
+/// Map from normalized taxon IDs, common names, folder slugs, and aliases to [`AssetCategory`].
 #[must_use]
 pub fn curated_multi_taxa_map() -> &'static HashMap<String, AssetCategory> {
     &CURATED_MULTI_TAXA_MAP
 }
 
 /// Returns the canonical embedded eBird and multi-taxa taxonomy JSON content.
+///
+/// # Returns
+/// Raw JSON string slice for `data/taxonomy.json`.
 #[must_use]
 pub fn raw_taxonomy_json() -> &'static str {
     TAXONOMY_JSON
@@ -571,16 +654,39 @@ pub struct SpeciesPrediction {
     pub combined_score: f32,
 }
 
+/// Returns `true` if `slug` explicitly denotes a no-subject or no-bird sentinel.
+fn is_explicit_no_subject_slug(slug: &str) -> bool {
+    let lower = slug.trim().to_lowercase();
+    let clean = lower.trim_start_matches('_');
+    clean.starts_with("no_bird_detected")
+        || clean.starts_with("no_subject_detected")
+        || clean.starts_with("nobirddetected")
+        || clean.starts_with("nosubjectdetected")
+}
+
 impl SpeciesPrediction {
     /// Resolves the taxonomic or photographic category of this prediction.
+    ///
+    /// Checks `folder_slug` first, honoring explicit no-subject sentinels (`_No_Subject_Detected` /
+    /// `_No_Bird_Detected`). If `folder_slug` is merely unrecognized, falls through to `taxon_id`
+    /// and finally `common_name` before returning [`AssetCategory::NoSubjectDetected`].
+    ///
+    /// # Returns
+    /// The resolved [`AssetCategory`] for this prediction.
     #[must_use]
     pub fn category(&self) -> AssetCategory {
+        if is_explicit_no_subject_slug(&self.folder_slug) {
+            return AssetCategory::NoSubjectDetected;
+        }
         let from_slug = AssetCategory::from_slug(&self.folder_slug);
-        if from_slug != AssetCategory::Bird {
+        if from_slug != AssetCategory::NoSubjectDetected {
             return from_slug;
         }
+        if is_explicit_no_subject_slug(&self.taxon_id) {
+            return AssetCategory::NoSubjectDetected;
+        }
         let from_tid = AssetCategory::from_slug(&self.taxon_id);
-        if from_tid != AssetCategory::Bird {
+        if from_tid != AssetCategory::NoSubjectDetected {
             return from_tid;
         }
         AssetCategory::from_slug(&self.common_name)
@@ -661,6 +767,9 @@ impl Classification {
 
     /// Resolves classification from a species or entity slug.
     ///
+    /// Determines the broad [`AssetCategory`] via [`AssetCategory::from_slug`] and normalizes the
+    /// entity slug using the same canonical rules as [`Self::from_db_fields`].
+    ///
     /// # Arguments
     /// * `slug` - Raw species or entity directory slug.
     ///
@@ -669,22 +778,7 @@ impl Classification {
     #[must_use]
     pub fn from_slug(slug: &str) -> Self {
         let cat = AssetCategory::from_slug(slug);
-        let trimmed = slug.trim();
-        let entity_slug = if trimmed.is_empty() {
-            None
-        } else if trimmed == "_No_Bird_Detected" || trimmed == "No_Bird_Detected" {
-            Some(RoutingTier::SENTINEL_NO_BIRD_DETECTED.to_string())
-        } else if trimmed == "_No_Subject_Detected" || trimmed == "No_Subject_Detected" {
-            Some(RoutingTier::SENTINEL_NO_SUBJECT_DETECTED.to_string())
-        } else if trimmed.eq_ignore_ascii_case(cat.as_str()) {
-            None
-        } else {
-            Some(trimmed.to_string())
-        };
-        Self {
-            category: cat,
-            entity_slug,
-        }
+        Self::from_db_fields(cat, slug)
     }
 
     /// Reconstructs a [`Classification`] from database fields (`category` and `assigned_species_slug`).
@@ -824,7 +918,7 @@ impl<'de> Deserialize<'de> for BundleDecision {
         } else if let Some(slug) = helper.assigned_species_slug {
             Classification::from_slug(&slug)
         } else {
-            Classification::top_level(AssetCategory::Bird)
+            Classification::top_level(AssetCategory::NoSubjectDetected)
         };
         let review_state = if helper.review_state == ReviewState::None && helper.is_user_override {
             ReviewState::HumanCorrected
@@ -968,27 +1062,17 @@ pub enum ConfidenceMode {
 }
 
 /// Strategy for organizing the photo archive on disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OrganizationMode {
     /// Non-destructive in-place cataloging mode (default): keeps source files strictly untouched,
     /// writing all classification metadata, previews, and HTML catalog into `avicull_catalog_files/` and `catalog.html`.
     #[default]
-    #[value(name = "in-place", alias = "no-rename")]
     InPlace,
 
     /// Atomically renames source files in-place with descriptive species, date, and location tokens.
-    #[value(
-        name = "in-place-rename",
-        alias = "in-place-file-rename-to-descriptive-names"
-    )]
     InPlaceRename,
 
     /// Materializes a zero-byte taxonomy hierarchy (`birds_hierarchy/`) using APFS hard links.
-    #[value(
-        name = "hierarchy",
-        alias = "hierarchical-hardlink-hierarchy",
-        alias = "hardlink"
-    )]
     HierarchicalHardlinkHierarchy,
 }
 
@@ -996,6 +1080,23 @@ impl OrganizationMode {
     /// Backwards-compatible alias for [`OrganizationMode::InPlaceRename`].
     #[allow(non_upper_case_globals)]
     pub const InPlaceFileRenameToDescriptiveNames: Self = Self::InPlaceRename;
+}
+
+impl std::str::FromStr for OrganizationMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "in-place" | "no-rename" => Ok(Self::InPlace),
+            "in-place-rename" | "in-place-file-rename-to-descriptive-names" => {
+                Ok(Self::InPlaceRename)
+            }
+            "hierarchy" | "hierarchical-hardlink-hierarchy" | "hardlink" => {
+                Ok(Self::HierarchicalHardlinkHierarchy)
+            }
+            other => Err(format!("invalid organization mode: '{other}'")),
+        }
+    }
 }
 
 impl std::fmt::Display for OrganizationMode {
@@ -1013,11 +1114,21 @@ impl std::fmt::Display for OrganizationMode {
 pub enum AvicullError {
     /// Source and destination reside on distinct filesystem volumes, preventing APFS hard links.
     #[error("Filesystem volume mismatch: input device {input_dev} != output device {output_dev}")]
-    VolumeMismatch { input_dev: u64, output_dev: u64 },
+    VolumeMismatch {
+        /// Filesystem device identifier (`st_dev`) of `--input`.
+        input_dev: u64,
+        /// Filesystem device identifier (`st_dev`) of `--output`.
+        output_dev: u64,
+    },
 
     /// Destination directory is invalidly nested inside another monitored path.
     #[error("Disjointness violation: path '{nested}' is nested inside '{parent}'")]
-    NestedPathDisjointness { nested: PathBuf, parent: PathBuf },
+    NestedPathDisjointness {
+        /// Child path nested inside `parent`.
+        nested: PathBuf,
+        /// Enclosing parent path.
+        parent: PathBuf,
+    },
 
     /// macOS Transparency, Consent, and Control (TCC) prevented directory access.
     #[error(
@@ -1030,11 +1141,17 @@ pub enum AvicullError {
            3. Re-run avicull.",
         path.display()
     )]
-    CloudStorageAccessDenied { path: PathBuf },
+    CloudStorageAccessDenied {
+        /// CloudStorage directory path rejected by macOS TCC.
+        path: PathBuf,
+    },
 
     /// Operating system permission denied accessing the specified directory.
     #[error("Cannot read input directory: {} (Permission denied). Please check filesystem read permissions.", path.display())]
-    DirectoryPermissionDenied { path: PathBuf },
+    DirectoryPermissionDenied {
+        /// Unreadable directory path.
+        path: PathBuf,
+    },
 
     /// Hardlink hierarchy mode was requested on remote, cloud, or network-backed storage.
     #[error(
@@ -1043,7 +1160,10 @@ pub enum AvicullError {
          or cross-device link errors (EXDEV).\n\
          Please use the default '--mode in-place' for non-local storage."
     )]
-    HierarchyModeUnsupportedOnRemote { storage_type: &'static str },
+    HierarchyModeUnsupportedOnRemote {
+        /// Human-readable storage backend description (e.g. `"iCloud Drive"`, `"SMB network mount"`).
+        storage_type: &'static str,
+    },
 
     /// Unrecognized confidence mode string passed on CLI.
     #[error("Unknown confidence mode: '{0}'. Expected 'burst-consensus' or 'per-frame'")]
@@ -1076,7 +1196,7 @@ impl std::fmt::Display for ConfidenceMode {
 }
 
 /// Execution mode for species re-classification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum ReclassifyMode {
     /// Re-score species assignments and priors from stored visual embeddings in SQLite (Zero ML inference); preserves human-reviewed decisions.
     #[default]
@@ -1087,194 +1207,192 @@ pub enum ReclassifyMode {
     ForcedAll,
 }
 
-/// Arguments and options for the core `organize` pipeline.
-#[derive(clap::Args, Debug, Clone)]
-pub struct OrganizeArgs {
-    /// Read-only root directory of trip-based bird photos
-    #[arg(short, long)]
+impl std::str::FromStr for ReclassifyMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fast" => Ok(Self::Fast),
+            "forced" => Ok(Self::Forced),
+            "forced-all" => Ok(Self::ForcedAll),
+            other => Err(format!("invalid reclassify mode: '{other}'")),
+        }
+    }
+}
+
+/// Pure domain configuration for the core `organize` pipeline.
+#[derive(Debug, Clone)]
+pub struct OrganizeConfig {
+    /// Read-only root directory of trip-based bird photos.
     pub input: PathBuf,
-
-    /// Target root directory (defaults to <INPUT>/birds_hierarchy)
-    #[arg(short, long)]
+    /// Target root directory (defaults to `<INPUT>/birds_hierarchy`).
     pub output: Option<PathBuf>,
-
-    /// Compute classifications and write SQLite plan without creating filesystem hard links
-    #[arg(long, default_value_t = false)]
+    /// Compute classifications and write SQLite plan without creating filesystem hard links.
     pub dry_run: bool,
-
-    /// Force re-running ML detection and classification on all bundles, bypassing SQLite cache
-    #[arg(long, default_value_t = false)]
+    /// Force re-running ML detection and classification on all bundles, bypassing SQLite cache.
     pub force: bool,
-
-    /// Re-evaluate species classifications and priors across photo bundles. Defaults to fast software re-scoring from stored visual embeddings (--reclassify-mode fast). Pass '--reclassify-mode forced' to re-run neural detection on raw images.
-    #[arg(long, default_value_t = false)]
+    /// Re-evaluate species classifications and priors across photo bundles.
     pub reclassify: bool,
-
-    /// Reclassification mode: [fast | forced | forced-all] (default: fast). `fast` and `forced` preserve human-reviewed decisions; `forced-all` overwrites them.
-    #[arg(long, value_enum, default_value_t = ReclassifyMode::Fast)]
+    /// Reclassification mode (`Fast`, `Forced`, `ForcedAll`).
     pub reclassify_mode: ReclassifyMode,
-
-    /// Regenerate HTML catalog view directly from SQLite manifest without re-scanning or running ML inference
-    #[arg(long, default_value_t = false)]
+    /// Regenerate HTML catalog view directly from SQLite manifest without re-scanning or running ML inference.
     pub view_only: bool,
-
-    /// Threshold for Confirmed vs _Needs_Review (default: 0.65)
-    #[arg(long, default_value_t = 0.65)]
+    /// Threshold for `ConfirmedSpecies` vs `NeedsReview` (default: `0.65`).
     pub min_confidence: f32,
-
-    /// YOLO11 bird detection confidence floor (default: 0.25)
-    #[arg(long, default_value_t = 0.25)]
+    /// Bird detection confidence floor (default: `0.25`).
     pub min_detect: f32,
-
-    /// Max timestamp gap for burst clustering in ms (default: 3000)
-    #[arg(long, default_value_t = 3000)]
+    /// Max timestamp gap for burst clustering in milliseconds (default: `3000`).
     pub burst_window_ms: i64,
-
-    /// Filename score: [burst-consensus | per-frame] (default: burst-consensus)
-    #[arg(long, default_value = "burst-consensus")]
+    /// Filename confidence mode (`"burst-consensus"` or `"per-frame"`).
     pub confidence_mode: String,
-
-    /// Organization mode: [in-place | in-place-rename | hierarchy] (default: in-place)
-    #[arg(long, value_enum, default_value_t = OrganizationMode::InPlace)]
+    /// File organization mode (`InPlace`, `InPlaceRename`, `HierarchicalHardlinkHierarchy`).
     pub mode: OrganizationMode,
-
-    /// Strength of SINR geographical prior [0.0..2.0] (default: 1.0)
-    #[arg(long, default_value_t = 1.0)]
+    /// Strength of SINR geographical prior in `[0.0, 2.0]` (default: `1.0`).
     pub geo_prior_weight: f32,
-
-    /// Optional TOML file mapping trip folder keywords to {lat, lon}
-    #[arg(long)]
+    /// Optional TOML file mapping trip folder keywords to `{lat, lon}`.
     pub locations_file: Option<PathBuf>,
-
-    /// Fallback default latitude
-    #[arg(long)]
+    /// Fallback default latitude.
     pub default_lat: Option<f64>,
-
-    /// Fallback default longitude
-    #[arg(long)]
+    /// Fallback default longitude.
     pub default_lon: Option<f64>,
-
-    /// Directory containing exported .onnx and .safetensors files
-    #[arg(long)]
+    /// Directory containing exported `.onnx` and `.safetensors` files.
     pub models_dir: Option<PathBuf>,
-
-    /// Rayon worker thread count for I/O and preprocessing
-    #[arg(long)]
+    /// Rayon worker thread count for I/O and preprocessing.
     pub threads: Option<usize>,
-
-    /// Override location name or coordinates (lat,lon) for photos lacking GPS
-    #[arg(short = 'l', long)]
+    /// Override location name or coordinates (`lat,lon`) for photos lacking GPS.
     pub location: Option<String>,
-
-    /// Run non-interactively without prompting
-    #[arg(long, default_value_t = false)]
+    /// Run non-interactively without prompting.
     pub no_prompt: bool,
-
-    /// Maximum cache size budget for chunked processing loop (default: 5GB)
-    #[arg(long, default_value = "5GB")]
+    /// Maximum cache size budget for chunked processing loop (default: `"5GB"`).
     pub max_cache_size: String,
-
-    /// Enable verbose progress output
-    #[arg(short, long, default_value_t = false)]
+    /// Enable verbose progress output.
     pub verbose: bool,
-
-    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
-    #[arg(long, default_value_t = false)]
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist.
     pub update_region_cache: bool,
 }
 
-/// Arguments for the `organize-all` batch subcommand.
-#[derive(clap::Args, Debug, Clone)]
-pub struct OrganizeAllArgs {
-    /// Read-only root directory containing trip subdirectories (defaults to current directory)
-    #[arg(short, long, default_value = ".")]
-    pub input: PathBuf,
+impl Default for OrganizeConfig {
+    fn default() -> Self {
+        Self {
+            input: PathBuf::from("."),
+            output: None,
+            dry_run: false,
+            force: false,
+            reclassify: false,
+            reclassify_mode: ReclassifyMode::Fast,
+            view_only: false,
+            min_confidence: 0.65,
+            min_detect: 0.25,
+            burst_window_ms: 3000,
+            confidence_mode: "burst-consensus".to_string(),
+            mode: OrganizationMode::InPlace,
+            geo_prior_weight: 1.0,
+            locations_file: None,
+            default_lat: None,
+            default_lon: None,
+            models_dir: None,
+            threads: None,
+            location: None,
+            no_prompt: false,
+            max_cache_size: "5GB".to_string(),
+            verbose: false,
+            update_region_cache: false,
+        }
+    }
+}
 
-    /// Target root directory in hierarchy mode (defaults to `<INPUT>/birds_hierarchy`)
-    #[arg(short, long)]
+impl<'a> From<&'a OrganizeConfig> for std::borrow::Cow<'a, OrganizeConfig> {
+    fn from(config: &'a OrganizeConfig) -> Self {
+        std::borrow::Cow::Borrowed(config)
+    }
+}
+
+/// Pure domain configuration for the `organize-all` batch pipeline.
+#[derive(Debug, Clone)]
+pub struct OrganizeAllConfig {
+    /// Read-only root directory containing trip subdirectories.
+    pub input: PathBuf,
+    /// Target root directory in hierarchy mode (defaults to `<INPUT>/birds_hierarchy`).
     pub output: Option<PathBuf>,
-
-    /// Skip generating the aggregated root catalog after all subdirectories finish
-    #[arg(long, default_value_t = false)]
+    /// Skip generating the aggregated root catalog after all subdirectories finish.
     pub no_parent_catalog: bool,
-
-    /// Organization mode: [in-place | in-place-rename | hierarchy] (default: in-place)
-    #[arg(long, value_enum, default_value_t = OrganizationMode::InPlace)]
+    /// File organization mode (`InPlace`, `InPlaceRename`, `HierarchicalHardlinkHierarchy`).
     pub mode: OrganizationMode,
-
-    /// Run non-interactively without prompting
-    #[arg(long, default_value_t = false)]
+    /// Run non-interactively without prompting.
     pub no_prompt: bool,
-
-    /// Force re-running detection and classification even if subdirectories are already organized
-    #[arg(long, default_value_t = false)]
+    /// Force re-running detection and classification even if subdirectories are already organized.
     pub force: bool,
-
-    /// Reclassification mode: [fast | forced | forced-all] (default: fast). `fast` and `forced` preserve human-reviewed decisions; `forced-all` overwrites them.
-    #[arg(long, value_enum, default_value_t = ReclassifyMode::Fast)]
+    /// Reclassification mode (`Fast`, `Forced`, `ForcedAll`).
     pub reclassify_mode: ReclassifyMode,
-
-    /// Regenerate all child and parent HTML catalogs directly from SQLite manifests without re-scanning or running ML inference
-    #[arg(long, default_value_t = false)]
+    /// Regenerate all child and parent HTML catalogs directly from SQLite manifests without re-scanning.
     pub view_only: bool,
-
-    /// Enable verbose progress reporting
-    #[arg(short, long, default_value_t = false)]
+    /// Enable verbose progress reporting.
     pub verbose: bool,
-
-    /// Rayon worker thread count for I/O and preprocessing
-    #[arg(long)]
+    /// Rayon worker thread count for I/O and preprocessing.
     pub threads: Option<usize>,
-
-    /// Directory containing exported .onnx and .safetensors files
-    #[arg(long)]
+    /// Directory containing exported `.onnx` and `.safetensors` files.
     pub models_dir: Option<PathBuf>,
-
-    /// Fallback default latitude
-    #[arg(long)]
+    /// Fallback default latitude.
     pub default_lat: Option<f64>,
-
-    /// Fallback default longitude
-    #[arg(long)]
+    /// Fallback default longitude.
     pub default_lon: Option<f64>,
-
-    /// Optional TOML file mapping trip folder keywords to {lat, lon}
-    #[arg(long)]
+    /// Optional TOML file mapping trip folder keywords to `{lat, lon}`.
     pub locations_file: Option<PathBuf>,
-
-    /// Threshold for Confirmed vs _Needs_Review (default: 0.65)
-    #[arg(long, default_value_t = 0.65)]
+    /// Threshold for `ConfirmedSpecies` vs `NeedsReview` (default: `0.65`).
     pub min_confidence: f32,
-
-    /// YOLO11 bird detection confidence floor (default: 0.25)
-    #[arg(long, default_value_t = 0.25)]
+    /// Bird detection confidence floor (default: `0.25`).
     pub min_detect: f32,
-
-    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist
-    #[arg(long, default_value_t = false)]
+    /// Force refreshing the dynamic regional checklist cache from eBird/iNaturalist.
     pub update_region_cache: bool,
 }
 
-/// Arguments for the `render-catalog` (alias `catalog`) standalone view generator subcommand.
-#[derive(clap::Args, Debug, Clone)]
-pub struct RenderCatalogArgs {
-    /// Source directory containing avicull_catalog_files/manifest.sqlite
-    #[arg(short, long, default_value = ".")]
+impl Default for OrganizeAllConfig {
+    fn default() -> Self {
+        Self {
+            input: PathBuf::from("."),
+            output: None,
+            no_parent_catalog: false,
+            mode: OrganizationMode::InPlace,
+            no_prompt: false,
+            force: false,
+            reclassify_mode: ReclassifyMode::Fast,
+            view_only: false,
+            verbose: false,
+            threads: None,
+            models_dir: None,
+            default_lat: None,
+            default_lon: None,
+            locations_file: None,
+            min_confidence: 0.65,
+            min_detect: 0.25,
+            update_region_cache: false,
+        }
+    }
+}
+
+impl<'a> From<&'a OrganizeAllConfig> for std::borrow::Cow<'a, OrganizeAllConfig> {
+    fn from(config: &'a OrganizeAllConfig) -> Self {
+        std::borrow::Cow::Borrowed(config)
+    }
+}
+
+/// Pure domain configuration for standalone `render-catalog` view generation.
+#[derive(Debug, Clone, Default)]
+pub struct RenderCatalogConfig {
+    /// Source directory containing `avicull_catalog_files/manifest.sqlite`.
     pub input: PathBuf,
-
-    /// Destination path for catalog HTML (defaults to <INPUT>/catalog.html)
-    #[arg(short, long)]
+    /// Destination path for catalog HTML (defaults to `<INPUT>/catalog.html`).
     pub output_file: Option<PathBuf>,
-
-    /// Custom gallery title display name
-    #[arg(short, long)]
+    /// Custom gallery title display name.
     pub trip_name: Option<String>,
-
-    /// Organization mode override
-    #[arg(short, long)]
+    /// Organization mode override.
     pub mode: Option<OrganizationMode>,
-
-    /// Omit base64 micro-thumbnails to minimize HTML file size
-    #[arg(long, default_value_t = false)]
+    /// Omit base64 micro-thumbnails to minimize HTML file size.
     pub no_thumbnails: bool,
+}
+
+impl<'a> From<&'a RenderCatalogConfig> for std::borrow::Cow<'a, RenderCatalogConfig> {
+    fn from(config: &'a RenderCatalogConfig) -> Self {
+        std::borrow::Cow::Borrowed(config)
+    }
 }

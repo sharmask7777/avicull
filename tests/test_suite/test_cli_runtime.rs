@@ -5,8 +5,8 @@
 //! measured as library code.
 
 use avicull::cli::{
-    CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, LocationArgs, ModelsArgs, RelinkArgs,
-    RenderCatalogArgs, ReportArgs, ScanArgs,
+    ArchiveIoArgs, CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, LocationArgs,
+    ModelsArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
 };
 use avicull::manifest::ManifestDb;
 use avicull::types::{AssetBundle, BundleDecision, OrganizationMode, RoutingTier};
@@ -196,9 +196,11 @@ fn test_report_command_accepts_json_csv_and_table_formats() {
 
     for format in ["json", "csv", "table", "yaml"] {
         avicull::cli_runtime::run_command(Commands::Report(ReportArgs {
-            input: None,
-            output: None,
-            db: Some(db_path.clone()),
+            io: ArchiveIoArgs {
+                input: None,
+                output: None,
+                db: Some(db_path.clone()),
+            },
             run_id: Some(RUN_ID.to_string()),
             format: format.to_string(),
         }))
@@ -211,9 +213,11 @@ fn test_report_command_without_any_run_lists_empty_dataset() {
     let (_dir, db_path) = empty_manifest();
 
     avicull::cli_runtime::run_command(Commands::Report(ReportArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: None,
         format: "table".to_string(),
     }))
@@ -231,9 +235,11 @@ fn test_relink_command_rematerializes_hardlinks() {
     let source_inode = fs::metadata(&source).unwrap().ino();
 
     avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: Some(input),
-        output: Some(output.clone()),
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: Some(input),
+            output: Some(output.clone()),
+            db: Some(db_path),
+        },
         min_confidence: 0.65,
         run_id: None,
         verbose: true,
@@ -262,9 +268,11 @@ fn test_relink_and_clean_reject_manifest_without_runs() {
     );
 
     let relink = avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         min_confidence: 0.65,
         run_id: None,
         verbose: false,
@@ -273,9 +281,11 @@ fn test_relink_and_clean_reject_manifest_without_runs() {
     assert_eq!(relink_error.to_string(), expected);
 
     let clean = avicull::cli_runtime::run_command(Commands::Clean(CleanArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: None,
         verbose: false,
     }));
@@ -291,9 +301,11 @@ fn test_clean_command_removes_materialized_links() {
     let db_path = seed_manifest(&input, &output);
 
     avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: Some(input),
-        output: Some(output.clone()),
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: Some(input),
+            output: Some(output.clone()),
+            db: Some(db_path.clone()),
+        },
         min_confidence: 0.65,
         run_id: Some(RUN_ID.to_string()),
         verbose: false,
@@ -309,9 +321,11 @@ fn test_clean_command_removes_materialized_links() {
     );
 
     avicull::cli_runtime::run_command(Commands::Clean(CleanArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: Some(RUN_ID.to_string()),
         verbose: false,
     }))
@@ -329,9 +343,11 @@ fn test_correct_command_requires_an_existing_manifest() {
     let missing_db = dir.path().join("absent").join("manifest.sqlite");
 
     let result = avicull::cli_runtime::run_command(Commands::Correct(CorrectArgs {
-        input: None,
-        output: None,
-        db: Some(missing_db),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(missing_db),
+        },
         file: "DSC_0001".to_string(),
         species: "Painted_Stork".to_string(),
         category: "Bird".to_string(),
@@ -353,9 +369,11 @@ fn test_location_command_requires_an_existing_manifest() {
     let missing_db = dir.path().join("absent").join("manifest.sqlite");
 
     let result = avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(missing_db),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(missing_db),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "34.1526, 77.5771".to_string(),
@@ -376,9 +394,11 @@ fn test_location_command_assigns_coordinates_and_rejects_unknown_bundle() {
     let (_dir, db_path) = empty_manifest();
 
     avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "34.1526, 77.5771".to_string(),
@@ -395,9 +415,11 @@ fn test_location_command_assigns_coordinates_and_rejects_unknown_bundle() {
     assert!((stored.longitude - 77.5771).abs() < 1e-4);
 
     let missing_bundle = avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         dir: None,
         file: Some("no_such_bundle".to_string()),
         location: "34.1526, 77.5771".to_string(),
@@ -606,9 +628,11 @@ fn test_confirm_location_reports_the_applied_override() {
     let db_path = project_root.join("manifest.sqlite");
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     let args = LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "27.16, 77.52".to_string(),

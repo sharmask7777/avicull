@@ -12,32 +12,13 @@ use crate::common::make_test_organize_args;
 use avicull::catalog::{CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME};
 use avicull::cli::{Cli, Commands, OrganizeAllArgs, RenderCatalogArgs};
 use avicull::organizer::{render_catalog_standalone, run_organize, run_organize_all};
-use avicull::types::OrganizationMode;
 use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
 fn make_test_organize_all_args(input: PathBuf) -> OrganizeAllArgs {
-    OrganizeAllArgs {
-        input,
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    }
+    crate::common::make_test_organize_all_args(input, None)
 }
 
 #[test]

@@ -3,11 +3,11 @@
 //! Verifies relative path serialization, cross-machine catalog relocation, and
 //! live `file://` URL directory resolution in client-side scripts.
 
-use crate::common::{copy_dir_all, make_test_organize_args};
+use crate::common::{copy_dir_all, make_test_organize_all_args, make_test_organize_args};
 use avicull::catalog::{
     generate_html_catalog, CatalogItem, CatalogPayload, DEFAULT_CATALOG_FILENAME,
 };
-use avicull::cli::{OrganizeAllArgs, OrganizeArgs, ReclassifyMode, RenderCatalogArgs};
+use avicull::cli::{OrganizeArgs, RenderCatalogArgs};
 use avicull::organizer::{render_catalog_standalone, run_organize, run_organize_all};
 use avicull::types::{AssetCategory, OrganizationMode, RoutingTier, SpeciesPrediction};
 use std::fs::{self, File};
@@ -563,49 +563,16 @@ fn test_moved_organize_all_view_only_rollup_rebases_paths() {
     fs::create_dir_all(&loc_b).expect("create loc_b");
 
     let no_models = tmp.path().join("no_models");
-    let all_args_a = OrganizeAllArgs {
-        input: archive_a.clone(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: Some(no_models.clone()),
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args_a = make_test_organize_all_args(archive_a.clone(), None);
+    all_args_a.shared.models_dir = Some(no_models.clone());
     run_organize_all(&all_args_a).expect("initial organize-all");
 
     let archive_b = loc_b.join("archive_moved");
     fs::rename(&archive_a, &archive_b).expect("move archive");
 
-    let all_args_b = OrganizeAllArgs {
-        input: archive_b.clone(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: true,
-        verbose: false,
-        threads: Some(1),
-        models_dir: Some(no_models),
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args_b = make_test_organize_all_args(archive_b.clone(), None);
+    all_args_b.view_only = true;
+    all_args_b.shared.models_dir = Some(no_models);
     run_organize_all(&all_args_b).expect("organize-all --view-only after move");
 
     let parent_payload = extract_catalog_payload(&archive_b.join(DEFAULT_CATALOG_FILENAME));
@@ -634,25 +601,9 @@ fn test_moved_organize_all_inplace_rename_and_hierarchy_rollups_rebase_paths() {
         .write_all(b"<x:xmpmeta/>")
         .expect("write xmp");
 
-    let rename_args = OrganizeAllArgs {
-        input: archive_a.clone(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlaceRename,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: Some(no_models.clone()),
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut rename_args = make_test_organize_all_args(archive_a.clone(), None);
+    rename_args.mode = OrganizationMode::InPlaceRename;
+    rename_args.shared.models_dir = Some(no_models.clone());
     run_organize_all(&rename_args).expect("organize-all in-place-rename");
 
     let child_db = avicull::db::ManifestDb::open(
@@ -705,25 +656,9 @@ fn test_moved_organize_all_inplace_rename_and_hierarchy_rollups_rebase_paths() {
     fs::create_dir_all(&h_loc_b).expect("create h_loc_b");
     write_valid_jpeg(&h_in_a.join("Trip_Hier/IMG_0080.JPG"));
 
-    let hier_args = OrganizeAllArgs {
-        input: h_in_a.clone(),
-        output: Some(h_out_a.clone()),
-        no_parent_catalog: false,
-        mode: OrganizationMode::HierarchicalHardlinkHierarchy,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: Some(no_models),
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut hier_args = make_test_organize_all_args(h_in_a.clone(), Some(h_out_a.clone()));
+    hier_args.mode = OrganizationMode::HierarchicalHardlinkHierarchy;
+    hier_args.shared.models_dir = Some(no_models);
     run_organize_all(&hier_args).expect("organize-all hierarchy");
 
     let h_in_b = h_loc_b.join("photos");

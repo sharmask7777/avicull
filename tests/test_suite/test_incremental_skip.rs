@@ -11,12 +11,10 @@
 
 use crate::common::make_test_organize_args;
 use avicull::catalog::CATALOG_FILES_DIR;
-use avicull::cli::OrganizeAllArgs;
 use avicull::organizer::{run_organize, run_organize_all};
 use avicull::scanner::probe::{
     compute_directory_signature, probe_directory_change_status, ChangeReason, DirectoryProbeResult,
 };
-use avicull::types::OrganizationMode;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::tempdir;
@@ -225,25 +223,8 @@ fn test_organize_all_skips_unchanged_directories() {
     fs::write(trip_a.join("photoA.jpg"), b"fake_jpeg_a").expect("write photoA");
     fs::write(trip_b.join("photoB.jpg"), b"fake_jpeg_b").expect("write photoB");
 
-    let all_args = OrganizeAllArgs {
-        input: root.clone(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.clone(), None);
+    all_args.shared.verbose = true;
 
     // First invocation: organizes both child directories and parent rollup
     run_organize_all(&all_args).expect("first run_organize_all");

@@ -167,14 +167,15 @@ fn run_scan(args: &ScanArgs) -> Result<()> {
 fn run_relink(args: &RelinkArgs) -> Result<()> {
     println!("== avicull relink ==");
     let output_dir = args
+        .io
         .output
         .clone()
-        .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+        .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
         .unwrap_or_else(|| PathBuf::from("birds_hierarchy"));
     let (db_path, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         Some(OrganizationMode::HierarchicalHardlinkHierarchy),
     )?;
     let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
@@ -230,9 +231,9 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
 fn run_clean(args: &CleanArgs) -> Result<()> {
     println!("== avicull clean ==");
     let (db_path, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
@@ -247,9 +248,9 @@ fn run_clean(args: &CleanArgs) -> Result<()> {
 /// unrecognised formats fall back to JSON.
 fn run_report(args: &ReportArgs) -> Result<()> {
     let (_, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let run_id = match &args.run_id {
@@ -425,9 +426,9 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
     println!("== avicull correct ==");
 
     let (db_path, db) = open_existing_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         args.mode,
     )?;
 
@@ -435,7 +436,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
         m
     } else if let Ok(Some(m)) = db.get_latest_run_mode() {
         m
-    } else if args.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
+    } else if args.io.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
         OrganizationMode::HierarchicalHardlinkHierarchy
     } else {
         OrganizationMode::InPlace
@@ -443,11 +444,13 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
 
     let operating_root = match mode {
         OrganizationMode::HierarchicalHardlinkHierarchy => args
+            .io
             .output
             .clone()
-            .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+            .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
         OrganizationMode::InPlace | OrganizationMode::InPlaceRename => args
+            .io
             .input
             .clone()
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
@@ -459,7 +462,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             &operating_root,
             mode,
             &args.file,
-            args.input.as_deref(),
+            args.io.input.as_deref(),
             args.propagate_burst,
         )?
     } else {
@@ -470,7 +473,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             &args.file,
             &args.category,
             &args.species,
-            args.input.as_deref(),
+            args.io.input.as_deref(),
             args.propagate_burst,
         )?
     };
@@ -501,9 +504,9 @@ fn run_location(args: LocationArgs) -> Result<()> {
     println!("== avicull location ==");
 
     let (db_path, db) = open_existing_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let _ = confirm_location(&db, &db_path, args)?;

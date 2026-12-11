@@ -1187,7 +1187,11 @@ pub fn project_legacy_catalog(
 ///
 /// # Errors
 /// Returns an error if the manifest database cannot be located or catalog emission fails.
-pub fn render_catalog_standalone(args: &crate::types::RenderCatalogArgs) -> Result<PathBuf> {
+pub fn render_catalog_standalone<'a>(
+    args: impl Into<std::borrow::Cow<'a, crate::types::RenderCatalogConfig>>,
+) -> Result<PathBuf> {
+    let args = args.into();
+    let args = args.as_ref();
     let db_path = if args.input.is_file() {
         args.input.clone()
     } else {

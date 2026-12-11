@@ -157,7 +157,7 @@ fn test_update_region_cache_flag_parses() {
     let avicull::cli::Commands::Organize(args) = cli.command else {
         panic!("expected Organize subcommand");
     };
-    assert!(args.update_region_cache);
+    assert!(args.shared.update_region_cache);
 }
 
 #[test]
@@ -168,27 +168,11 @@ fn test_update_region_cache_flag_defaults_false_and_propagates() {
     let avicull::cli::Commands::Organize(args) = cli.command else {
         panic!("expected Organize subcommand");
     };
-    assert!(!args.update_region_cache);
+    assert!(!args.shared.update_region_cache);
 
-    let batch = avicull::cli::OrganizeAllArgs {
-        input: std::path::PathBuf::from("."),
-        output: None,
-        no_parent_catalog: false,
-        mode: avicull::types::OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: None,
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: true,
-    };
+    let mut batch = crate::common::make_test_organize_all_args(std::path::PathBuf::from("."), None);
+    batch.shared.threads = None;
+    batch.shared.update_region_cache = true;
     let child = avicull::organizer::batch::build_child_organize_args(Path::new("trip"), &batch);
     assert!(child.update_region_cache);
     let parent = avicull::organizer::batch::build_parent_organize_args(&batch);
@@ -283,18 +267,18 @@ fn test_forced_refresh_returns_all_regions_from_cached_bundles() {
     assert_eq!(capped.len(), avicull::classifier::REGION_FETCH_MAX_PER_RUN);
 }
 
-fn default_args() -> avicull::cli::OrganizeArgs {
+fn default_args() -> avicull::types::OrganizeConfig {
     forced_args_with(false)
 }
 
-fn forced_args() -> avicull::cli::OrganizeArgs {
+fn forced_args() -> avicull::types::OrganizeConfig {
     forced_args_with(true)
 }
 
-fn forced_args_with(update_region_cache: bool) -> avicull::cli::OrganizeArgs {
+fn forced_args_with(update_region_cache: bool) -> avicull::types::OrganizeConfig {
     let mut args = make_test_organize_args(PathBuf::from("."), None, PathBuf::new());
-    args.update_region_cache = update_region_cache;
-    args
+    args.shared.update_region_cache = update_region_cache;
+    (&args).into()
 }
 
 #[test]

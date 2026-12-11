@@ -8,7 +8,7 @@ fn test_organize_args_verbose_flag() {
     // Default is false
     let cli_default = Cli::parse_from(["avicull", "organize", "--input", "test_input"]);
     if let Commands::Organize(args) = cli_default.command {
-        assert!(!args.verbose, "verbose should default to false");
+        assert!(!args.shared.verbose, "verbose should default to false");
     } else {
         panic!("Expected Commands::Organize");
     }
@@ -16,7 +16,7 @@ fn test_organize_args_verbose_flag() {
     // Long flag --verbose
     let cli_long = Cli::parse_from(["avicull", "organize", "--input", "test_input", "--verbose"]);
     if let Commands::Organize(args) = cli_long.command {
-        assert!(args.verbose, "--verbose should set verbose to true");
+        assert!(args.shared.verbose, "--verbose should set verbose to true");
     } else {
         panic!("Expected Commands::Organize");
     }
@@ -24,7 +24,7 @@ fn test_organize_args_verbose_flag() {
     // Short flag -v
     let cli_short = Cli::parse_from(["avicull", "organize", "--input", "test_input", "-v"]);
     if let Commands::Organize(args) = cli_short.command {
-        assert!(args.verbose, "-v should set verbose to true");
+        assert!(args.shared.verbose, "-v should set verbose to true");
     } else {
         panic!("Expected Commands::Organize");
     }

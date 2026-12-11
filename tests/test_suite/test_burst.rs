@@ -174,15 +174,15 @@ fn test_burst_consensus_fallback_when_winner_not_in_frame_posteriors() {
         bbox_norm: None,
         embedding: embedding.clone(),
         top_predictions: vec![SpeciesPrediction {
-            taxon_id: "noisy1".to_string(),
-            common_name: "Unknown".to_string(),
-            folder_slug: "Unknown".to_string(),
-            scientific_name: "Unknown sp".to_string(),
+            taxon_id: "mallar3".to_string(),
+            common_name: "Mallard".to_string(),
+            folder_slug: "Mallard".to_string(),
+            scientific_name: "Anas platyrhynchos".to_string(),
             visual_prob: 0.30,
             geo_prior: 1.0,
             combined_score: 0.30,
         }],
-        posteriors: vec![("noisy1".to_string(), 0.30)], // chukar1 is completely absent
+        posteriors: vec![("mallar3".to_string(), 0.30)], // chukar1 is completely absent
     });
 
     let decisions = smooth_burst_consensus(&items, 3000, 0.80, ConfidenceMode::PerFrame, 0.65);

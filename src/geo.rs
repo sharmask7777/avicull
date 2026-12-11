@@ -14,13 +14,13 @@
 //!    Resolves location names from trip folder directory structures (e.g. `Pictures/2024-05-Bharatpur/`) by fuzzy matching
 //!    against an embedded gazetteer of birding hotspots (IBAs) or custom `locations.toml` mappings.
 //! 4. **CLI Fallback Coordinates**:
-//!    Applies user-specified default coordinates (`--default-location`).
+//!    Applies user-specified default coordinates (`--default-lat` / `--default-lon`).
 //!
 //! ## macOS FileProvider / iCloud Drive Dataless File Protection
 //!
 //! To prevent triggering accidental, network-heavy downloads of cloud-evicted files during fast directory scans,
-//! [`is_dataless_file`] inspects BSD file flags for Darwin `SF_DATALESS` (`0x40000000`). If set, files are
-//! never opened for EXIF parsing; instead, filesystem mtime is extracted via `symlink_metadata`.
+//! [`is_dataless_file`] (re-exported from [`crate::types`]) inspects BSD file flags for Darwin [`SF_DATALESS`].
+//! If set, files are never opened for EXIF parsing; instead, filesystem mtime is extracted via `symlink_metadata`.
 
 use crate::types::{AssetBundle, GpsCoordinate, LocationSource};
 use anyhow::Result;
@@ -30,7 +30,9 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::BufReader;
-use std::path::Path;
+use std::path::{Component, Path};
+
+pub use crate::types::{is_dataless_file, SF_DATALESS};
 
 #[derive(Debug, Deserialize)]
 struct TomlLocation {
@@ -38,22 +40,29 @@ struct TomlLocation {
     lon: f64,
 }
 
-/// Checks if a file is an unhydrated dataless fault on macOS FileProvider.
-/// Returns true if Darwin `SF_DATALESS` (`0x40000000`) is set on `st_flags`.
-pub fn is_dataless_file(path: &Path) -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::darwin::fs::MetadataExt;
-        const SF_DATALESS: u32 = 0x4000_0000;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            return (meta.st_flags() & SF_DATALESS) != 0;
-        }
-    }
-    let _ = path;
-    false
+/// Validates that `(lat, lon)` are finite WGS84 coordinates with $|\text{lat}| \le 90^\circ$ and $|\text{lon}| \le 180^\circ$.
+#[must_use]
+fn is_valid_wgs84(lat: f64, lon: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
 }
 
-/// Extracts EXIF GPS and timestamp from an image file if available.
+/// Extracts EXIF GPS coordinates and capture timestamp from an image file if available.
+///
+/// Honors macOS dataless file protection via [`is_dataless_file`]: cloud-evicted placeholders
+/// are never opened, falling back to `symlink_metadata` modification time. Otherwise parses EXIF
+/// tags via `nom-exif` with a `kamadak-exif` fallback, validating WGS84 bounds
+/// ($|\text{lat}| \le 90^\circ$, $|\text{lon}| \le 180^\circ$) and falling back to file `mtime`
+/// when EXIF timestamps are absent.
+///
+/// # Arguments
+/// * `path` - Filesystem path to the image file to inspect.
+///
+/// # Returns
+/// A tuple `(gps_coords, capture_timestamp_ms)` where either component is `None` if unavailable
+/// or out of bounds.
 pub fn extract_exif_metadata(path: &Path) -> (Option<GpsCoordinate>, Option<i64>) {
     if is_dataless_file(path) {
         // File is a dataless fault in Apple FileProvider.
@@ -107,11 +116,13 @@ pub fn extract_exif_metadata(path: &Path) -> (Option<GpsCoordinate>, Option<i64>
             }
 
             if let (Some(la), Some(lo)) = (lat, lon) {
-                coords = Some(GpsCoordinate {
-                    latitude: la,
-                    longitude: lo,
-                    source: LocationSource::ExifGps,
-                });
+                if is_valid_wgs84(la, lo) {
+                    coords = Some(GpsCoordinate {
+                        latitude: la,
+                        longitude: lo,
+                        source: LocationSource::ExifGps,
+                    });
+                }
             }
         }
     }
@@ -135,14 +146,20 @@ pub fn extract_exif_metadata(path: &Path) -> (Option<GpsCoordinate>, Option<i64>
                         (lat_field, lat_ref, lon_field, lon_ref)
                     {
                         if let (Some(la), Some(lo)) = (
-                            parse_kamadak_dms(&la_f.value, &la_r.display_value().to_string()),
-                            parse_kamadak_dms(&lo_f.value, &lo_r.display_value().to_string()),
+                            parse_kamadak_dms(&la_f.value, &la_r.display_value().to_string(), 90.0),
+                            parse_kamadak_dms(
+                                &lo_f.value,
+                                &lo_r.display_value().to_string(),
+                                180.0,
+                            ),
                         ) {
-                            coords = Some(GpsCoordinate {
-                                latitude: la,
-                                longitude: lo,
-                                source: LocationSource::ExifGps,
-                            });
+                            if is_valid_wgs84(la, lo) {
+                                coords = Some(GpsCoordinate {
+                                    latitude: la,
+                                    longitude: lo,
+                                    source: LocationSource::ExifGps,
+                                });
+                            }
                         }
                     }
                 }
@@ -179,7 +196,9 @@ pub fn extract_exif_metadata(path: &Path) -> (Option<GpsCoordinate>, Option<i64>
     (coords, timestamp_ms)
 }
 
-fn parse_kamadak_dms(val: &exif::Value, ref_str: &str) -> Option<f64> {
+/// Converts a `kamadak-exif` rational DMS triple and cardinal reference into signed decimal degrees,
+/// validating finite bounds within `[-max_abs, max_abs]`.
+fn parse_kamadak_dms(val: &exif::Value, ref_str: &str, max_abs: f64) -> Option<f64> {
     if let exif::Value::Rational(rationals) = val {
         if rationals.len() >= 3 {
             if rationals[0].denom == 0 || rationals[1].denom == 0 || rationals[2].denom == 0 {
@@ -189,10 +208,11 @@ fn parse_kamadak_dms(val: &exif::Value, ref_str: &str) -> Option<f64> {
             let min = f64::from(rationals[1].num) / f64::from(rationals[1].denom);
             let sec = f64::from(rationals[2].num) / f64::from(rationals[2].denom);
             let mut dec = deg + min / 60.0 + sec / 3600.0;
-            if ref_str.starts_with('S') || ref_str.starts_with('W') {
+            let ref_upper = ref_str.trim().to_ascii_uppercase();
+            if ref_upper.starts_with('S') || ref_upper.starts_with('W') {
                 dec = -dec;
             }
-            if dec.is_finite() && (-180.0..=180.0).contains(&dec) {
+            if dec.is_finite() && (-max_abs..=max_abs).contains(&dec) {
                 return Some(dec);
             }
         }
@@ -208,12 +228,30 @@ fn tokenize_folder_name(name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Loads a `locations.toml` file into a map of keyword -> (lat, lon).
+/// Loads a `locations.toml` file mapping keyword tables to `(latitude, longitude)` pairs.
+///
+/// # Arguments
+/// * `path` - Filesystem path to the TOML location mappings file.
+///
+/// # Returns
+/// A lowercase keyword map of `(lat, lon)` coordinate tuples.
+///
+/// # Errors
+/// Returns an error if `path` cannot be read, contains invalid TOML syntax, or defines
+/// non-finite / out-of-range WGS84 coordinates.
 pub fn load_locations_toml(path: &Path) -> Result<HashMap<String, (f64, f64)>> {
     let content = fs::read_to_string(path)?;
     let parsed: HashMap<String, TomlLocation> = toml::from_str(&content)?;
     let mut map = HashMap::new();
     for (k, v) in parsed {
+        if !is_valid_wgs84(v.lat, v.lon) {
+            anyhow::bail!(
+                "Invalid WGS84 coordinates for '{k}' in '{}': ({}, {})",
+                path.display(),
+                v.lat,
+                v.lon
+            );
+        }
         map.insert(k.to_lowercase(), (v.lat, v.lon));
     }
     Ok(map)
@@ -222,12 +260,14 @@ pub fn load_locations_toml(path: &Path) -> Result<HashMap<String, (f64, f64)>> {
 /// Extracts missing EXIF GPS and timestamps across bundles in parallel via Rayon.
 fn extract_missing_exif_in_parallel(bundles: &mut [AssetBundle]) {
     bundles.par_iter_mut().for_each(|bundle| {
-        if bundle.capture_timestamp_ms.is_none() {
+        if bundle.gps_coords.is_none() || bundle.capture_timestamp_ms.is_none() {
             let (gps, ts) = extract_exif_metadata(&bundle.primary_image);
             if bundle.gps_coords.is_none() {
                 bundle.gps_coords = gps;
             }
-            bundle.capture_timestamp_ms = ts;
+            if bundle.capture_timestamp_ms.is_none() {
+                bundle.capture_timestamp_ms = ts;
+            }
 
             if bundle.gps_coords.is_none() || bundle.capture_timestamp_ms.is_none() {
                 for comp in &bundle.companion_images {
@@ -281,6 +321,39 @@ fn compute_trip_gps_medians(bundles: &[AssetBundle]) -> HashMap<String, (f64, f6
     trip_gps_medians
 }
 
+/// Extracts sanitized directory tokens from `path`, skipping OS account/mount prefixes
+/// (`Users/<name>`, `home/<name>`, `Volumes/<vol>`) and any trailing file component.
+fn extract_safe_directory_tokens(path: &Path) -> Vec<String> {
+    let mut raw_components: Vec<String> = path
+        .components()
+        .filter_map(|comp| match comp {
+            Component::Normal(os_str) => os_str.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect();
+
+    if let Some(last) = raw_components.last() {
+        if path.extension().is_some()
+            || crate::location::path_parser::is_structural_noise_token(last)
+        {
+            raw_components.pop();
+        }
+    }
+
+    let skip_prefix_count = match raw_components.first().map(|s| s.to_lowercase()).as_deref() {
+        Some("users" | "home" | "volumes") if raw_components.len() >= 2 => 2,
+        _ => 0,
+    };
+
+    let mut tokens = Vec::new();
+    for comp in raw_components.iter().skip(skip_prefix_count) {
+        if !crate::location::path_parser::is_structural_noise_token(comp) {
+            tokens.extend(tokenize_folder_name(comp));
+        }
+    }
+    tokens
+}
+
 /// Attempts to resolve location coordinates for a bundle from TOML mappings or embedded gazetteer.
 fn resolve_bundle_gazetteer_coords(
     bundle: &AssetBundle,
@@ -296,10 +369,14 @@ fn resolve_bundle_gazetteer_coords(
             candidate_tokens.push(t);
         }
     }
-    let mut tokens = tokenize_folder_name(&bundle.trip_folder_name);
-    for comp in bundle.primary_image.components() {
-        tokens.extend(tokenize_folder_name(&comp.as_os_str().to_string_lossy()));
+
+    let mut tokens = Vec::new();
+    let trip_lower = bundle.trip_folder_name.to_lowercase();
+    if !trip_lower.is_empty() {
+        tokens.push(trip_lower);
     }
+    tokens.extend(tokenize_folder_name(&bundle.trip_folder_name));
+    tokens.extend(extract_safe_directory_tokens(&bundle.primary_image));
 
     // Check toml mapping
     if let Some(map) = toml_map {
@@ -326,7 +403,7 @@ fn resolve_bundle_gazetteer_coords(
             }
         }
         for token in &tokens {
-            if token.len() >= 3 {
+            if token.len() >= 3 && !crate::location::path_parser::is_structural_noise_token(token) {
                 let matches = engine.search(token, 1);
                 if let Some((entry, score)) = matches.into_iter().next() {
                     if score >= 0.60 {
@@ -340,11 +417,23 @@ fn resolve_bundle_gazetteer_coords(
     None
 }
 
-/// Resolves locations across all bundles adhering to the 4 priorities:
-/// 1. EXIF GPS
-/// 2. Sibling EXIF propagation (median GPS within same trip folder)
-/// 3. Trip folder name gazetteer (TOML mapping or built-in IBA table)
+/// Resolves locations across all bundles adhering to the 4-tier provenance cascade:
+/// 1. Direct EXIF GPS (primary or companion images)
+/// 2. Sibling EXIF propagation (median GPS within the same trip folder)
+/// 3. Trip folder name gazetteer (explicit `locations.toml` mapping or embedded IBA table)
 /// 4. Fallback CLI default coordinates
+///
+/// # Arguments
+/// * `bundles` - Mutable slice of discovered [`AssetBundle`] records to populate with coordinates.
+/// * `locations_toml_path` - Optional path to a user-supplied `locations.toml` mapping file.
+/// * `default_coords` - Optional `(latitude, longitude)` fallback coordinates for remaining bundles.
+///
+/// # Returns
+/// `Ok(())` once location resolution completes across all bundles.
+///
+/// # Errors
+/// Returns an error if `locations_toml_path` is provided (`Some`) and cannot be read, parsed,
+/// or contains invalid WGS84 coordinates.
 pub fn resolve_locations(
     bundles: &mut [AssetBundle],
     locations_toml_path: Option<&Path>,
@@ -368,7 +457,7 @@ pub fn resolve_locations(
     }
 
     // 3. Match trip folder candidate tokens against locations.toml and embedded gazetteer
-    let toml_map = locations_toml_path.and_then(|p| load_locations_toml(p).ok());
+    let toml_map = locations_toml_path.map(load_locations_toml).transpose()?;
     let gazetteer_engine = crate::location::gazetteer::GazetteerEngine::load_embedded().ok();
 
     for bundle in bundles.iter_mut() {

@@ -5,7 +5,7 @@
 //! Node.js inline script execution helpers for all modules under `tests/test_suite/`.
 
 use avicull::catalog::CatalogItem;
-use avicull::cli::{OrganizeArgs, ReclassifyMode};
+use avicull::cli::{OrganizeAllArgs, OrganizeArgs, ReclassifyMode, SharedOrganizeOptions};
 use avicull::types::{AssetBundle, AssetCategory, OrganizationMode, ReviewState, RoutingTier};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -78,24 +78,59 @@ pub fn make_test_organize_args(
         dry_run: false,
         force: false,
         reclassify: false,
-        reclassify_mode: ReclassifyMode::Fast,
         view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
         burst_window_ms: 3000,
         confidence_mode: "burst-consensus".to_string(),
         mode: OrganizationMode::InPlace,
         geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: (!models_dir.as_os_str().is_empty()).then_some(models_dir),
-        threads: Some(1),
         location: None,
-        no_prompt: true,
         max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
+        shared: SharedOrganizeOptions {
+            reclassify_mode: ReclassifyMode::Fast,
+            min_confidence: 0.65,
+            min_detect: 0.25,
+            locations_file: None,
+            default_lat: None,
+            default_lon: None,
+            models_dir: (!models_dir.as_os_str().is_empty()).then_some(models_dir),
+            threads: Some(1),
+            no_prompt: true,
+            verbose: false,
+            update_region_cache: false,
+        },
+    }
+}
+
+/// Constructs deterministic [`OrganizeAllArgs`] defaults for batch integration tests.
+///
+/// # Arguments
+/// * `input` - Root directory containing trip subdirectories.
+/// * `output` - Optional destination hierarchy root.
+///
+/// # Returns
+/// A populated [`OrganizeAllArgs`] configured with `--no-prompt`, `InPlace`, `Fast` reclassify,
+/// and single-threaded execution.
+pub fn make_test_organize_all_args(input: PathBuf, output: Option<PathBuf>) -> OrganizeAllArgs {
+    OrganizeAllArgs {
+        input,
+        output,
+        no_parent_catalog: false,
+        mode: OrganizationMode::InPlace,
+        force: false,
+        view_only: false,
+        shared: SharedOrganizeOptions {
+            reclassify_mode: ReclassifyMode::Fast,
+            min_confidence: 0.65,
+            min_detect: 0.25,
+            locations_file: None,
+            default_lat: None,
+            default_lon: None,
+            models_dir: None,
+            threads: Some(1),
+            no_prompt: true,
+            verbose: false,
+            update_region_cache: false,
+        },
     }
 }
 
