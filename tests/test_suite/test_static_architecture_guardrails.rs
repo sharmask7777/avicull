@@ -526,6 +526,46 @@ fn collect_rs_files_recursive(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// Scans test source lines for process-wide env mutations or direct writes to repo `fixtures/`.
+fn find_hermeticity_violations(src: &str) -> Vec<(usize, String)> {
+    const BANNED_ENV_PATTERNS: [&str; 4] = [
+        concat!("std::env::", "set_var"),
+        concat!("std::env::", "remove_var"),
+        concat!("env::", "set_var"),
+        concat!("env::", "remove_var"),
+    ];
+    const BANNED_FIXTURE_PATTERNS: [&str; 3] = [
+        concat!(".join(\"", "fixtures"),
+        concat!("Path::new(\"", "fixtures"),
+        concat!("PathBuf::from(\"", "fixtures"),
+    ];
+
+    let mut violations = Vec::new();
+    for (idx, raw_line) in src.lines().enumerate() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        if BANNED_ENV_PATTERNS.iter().any(|pat| trimmed.contains(pat)) {
+            violations.push((
+                idx + 1,
+                "never mutate process-wide env (`set_var`/`remove_var`); use Command::env/env_remove in a subprocess instead.".to_string(),
+            ));
+        }
+        if BANNED_FIXTURE_PATTERNS
+            .iter()
+            .any(|pat| trimmed.contains(pat))
+        {
+            violations.push((
+                idx + 1,
+                "never write directly to repo `fixtures/`; write to `tempfile::tempdir()` instead."
+                    .to_string(),
+            ));
+        }
+    }
+    violations
+}
+
 #[test]
 fn test_guardrail_test_suite_hermetic_isolation() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -534,56 +574,35 @@ fn test_guardrail_test_suite_hermetic_isolation() {
     collect_rs_files_recursive(&suite_dir, &mut rs_files);
 
     for path in rs_files {
-        let is_self_guardrail_file = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .is_some_and(|name| name == "test_static_architecture_guardrails.rs");
-
         let content = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-
-        let mut in_self_guardrail_fn = false;
-        let mut brace_depth = 0usize;
-
-        for (idx, raw_line) in content.lines().enumerate() {
-            let trimmed = raw_line.trim();
-            if is_self_guardrail_file {
-                if trimmed.starts_with("fn test_guardrail_test_suite_hermetic_isolation(") {
-                    in_self_guardrail_fn = true;
-                    brace_depth = 0;
-                }
-                if in_self_guardrail_fn {
-                    brace_depth += raw_line.matches('{').count();
-                    brace_depth = brace_depth.saturating_sub(raw_line.matches('}').count());
-                    if brace_depth == 0 && raw_line.contains('}') {
-                        in_self_guardrail_fn = false;
-                    }
-                    continue;
-                }
-            }
-
-            if trimmed.starts_with("//") {
-                continue;
-            }
-            assert!(
-                !trimmed.contains("std::env::set_var")
-                    && !trimmed.contains("std::env::remove_var")
-                    && !trimmed.contains("env::set_var")
-                    && !trimmed.contains("env::remove_var"),
-                "Test isolation violation in {}:{}: never mutate process-wide env (`set_var`/`remove_var`); use Command::env/env_remove in a subprocess instead.",
-                path.display(),
-                idx + 1
-            );
-            assert!(
-                !trimmed.contains(".join(\"fixtures\"")
-                    && !trimmed.contains("Path::new(\"fixtures\"")
-                    && !trimmed.contains("PathBuf::from(\"fixtures\""),
-                "Test isolation violation in {}:{}: never write directly to repo `fixtures/`; write to `tempfile::tempdir()` instead.",
-                path.display(),
-                idx + 1
-            );
-        }
+        let violations = find_hermeticity_violations(&content);
+        assert!(
+            violations.is_empty(),
+            "Test isolation violation(s) in {}: {violations:?}",
+            path.display()
+        );
     }
+}
+
+#[test]
+fn test_guardrail_hermetic_isolation_catches_synthetic_violations() {
+    let sample = [
+        concat!("let _ = std::env::", "set_var(\"EBIRD_API_KEY\", \"abc\");"),
+        concat!("let _ = env::", "remove_var(\"EBIRD_API_KEY\");"),
+        concat!(
+            "let _ = root.join(\"",
+            "fixtures/test_taxa_catalog.html\");"
+        ),
+        concat!("let _ = Path::new(\"", "fixtures/foo.html\");"),
+        concat!("let _ = PathBuf::from(\"", "fixtures\");"),
+        "// Path::new(\"fixtures/comment_ignored.html\")",
+    ]
+    .join("\n");
+
+    let violations = find_hermeticity_violations(&sample);
+    let lines: Vec<usize> = violations.iter().map(|(line, _)| *line).collect();
+    assert_eq!(lines, vec![1, 2, 3, 4, 5]);
 }
 
 #[test]
