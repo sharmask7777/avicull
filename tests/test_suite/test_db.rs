@@ -1016,3 +1016,48 @@ fn test_db_persists_human_validated_state() {
     assert_eq!(b_override, 1);
     assert_eq!(b_tier, "ConfirmedSpecies");
 }
+
+#[test]
+fn test_db_backfills_unlinked_hardlink_operations_on_open() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("backfill_manifest.sqlite");
+
+    {
+        let db = ManifestDb::open_or_create(&db_path).unwrap();
+        db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+        let mut bundle = dummy_bundle();
+        bundle.bundle_id = "b1".to_string();
+        bundle.source_inode = 12345;
+        bundle.original_stem = "1X7A0498".to_string();
+
+        let mut decision = dummy_decision();
+        decision.bundle_id = "b1".to_string();
+
+        db.record_bundle("run1", &bundle, &decision).unwrap();
+    }
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute(
+            "INSERT INTO hardlink_operations (run_id, bundle_id, source_path, dest_path, source_inode, status, operation_type, executed_at)
+             VALUES ('run1', NULL, '/photos/Trips/1X7A0498.CR3', '/photos/By_Species/1X7A0498.CR3', 12345, 'linked', 'hardlink', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hardlink_operations (run_id, bundle_id, source_path, dest_path, source_inode, status, operation_type, executed_at)
+             VALUES ('run1', '', '/photos/Trips/1X7A0498_Needs_Review_Sparrow.CR3', '/photos/By_Species/1X7A0498_Needs_Review_Sparrow.CR3', 0, 'renamed', 'in_place_rename', '2026-01-01T00:00:01Z')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let ops = db.get_bundle_operations("b1").unwrap();
+    assert_eq!(ops.len(), 2);
+    assert!(ops.iter().all(|op| op.bundle_id == "b1"));
+    assert_eq!(ops[0].source_inode, 12345);
+    assert_eq!(ops[1].source_inode, 0);
+}

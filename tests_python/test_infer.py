@@ -1013,6 +1013,42 @@ class TestOfflineModelLoading(unittest.TestCase):
             # Post-condition: offline mode is re-asserted
             self.assertEqual(os.environ.get("HF_HUB_OFFLINE"), "1")
 
+    def test_refine_multi_detection_crop_picks_higher_bioclip_peak(self):
+        from PIL import Image
+
+        from scripts.infer import AvianInferenceEngine
+
+        cls = AvianInferenceEngine.__new__(AvianInferenceEngine)
+        img = Image.new("RGB", (100, 100), color=(0, 0, 0))
+        base_crop = Image.new("RGB", (20, 20), color=(1, 1, 1))
+        better_crop = Image.new("RGB", (20, 20), color=(2, 2, 2))
+        base_sims = torch.tensor([0.30, 0.20])
+        better_sims = torch.tensor([0.65, 0.10])
+        base_emb = torch.tensor([1.0, 0.0])
+        better_emb = torch.tensor([0.0, 1.0])
+
+        detections = [
+            {"confidence": 0.90, "bbox_xyxy": [10, 10, 40, 40], "class_id": 0},
+            {"confidence": 0.70, "bbox_xyxy": [50, 50, 80, 80], "class_id": 0},
+            {"confidence": 0.60, "bbox_xyxy": [1, 2], "class_id": 0},
+        ]
+
+        with patch.object(
+            cls,
+            "_evaluate_detected_crop",
+            side_effect=[
+                (base_crop, base_emb, base_sims),
+                (better_crop, better_emb, better_sims),
+            ],
+        ):
+            out_crop, out_conf, out_emb, out_sims = cls._refine_multi_detection_crop(
+                img, base_crop, 0.90, base_emb, base_sims, detections, 0.25
+            )
+            self.assertEqual(out_crop, better_crop)
+            self.assertEqual(out_conf, 0.70)
+            self.assertTrue(torch.equal(out_emb, better_emb))
+            self.assertTrue(torch.equal(out_sims, better_sims))
+
 
 if __name__ == "__main__":
     unittest.main()
