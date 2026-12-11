@@ -1493,10 +1493,10 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
         <svg width="15" height="15" fill="currentColor" viewBox="0 0 20 20" style="vertical-align: middle; margin-right: 4px;"><path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"/><path fill-rule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm9.707 5.707a1 1 0 00-1.414-1.414L9 12.586l-1.293-1.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
         Review your classifications
       </button>
-      <button class="btn btn-secondary" id="btnCopyBatchScript" onclick="copyBatchScript()" title="Copy bash script for all queued mislabel corrections to clipboard">
+      <button class="btn btn-secondary" id="btnCopyBatchScript" onclick="copyBatchScript()" title="Copy bash script for all queued mislabel corrections to clipboard. You must run this script in your terminal to sync the SQLite manifest, relink/rename files, and regenerate the catalog.">
         Copy Batch Script (<span id="batchCountCopy">0</span>)
       </button>
-      <button class="btn btn-secondary" id="btnDownloadBatch" onclick="downloadBatchScript()" title="Download bash script for all queued mislabel corrections">
+      <button class="btn btn-secondary" id="btnDownloadBatch" onclick="downloadBatchScript()" title="Download apply_corrections.sh for all queued mislabel corrections. You must run this script in your terminal (bash apply_corrections.sh) to sync the SQLite manifest, relink/rename files, and regenerate the catalog.">
         <svg width="16" height="16" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm3.293-7.707a1 1 0 011.414 0L9 10.586V3a1 1 0 112 0v7.586l1.293-1.293a1 1 0 111.414 1.414l-3 3a1 1 0 01-1.414 0l-3-3a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
         Download apply_corrections.sh (<span id="batchCount">0</span>)
       </button>
@@ -3766,9 +3766,12 @@ fi
     navigator.clipboard.writeText(scriptContent).then(() => {{
       const btn = document.getElementById('btnCopyBatchScript');
       if (btn) {{
-        const orig = btn.textContent;
-        btn.textContent = "Copied!";
-        setTimeout(() => {{ btn.textContent = orig; }}, 1500);
+        const origHtml = btn.innerHTML;
+        btn.textContent = "Copied! Run in terminal";
+        setTimeout(() => {{
+          btn.innerHTML = origHtml;
+          updateBatchUI();
+        }}, 1500);
       }}
     }}).catch(() => {{
       alert("Batch Script: \n\n" + scriptContent);
