@@ -17,6 +17,7 @@ use crate::types::{
     is_known_bird_slug, is_known_botanical_slug, AssetBundle, AssetCategory, BundleDecision,
     Classification, OrganizationMode, RoutingTier,
 };
+use crate::ReviewState;
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashSet;
 use std::fs;
@@ -635,6 +636,101 @@ fn execute_bundle_inplace_rename(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
+fn resolve_target_bundles_for_action(
+    db: &ManifestDb,
+    file_query: &str,
+    propagate_burst: bool,
+    prompt_verb: &str,
+) -> Result<Vec<(BundleDecision, AssetBundle)>> {
+    let query_trim = file_query.trim();
+    if query_trim.is_empty() || query_trim == "./" || query_trim == ".\\" {
+        return Err(anyhow!(
+            "Photo query cannot be empty. Please specify an unambiguous file path or stem."
+        ));
+    }
+    let matched_bundles = db.find_candidate_bundle_entries_by_query(file_query)?;
+    let (target_dec, target_bundle) = select_target_bundle(file_query, matched_bundles)?;
+
+    let burst_members: Vec<(BundleDecision, AssetBundle)> =
+        if let Some(ref b_id) = target_dec.burst_id {
+            let all_bundles = db.get_all_bundles(None)?;
+            all_bundles
+                .into_iter()
+                .filter(|(d, b)| {
+                    d.burst_id.as_deref() == Some(b_id)
+                        && b.trip_folder_name == target_bundle.trip_folder_name
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+    let mut should_propagate = propagate_burst;
+    if burst_members.len() > 1 && !should_propagate && is_interactive_session() {
+        let b_id = target_dec.burst_id.as_deref().unwrap_or("burst");
+        print!(
+            "\nPhoto is part of a {}-photo burst ({}). {} entire burst? [y/N]: ",
+            burst_members.len(),
+            b_id,
+            prompt_verb
+        );
+        std::io::stdout().flush()?;
+        let mut input = String::new();
+        std::io::stdin().read_line(&mut input)?;
+        let trimmed = input.trim();
+        if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
+            should_propagate = true;
+        }
+    }
+
+    if should_propagate && burst_members.len() > 1 {
+        Ok(burst_members)
+    } else {
+        Ok(vec![(target_dec, target_bundle)])
+    }
+}
+
+fn finalize_bundle_action(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    input_root: Option<&Path>,
+    old_dirs_to_prune: std::collections::HashSet<PathBuf>,
+) {
+    if mode == OrganizationMode::HierarchicalHardlinkHierarchy && operating_root.exists() {
+        for old_dir in old_dirs_to_prune {
+            if old_dir != operating_root && old_dir.exists() {
+                let is_empty = fs::read_dir(&old_dir).is_ok_and(|mut i| i.next().is_none());
+                if is_empty {
+                    let _ = fs::remove_dir(&old_dir);
+                }
+                if let Some(parent) = old_dir.parent() {
+                    if parent != operating_root && parent.exists() {
+                        let is_parent_empty =
+                            fs::read_dir(parent).is_ok_and(|mut i| i.next().is_none());
+                        if is_parent_empty {
+                            let _ = fs::remove_dir(parent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if operating_root.exists() {
+        let trip_name = input_root
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str());
+        let _ = crate::organizer::regenerate_catalog_from_manifest(
+            db,
+            operating_root,
+            trip_name,
+            Some(mode),
+        );
+    }
+}
+
 /// Applies a direct manual classification correction for a single photo bundle or burst with an explicit category.
 ///
 /// Updates the bundle's classification, category, and routing tier in the SQLite manifest,
@@ -660,55 +756,8 @@ pub fn apply_bundle_correction_with_category(
     } else {
         operating_root
     };
-    let query_trim = file_query.trim();
-    if query_trim.is_empty() || query_trim == "./" || query_trim == ".\\" {
-        return Err(anyhow!(
-            "Photo query cannot be empty. Please specify an unambiguous file path or stem."
-        ));
-    }
-    let matched_bundles = db.find_candidate_bundle_entries_by_query(file_query)?;
-    let (target_dec, target_bundle) = select_target_bundle(file_query, matched_bundles)?;
-
-    // Identify burst members if the bundle is part of a multi-frame burst
-    let burst_members: Vec<(BundleDecision, AssetBundle)> =
-        if let Some(ref b_id) = target_dec.burst_id {
-            let all_bundles = db.get_all_bundles(None)?;
-            all_bundles
-                .into_iter()
-                .filter(|(d, b)| {
-                    d.burst_id.as_deref() == Some(b_id)
-                        && b.trip_folder_name == target_bundle.trip_folder_name
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-
-    let mut should_propagate = propagate_burst;
-    if burst_members.len() > 1 && !should_propagate {
-        let is_interactive = is_interactive_session();
-        if is_interactive {
-            let b_id = target_dec.burst_id.as_deref().unwrap_or("burst");
-            print!(
-                "\nPhoto is part of a {}-photo burst ({}). Reclassify entire burst? [y/N]: ",
-                burst_members.len(),
-                b_id
-            );
-            std::io::stdout().flush()?;
-            let mut input = String::new();
-            std::io::stdin().read_line(&mut input)?;
-            let trimmed = input.trim();
-            if trimmed.eq_ignore_ascii_case("y") || trimmed.eq_ignore_ascii_case("yes") {
-                should_propagate = true;
-            }
-        }
-    }
-
-    let bundles_to_update = if should_propagate && burst_members.len() > 1 {
-        burst_members
-    } else {
-        vec![(target_dec, target_bundle)]
-    };
+    let bundles_to_update =
+        resolve_target_bundles_for_action(db, file_query, propagate_burst, "Reclassify")?;
 
     let ClassificationResolution {
         normalized_category,
@@ -752,6 +801,7 @@ pub fn apply_bundle_correction_with_category(
 
     let storage_root = input_root.unwrap_or(operating_root);
     let storage_backend = detect_storage_backend(storage_root);
+    let canonical_operating_root = fs::canonicalize(operating_root).ok();
 
     for (mut decision, mut bundle) in bundles_to_update {
         if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
@@ -787,6 +837,7 @@ pub fn apply_bundle_correction_with_category(
         decision.routing_tier = routing_tier;
         decision.final_confidence = 1.0;
         decision.is_user_override = true;
+        decision.review_state = ReviewState::HumanCorrected;
 
         db.update_bundle_override_with_category(
             &bundle.bundle_id,
@@ -794,6 +845,7 @@ pub fn apply_bundle_correction_with_category(
             &target_slug,
             routing_tier,
             1.0,
+            ReviewState::HumanCorrected,
         )?;
 
         let ctx = RelocateContext {
@@ -825,38 +877,121 @@ pub fn apply_bundle_correction_with_category(
         results.push((decision, bundle));
     }
 
-    if mode == OrganizationMode::HierarchicalHardlinkHierarchy && operating_root.exists() {
-        for old_dir in old_dirs_to_prune {
-            if old_dir != operating_root && old_dir.exists() {
-                let is_empty = fs::read_dir(&old_dir).is_ok_and(|mut i| i.next().is_none());
-                if is_empty {
-                    let _ = fs::remove_dir(&old_dir);
+    finalize_bundle_action(db, operating_root, mode, input_root, old_dirs_to_prune);
+
+    Ok(results)
+}
+
+/// Validates a bundle's existing AI classification as human-approved (`ReviewState::HumanValidated`)
+/// without changing its species or category, promoting `NeedsReview` to `ConfirmedSpecies`
+/// while preserving `NoBirdDetected`.
+///
+/// # Arguments
+/// * `db` - Manifest database handle.
+/// * `operating_root` - Root directory for output or in-place operations.
+/// * `mode` - Active [`OrganizationMode`].
+/// * `file_query` - Unambiguous file path or stem query identifying the bundle.
+/// * `input_root` - Optional original input root for storage backend detection and catalog title.
+/// * `propagate_burst` - Whether to automatically propagate validation to all burst siblings.
+///
+/// # Returns
+/// A list of `(BundleDecision, AssetBundle)` pairs that were validated.
+///
+/// # Errors
+/// Returns an error if the query is empty/ambiguous, database updates fail, or filesystem
+/// relocation/renaming fails.
+pub fn apply_bundle_validation(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    file_query: &str,
+    input_root: Option<&Path>,
+    propagate_burst: bool,
+) -> Result<Vec<(BundleDecision, AssetBundle)>> {
+    let default_root = PathBuf::from(".");
+    let operating_root = if operating_root.as_os_str().is_empty() {
+        &default_root
+    } else {
+        operating_root
+    };
+    let bundles_to_update =
+        resolve_target_bundles_for_action(db, file_query, propagate_burst, "Validate")?;
+
+    let mut results = Vec::with_capacity(bundles_to_update.len());
+    let mut old_dirs_to_prune = std::collections::HashSet::new();
+
+    let storage_root = input_root.unwrap_or(operating_root);
+    let storage_backend = detect_storage_backend(storage_root);
+    let canonical_operating_root = fs::canonicalize(operating_root).ok();
+
+    for (mut decision, bundle) in bundles_to_update {
+        let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
+        let was_dataless = primary_locality
+            .as_ref()
+            .is_some_and(|loc| loc.is_dataless || !loc.pre_existing_local);
+
+        let new_tier = match decision.routing_tier {
+            RoutingTier::NeedsReview => RoutingTier::ConfirmedSpecies,
+            other => other,
+        };
+        decision.routing_tier = new_tier;
+        decision.review_state = ReviewState::HumanValidated;
+        decision.is_user_override = true;
+        decision.final_confidence = 1.0;
+
+        db.validate_bundle(&bundle.bundle_id, new_tier)?;
+
+        let normalized_category = decision.category().to_string();
+        let target_slug = decision.assigned_species_slug().to_string();
+
+        match mode {
+            OrganizationMode::HierarchicalHardlinkHierarchy => {
+                if operating_root.exists() {
+                    let target_dir = build_output_destination_path(
+                        operating_root,
+                        &normalized_category,
+                        &target_slug,
+                        new_tier,
+                    );
+                    fs::create_dir_all(&target_dir).with_context(|| {
+                        format!(
+                            "Failed to create target directory: {}",
+                            target_dir.display()
+                        )
+                    })?;
+                    let ctx = RelocateContext {
+                        target_dir: &target_dir,
+                        normalized_category: &normalized_category,
+                        operating_root,
+                        canonical_root: canonical_operating_root.as_deref(),
+                        db,
+                        storage_backend: storage_backend.as_ref(),
+                        was_dataless,
+                    };
+                    relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
                 }
-                if let Some(parent) = old_dir.parent() {
-                    if parent != operating_root && parent.exists() {
-                        let is_parent_empty =
-                            fs::read_dir(parent).is_ok_and(|mut i| i.next().is_none());
-                        if is_parent_empty {
-                            let _ = fs::remove_dir(parent);
-                        }
-                    }
+            }
+            OrganizationMode::InPlace => {}
+            OrganizationMode::InPlaceRename => {
+                if new_tier != RoutingTier::NoBirdDetected {
+                    let ctx = RelocateContext {
+                        target_dir: operating_root,
+                        normalized_category: &normalized_category,
+                        operating_root,
+                        canonical_root: canonical_operating_root.as_deref(),
+                        db,
+                        storage_backend: storage_backend.as_ref(),
+                        was_dataless,
+                    };
+                    execute_bundle_inplace_rename(&bundle, &target_slug, &ctx)?;
                 }
             }
         }
+
+        results.push((decision, bundle));
     }
 
-    // Regenerate catalog.html if catalog or output tree exists
-    if operating_root.exists() {
-        let trip_name = input_root
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str());
-        let _ = crate::organizer::regenerate_catalog_from_manifest(
-            db,
-            operating_root,
-            trip_name,
-            Some(mode),
-        );
-    }
+    finalize_bundle_action(db, operating_root, mode, input_root, old_dirs_to_prune);
 
     Ok(results)
 }

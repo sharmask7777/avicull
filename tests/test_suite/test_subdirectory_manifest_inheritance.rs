@@ -45,6 +45,7 @@ fn sample_bundle(subdir: &str, stem: &str) -> (BundleDecision, AssetBundle) {
         classification: avicull::types::Classification::from_slug("Indian_Peafowl"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     (decision, bundle)

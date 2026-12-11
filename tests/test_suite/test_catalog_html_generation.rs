@@ -28,6 +28,7 @@ fn make_card_item(species: &str, date: Option<&str>, location: Option<&str>) -> 
         subdirectory: None,
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     }
 }
 
@@ -51,6 +52,7 @@ fn item_with_subdir(subdir: &str) -> CatalogItem {
         subdirectory: Some(subdir.to_string()),
         top_predictions: vec![],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     }
 }
 
@@ -103,6 +105,7 @@ fn make_reclassify_item(
             },
         ],
         category: AssetCategory::Bird,
+        review_state: avicull::types::ReviewState::None,
     }
 }
 
@@ -878,5 +881,100 @@ console.log("RELATIVE PATH DISAMBIGUATION TEST PASSED");
     assert!(
         node_status.success(),
         "Node disambiguation test runner must succeed"
+    );
+}
+
+#[test]
+fn test_catalog_html_renders_review_pills_badges_and_validate_controls() {
+    let dir = tempdir().unwrap();
+    let mut item_needs_review =
+        make_reclassify_item("b_review", "img_review", "", "Indian Roller", 0.55);
+    item_needs_review.routing_tier = RoutingTier::NeedsReview;
+    item_needs_review.review_state = avicull::types::ReviewState::None;
+
+    let mut item_validated = make_reclassify_item("b_val", "img_val", "", "Painted Stork", 0.95);
+    item_validated.routing_tier = RoutingTier::ConfirmedSpecies;
+    item_validated.review_state = avicull::types::ReviewState::HumanValidated;
+
+    let mut item_corrected = make_reclassify_item("b_corr", "img_corr", "", "Black Ibis", 1.0);
+    item_corrected.routing_tier = RoutingTier::ConfirmedSpecies;
+    item_corrected.review_state = avicull::types::ReviewState::HumanCorrected;
+
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog(
+        "Review UI Test",
+        &[item_needs_review, item_validated, item_corrected],
+        OrganizationMode::InPlace,
+        &out,
+    )
+    .unwrap();
+
+    let html = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        html.contains(r#"data-filter="HumanValidated""#),
+        "HTML must contain HumanValidated filter pill"
+    );
+    assert!(
+        html.contains(r#"data-filter="HumanCorrected""#),
+        "HTML must contain HumanCorrected filter pill"
+    );
+    assert!(
+        html.contains(r#"id="pillValidatedCount">1</span>"#),
+        "HTML must render Human-Validated count"
+    );
+    assert!(
+        html.contains(r#"id="pillCorrectedCount">1</span>"#),
+        "HTML must render Human-Corrected count"
+    );
+    assert!(
+        html.contains("validateItem("),
+        "HTML must contain validateItem handler/button"
+    );
+    assert!(
+        html.contains("Mark Validated"),
+        "HTML must contain bulk Mark Validated button"
+    );
+}
+
+#[test]
+fn test_catalog_html_modal_z_index_above_floating_bars() {
+    let dir = tempdir().unwrap();
+    let item = make_reclassify_item("b_z", "img_z", "", "Indian Roller", 0.9);
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog("Z-Index Test", &[item], OrganizationMode::InPlace, &out).unwrap();
+
+    let html = std::fs::read_to_string(&out).unwrap();
+    let parse_z_index = |selector: &str| -> i32 {
+        let start = html
+            .find(selector)
+            .unwrap_or_else(|| panic!("Missing CSS selector {selector} in catalog.html"));
+        let block = &html[start..];
+        let end = block.find('}').expect("Unclosed CSS block");
+        let rule = &block[..end];
+        let z_pos = rule
+            .find("z-index:")
+            .unwrap_or_else(|| panic!("Missing z-index in {selector}"));
+        let after = &rule[z_pos + "z-index:".len()..];
+        let val_str = after
+            .split(';')
+            .next()
+            .expect("Missing semicolon after z-index")
+            .trim();
+        val_str
+            .parse::<i32>()
+            .unwrap_or_else(|e| panic!("Invalid z-index '{val_str}' in {selector}: {e}"))
+    };
+
+    let modal_backdrop = parse_z_index(".modal-backdrop");
+    let selection_bar = parse_z_index(".selection-bar");
+    let inspector_drawer = parse_z_index(".inspector-drawer");
+
+    assert!(
+        modal_backdrop > selection_bar,
+        ".modal-backdrop z-index ({modal_backdrop}) must be > .selection-bar ({selection_bar})"
+    );
+    assert!(
+        modal_backdrop > inspector_drawer,
+        ".modal-backdrop z-index ({modal_backdrop}) must be > .inspector-drawer ({inspector_drawer})"
     );
 }

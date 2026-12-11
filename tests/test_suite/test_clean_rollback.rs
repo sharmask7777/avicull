@@ -217,6 +217,7 @@ fn test_clean_hardlink_operations_unlinks_without_affecting_source() {
         classification: avicull::types::Classification::from_slug("Barn_Swallow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let db_path = avicull::resolve_manifest_db_path(None, Some(&output_dir), None, None);

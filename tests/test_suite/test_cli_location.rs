@@ -75,6 +75,7 @@ fn test_cli_location_subcommand_updates_sqlite_directory_location() -> Result<()
         routing_tier: avicull::types::RoutingTier::ConfirmedSpecies,
         top_predictions: vec![],
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundle(
@@ -140,6 +141,7 @@ fn test_cli_location_ambiguous_file_fails_with_choices_and_relative_path_disambi
         routing_tier: avicull::types::RoutingTier::ConfirmedSpecies,
         top_predictions: vec![],
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // First bundle in Trip_A

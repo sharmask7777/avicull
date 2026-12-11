@@ -100,6 +100,7 @@ fn test_db_was_dataless_schema_and_pending_failures() {
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // Record bundle with was_dataless = true

@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 const FIXTURE_PATH = `file://${path.resolve(__dirname, '../../fixtures/test_bird_catalog.html')}`;
@@ -605,6 +608,236 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
       // Verify closing with Escape key
       await page.keyboard.press('Escape');
       await expect(drawer).not.toHaveClass(/open/);
+    });
+  });
+
+  test.describe('Human Review State & Validate Flow', () => {
+    let tmpDir: string;
+    let catalogUrl: string;
+
+    test.beforeAll(() => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avicull-review-ui-'));
+      const dbDir = path.join(tmpDir, 'avicull_catalog_files');
+      fs.mkdirSync(dbDir, { recursive: true });
+      const dbPath = path.join(dbDir, 'manifest.sqlite');
+
+      const pyScript = `
+import sqlite3, json
+conn = sqlite3.connect(${JSON.stringify(dbPath)})
+conn.executescript("""
+CREATE TABLE IF NOT EXISTS runs (
+    run_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, completed_at INTEGER,
+    mode TEXT NOT NULL, input_root TEXT NOT NULL, output_root TEXT, status TEXT NOT NULL,
+    config_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS bundles (
+    bundle_id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    source_inode INTEGER NOT NULL,
+    trip_folder TEXT NOT NULL,
+    original_stem TEXT NOT NULL,
+    capture_timestamp_ms INTEGER,
+    lat REAL,
+    lon REAL,
+    location_source TEXT,
+    burst_id TEXT,
+    detection_conf REAL,
+    bbox_json TEXT,
+    assigned_species_slug TEXT NOT NULL,
+    frame_conf REAL NOT NULL,
+    final_conf REAL NOT NULL,
+    routing_tier TEXT NOT NULL,
+    top5_predictions_json TEXT NOT NULL,
+    bundle_json TEXT NOT NULL,
+    is_user_override INTEGER NOT NULL DEFAULT 0,
+    review_state TEXT NOT NULL DEFAULT 'none',
+    relative_path TEXT,
+    was_dataless INTEGER DEFAULT 0,
+    category TEXT NOT NULL DEFAULT 'No_Subject_Detected',
+    visual_embedding BLOB
+);
+CREATE TABLE IF NOT EXISTS bundle_thumbnails (
+    bundle_id TEXT PRIMARY KEY,
+    embedded_thumb_data_uri TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+""")
+conn.execute("INSERT INTO runs (run_id, started_at, completed_at, mode, input_root, status) VALUES ('r1', 1000, 1001, 'in-place', ?, 'completed')", (${JSON.stringify(tmpDir)},))
+rows = [
+    ('b_review', 101, 'IMG_0001', 'himalayan_monal', 'NeedsReview', 'Himalayan Monal', 'Lophophorus impejanus', 0.62, 'none', 'IMG_0001.JPG'),
+    ('b_corrected', 102, 'IMG_0002', 'kalij_pheasant', 'ConfirmedSpecies', 'Kalij Pheasant', 'Lophura leucomelanos', 1.0, 'human_corrected', 'IMG_0002.JPG'),
+    ('b_unreviewed', 103, 'IMG_0003', 'rose_ringed_parakeet', 'ConfirmedSpecies', 'Rose-ringed Parakeet', 'Psittacula krameri', 0.95, 'none', 'IMG_0003.JPG'),
+    ('b_nobird', 104, 'IMG_0004', '_No_Bird_Detected', 'NoBirdDetected', 'No Subject Detected', None, 0.0, 'none', 'IMG_0004.JPG'),
+]
+for bid, inode, stem, slug, tier, common, sci, conf, rev, rel in rows:
+    bundle_obj = {
+        "bundle_id": bid,
+        "source_inode": inode,
+        "trip_folder": "",
+        "trip_folder_name": "",
+        "original_stem": stem,
+        "primary_image": rel,
+        "companion_images": [],
+        "sidecar_files": [],
+        "capture_timestamp_ms": 1700000000000,
+        "gps": None,
+        "location_name": None,
+        "location_source": None,
+        "burst_id": None,
+        "detection_conf": conf,
+        "bbox": None,
+        "assigned_species_slug": slug,
+        "assigned_species": common,
+        "scientific_name": sci,
+        "frame_conf": conf,
+        "final_conf": conf,
+        "routing_tier": tier,
+        "top5_predictions": [],
+        "is_user_override": False,
+        "review_state": rev,
+        "relative_path": rel,
+        "was_dataless": False,
+        "category": "Bird"
+    }
+    conn.execute("""
+        INSERT INTO bundles (
+            bundle_id, run_id, source_inode, trip_folder, original_stem,
+            detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier,
+            top5_predictions_json, bundle_json, is_user_override, review_state,
+            relative_path, was_dataless, category
+        ) VALUES (?, 'r1', ?, '', ?, ?, 'null', ?, ?, ?, ?, '[]', ?, 0, ?, ?, 0, 'Bird')
+    """, (bid, inode, stem, conf, slug, conf, conf, tier, json.dumps(bundle_obj), rev, rel))
+conn.commit()
+conn.close()
+`;
+      execFileSync('python3', ['-c', pyScript], { stdio: 'inherit' });
+
+      const repoRoot = path.resolve(__dirname, '../..');
+      const binPath = path.join(repoRoot, 'target/debug/avicull');
+      if (fs.existsSync(binPath)) {
+        execFileSync(binPath, ['render-catalog', '--input', tmpDir], { stdio: 'inherit' });
+      } else {
+        execFileSync('cargo', ['run', '--quiet', '--', 'render-catalog', '--input', tmpDir], {
+          cwd: repoRoot,
+          stdio: 'inherit',
+        });
+      }
+      catalogUrl = `file://${path.join(tmpDir, 'catalog.html')}`;
+    });
+
+    test.afterAll(() => {
+      if (tmpDir && fs.existsSync(tmpDir)) {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    test('validating a NeedsReview card updates badges, pill counts, command box, and filters', async ({ page }) => {
+      await page.goto(catalogUrl);
+      await page.waitForLoadState('domcontentloaded');
+
+      const needsReviewPill = page.locator('.filter-pills button[data-filter="NeedsReview"]');
+      const validatedPill = page.locator('.filter-pills button[data-filter="HumanValidated"]');
+      const correctedPill = page.locator('.filter-pills button[data-filter="HumanCorrected"]');
+
+      await expect(page.locator('#pillNeedsReviewCount')).toHaveText('1');
+      await expect(page.locator('#pillValidatedCount')).toHaveText('0');
+      await expect(page.locator('#pillCorrectedCount')).toHaveText('1');
+
+      // Click ✓ Validate on the NeedsReview card
+      const reviewCard = page.locator('#galleryGrid .card', { hasText: /himalayan monal/i });
+      await expect(reviewCard.locator('.btn-validate')).toBeVisible();
+      await reviewCard.locator('.btn-validate').click();
+
+      // Card badge immediately updates to Human-Validated and Validate button disappears
+      await expect(reviewCard.locator('.badge-review-state.badge-validated')).toContainText('Human-Validated');
+      await expect(reviewCard.locator('.btn-validate')).toHaveCount(0);
+
+      // Pill counts update immediately
+      await expect(page.locator('#pillValidatedCount')).toHaveText('1');
+      await expect(page.locator('#pillNeedsReviewCount')).toHaveText('0');
+
+      // Command box / batch script outputs avicull correct --validate --file "..."
+      const batchScript = await page.evaluate(() => batchCommands.flatMap((b: any) => b.commands).join('\n'));
+      expect(batchScript).toContain('avicull correct --validate --file "IMG_0001"');
+
+      // Filtering by Human-Validated shows only the validated card
+      await validatedPill.click();
+      await expect(validatedPill).toHaveClass(/active/);
+      await expect(page.locator('#galleryGrid .card')).toHaveCount(1);
+      await expect(page.locator('#galleryGrid .card', { hasText: /himalayan monal/i })).toBeVisible();
+
+      // Filtering by Human-Corrected shows only the human-corrected card
+      await correctedPill.click();
+      await expect(correctedPill).toHaveClass(/active/);
+      await expect(page.locator('#galleryGrid .card')).toHaveCount(1);
+      await expect(page.locator('#galleryGrid .card', { hasText: /kalij pheasant/i })).toBeVisible();
+    });
+
+    test('modal validate button and review badges behave correctly across tiers', async ({ page }) => {
+      await page.goto(catalogUrl);
+      await page.waitForLoadState('domcontentloaded');
+
+      // ConfirmedSpecies card: #btnValidateModal is hidden, Human-Corrected badge is shown on Kalij Pheasant
+      const confirmedCard = page.locator('#galleryGrid .card', { hasText: /kalij pheasant/i });
+      await confirmedCard.locator('button', { hasText: 'Correct Species' }).click();
+      await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+      await expect(page.locator('#modalCurrentSpecies')).toContainText('Human-Corrected');
+      await expect(page.locator('#btnValidateModal')).toBeHidden();
+      await page.locator('#correctionModal .modal-close').click();
+
+      // NoBirdDetected card: #btnValidateModal is hidden
+      const noBirdCard = page.locator('#galleryGrid .card', { hasText: /IMG_0004/ });
+      await noBirdCard.locator('button', { hasText: 'Correct Species' }).click();
+      await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+      await expect(page.locator('#btnValidateModal')).toBeHidden();
+      await page.locator('#correctionModal .modal-close').click();
+
+      // NeedsReview card: #btnValidateModal is visible and validates the item
+      const reviewCard = page.locator('#galleryGrid .card', { hasText: /himalayan monal/i });
+      await reviewCard.locator('button', { hasText: 'Correct Species' }).click();
+      await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+      await expect(page.locator('#btnValidateModal')).toBeVisible();
+      await page.locator('#btnValidateModal').click();
+
+      await expect(page.locator('#correctionModal')).not.toHaveClass(/open/);
+      await expect(page.locator('#pillValidatedCount')).toHaveText('1');
+      await expect(reviewCard.locator('.badge-review-state.badge-validated')).toContainText('Human-Validated');
+    });
+
+    test('bulk Mark Validated in floating selection bar validates selected cards', async ({ page }) => {
+      await page.goto(catalogUrl);
+      await page.waitForLoadState('domcontentloaded');
+
+      const reviewCard = page.locator('#galleryGrid .card', { hasText: /himalayan monal/i });
+      await reviewCard.click();
+
+      const selectionBar = page.locator('#selectionBar');
+      await expect(selectionBar).toHaveClass(/visible/);
+      await expect(page.locator('#btnValidateSelected')).toBeVisible();
+      await page.locator('#btnValidateSelected').click();
+
+      await expect(page.locator('#pillValidatedCount')).toHaveText('1');
+      await expect(page.locator('#pillNeedsReviewCount')).toHaveText('0');
+      await expect(reviewCard.locator('.badge-review-state.badge-validated')).toContainText('Human-Validated');
+    });
+
+    test('in-browser species override updates card to Human-Corrected and increments pillCorrectedCount', async ({ page }) => {
+      await page.goto(catalogUrl);
+      await page.waitForLoadState('domcontentloaded');
+
+      await expect(page.locator('#pillCorrectedCount')).toHaveText('1');
+
+      const reviewCard = page.locator('#galleryGrid .card', { hasText: /himalayan monal/i });
+      await reviewCard.locator('button', { hasText: 'Correct Species' }).click();
+      await expect(page.locator('#correctionModal')).toHaveClass(/open/);
+
+      await page.locator('#speciesSearchInput').fill('Scarlet Minivet');
+      await page.locator('#btnAddToBatch').click();
+
+      await expect(page.locator('#correctionModal')).not.toHaveClass(/open/);
+      await expect(page.locator('#pillCorrectedCount')).toHaveText('2');
+      const updatedCard = page.locator('#galleryGrid .card', { hasText: /scarlet minivet/i });
+      await expect(updatedCard.locator('.badge-review-state.badge-corrected')).toContainText('Human-Corrected');
     });
   });
 });

@@ -454,6 +454,7 @@ fn test_catalog_script_resolves_live_file_url_directory_and_colocated_batch_scri
         assigned_species: "House Sparrow".to_string(),
         scientific_name: Some("Passer domesticus".to_string()),
         routing_tier: RoutingTier::ConfirmedSpecies,
+        review_state: Default::default(),
         confidence: 0.95,
         capture_date: Some("2026-10-25".to_string()),
         location_name: Some("Leh".to_string()),

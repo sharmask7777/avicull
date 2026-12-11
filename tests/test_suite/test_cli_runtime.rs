@@ -72,6 +72,7 @@ fn decision_for(bundle_id: &str) -> BundleDecision {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     }
 }
 
@@ -336,6 +337,7 @@ fn test_correct_command_requires_an_existing_manifest() {
         category: "Bird".to_string(),
         mode: None,
         propagate_burst: false,
+        validate: false,
     }));
 
     let error = result.expect_err("correct without a manifest must fail");

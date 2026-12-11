@@ -37,6 +37,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.95,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -65,6 +66,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.91,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -93,6 +95,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.58,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -121,6 +124,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.92,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -149,6 +153,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.49,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -173,6 +178,7 @@ fn create_payload() -> CatalogPayload {
             sidecar_files: vec![],
             top_predictions: vec![],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -197,6 +203,7 @@ fn create_payload() -> CatalogPayload {
             sidecar_files: vec![],
             top_predictions: vec![],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
         CatalogPayloadItem {
@@ -228,6 +235,7 @@ fn create_payload() -> CatalogPayload {
                 score: 0.97,
             }],
             category: "Bird".to_string(),
+            review_state: "none".to_string(),
             relative_path: None,
         },
     ];
@@ -264,6 +272,7 @@ fn create_payload() -> CatalogPayload {
         portrait_count: 0,
         abstract_count: 0,
         no_subject_count: 0,
+        ..Default::default()
     };
 
     CatalogPayload {

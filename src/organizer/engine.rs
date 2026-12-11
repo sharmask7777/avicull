@@ -1568,13 +1568,14 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
     if !args.reclassify {
         for (bundle, decision) in processable_discovered.iter().zip(decisions.iter_mut()) {
             if let Some((existing_dec, _)) = existing_bundle_map.get_by_bundle(bundle) {
-                if existing_dec.is_user_override {
+                if existing_dec.is_human_reviewed() {
                     decision
                         .classification
                         .clone_from(&existing_dec.classification);
                     decision.routing_tier = existing_dec.routing_tier;
                     decision.final_confidence = existing_dec.final_confidence;
                     decision.is_user_override = true;
+                    decision.review_state = existing_dec.review_state;
                 }
             }
         }
@@ -1643,14 +1644,20 @@ pub fn run_organize(args: &OrganizeArgs) -> Result<()> {
             } else if !args.dry_run {
                 let species_name = match decision.routing_tier {
                     RoutingTier::ConfirmedSpecies => {
-                        if let Some(top) = decision.top_predictions.first() {
+                        if let Some(top) = decision.top_predictions.first().filter(|t| {
+                            !decision.is_human_reviewed()
+                                || t.folder_slug == decision.assigned_species_slug()
+                        }) {
                             top.common_name.clone()
                         } else {
                             decision.assigned_species_slug().to_string()
                         }
                     }
                     RoutingTier::NeedsReview => {
-                        if let Some(top) = decision.top_predictions.first() {
+                        if let Some(top) = decision.top_predictions.first().filter(|t| {
+                            !decision.is_human_reviewed()
+                                || t.folder_slug == decision.assigned_species_slug()
+                        }) {
                             format!("Needs_Review_{}", top.common_name)
                         } else {
                             format!("Needs_Review_{}", decision.assigned_species_slug())
@@ -1881,7 +1888,7 @@ pub fn reclassify_from_cached_embeddings(
     let fast_checklists = fast_prior_checklists(fast_models_dir.as_deref(), args);
     let override_count = existing_records
         .iter()
-        .filter(|(dec, _)| dec.is_user_override)
+        .filter(|(dec, _)| dec.is_human_reviewed())
         .count();
     if override_count > 0 {
         println!(

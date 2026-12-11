@@ -198,3 +198,35 @@ fn test_subsystems_do_not_depend_on_orchestration_or_cli() {
         }
     }
 }
+
+#[test]
+fn test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override() {
+    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let organizer_dir = manifest_dir.join("src").join("organizer");
+    let entries = std::fs::read_dir(&organizer_dir).expect("read src/organizer");
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let content = std::fs::read_to_string(&path).expect("read organizer file");
+        for (idx, line) in content.lines().enumerate() {
+            let trimmed = line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            if let Some(pos) = trimmed.find(".is_user_override") {
+                let after = trimmed[pos + ".is_user_override".len()..].trim_start();
+                let is_assignment = after.starts_with('=') && !after.starts_with("==");
+                assert!(
+                    is_assignment,
+                    "Architecture contract violated: {}:{} reads raw `.is_user_override` (`{}`). Use `BundleDecision::is_human_reviewed()` instead.",
+                    path.display(),
+                    idx + 1,
+                    trimmed
+                );
+            }
+        }
+    }
+}

@@ -108,7 +108,7 @@ fi
 # 7. Playwright E2E UI Smoke Test
 echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
-    if npm --prefix tests/e2e test -- bird_catalog.spec.ts --project=chromium; then
+    if npm --prefix tests/e2e test -- bird_catalog.spec.ts batch_corrections.spec.ts catalog_visual_snapshot.spec.ts --project=chromium; then
         echo -e "${GREEN}✓ Playwright E2E UI smoke test passed.${NC}\n"
     else
         echo -e "${RED}✗ Playwright E2E UI smoke test failed.${NC}\n"

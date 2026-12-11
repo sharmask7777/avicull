@@ -42,6 +42,7 @@ fn test_persist_and_retrieve_classification_db() -> anyhow::Result<()> {
         classification: Classification::granular(AssetCategory::Mammalia, "Snow_Leopard"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[dec1], &[bundle1])?;
@@ -79,6 +80,7 @@ fn test_persist_and_retrieve_classification_db() -> anyhow::Result<()> {
         classification: Classification::top_level(AssetCategory::Scenery),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_bundles(run_id, &[dec2], &[bundle2])?;
 
@@ -96,6 +98,7 @@ fn test_persist_and_retrieve_classification_db() -> anyhow::Result<()> {
         "Indian_Cobra",
         RoutingTier::ConfirmedSpecies,
         1.0,
+        avicull::types::ReviewState::HumanCorrected,
     )?;
 
     let all_after = db.get_all_bundles(None)?;
@@ -114,6 +117,7 @@ fn test_persist_and_retrieve_classification_db() -> anyhow::Result<()> {
         "",
         RoutingTier::ConfirmedSpecies,
         1.0,
+        avicull::types::ReviewState::HumanCorrected,
     )?;
 
     let all_after2 = db.get_all_bundles(None)?;

@@ -273,6 +273,7 @@ fn process_single_burst(
             classification: Classification::from_slug(&assigned_slug),
             routing_tier,
             is_user_override: false,
+            review_state: crate::types::ReviewState::None,
         });
     }
 

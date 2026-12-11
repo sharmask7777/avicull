@@ -35,6 +35,7 @@ fn test_diverse_species_routing_not_collapsed_to_single_species() {
             classification: avicull::types::Classification::from_slug(slug),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         });
     }
 

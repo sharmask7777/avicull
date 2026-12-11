@@ -46,6 +46,7 @@ fn build_deterministic_catalog_items() -> Vec<CatalogItem> {
                 },
             ],
             category: AssetCategory::Bird,
+            review_state: avicull::types::ReviewState::None,
         },
         CatalogItem {
             bundle_id: "bundle_2".into(),
@@ -87,6 +88,7 @@ fn build_deterministic_catalog_items() -> Vec<CatalogItem> {
                 },
             ],
             category: AssetCategory::Bird,
+            review_state: avicull::types::ReviewState::None,
         },
     ]
 }

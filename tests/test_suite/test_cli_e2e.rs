@@ -108,6 +108,7 @@ fn test_cli_e2e_full_lifecycle() {
                 RoutingTier::NeedsReview
             },
             is_user_override: false,
+            review_state: Default::default(),
         });
     }
 

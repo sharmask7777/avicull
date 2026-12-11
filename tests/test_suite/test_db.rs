@@ -57,6 +57,7 @@ fn test_db_lifecycle_record_and_query() {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundles(
@@ -139,6 +140,7 @@ fn test_update_bundle_routing_tier() {
         classification: avicull::types::Classification::from_slug("Common_Merganser"),
         routing_tier: RoutingTier::NeedsReview, // Initially NeedsReview
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle]).unwrap();
@@ -183,6 +185,7 @@ fn dummy_decision() -> BundleDecision {
         classification: avicull::types::Classification::from_slug("Passer_domesticus"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     }
 }
 
@@ -532,6 +535,7 @@ fn test_insert_bundle_decision_zero_embedding_stored_as_null() {
         classification: avicull::types::Classification::from_slug("_No_Subject_Detected"),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let zero_emb = vec![0.0f32; 512];
@@ -574,6 +578,7 @@ fn test_insert_bundle_decision_preserves_existing_embedding_when_none_provided()
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let mut valid_emb = vec![0.0f32; 512];
@@ -618,6 +623,7 @@ fn test_query_decisions_preserves_user_override_bird_category() {
         classification: avicull::types::Classification::from_slug("Unlisted_Rare_Finch"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     db.insert_bundle_decision(&decision, &AssetCategory::Bird, None)
@@ -676,6 +682,7 @@ fn test_migrate_preserves_user_override_in_bundles_table() {
         classification: avicull::types::Classification::from_slug("Unlisted_Rare_Finch"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: true,
+        review_state: Default::default(),
     };
 
     db.record_bundles(run_id, &[decision], &[bundle])
@@ -687,6 +694,7 @@ fn test_migrate_preserves_user_override_in_bundles_table() {
         "Unlisted_Rare_Finch",
         RoutingTier::ConfirmedSpecies,
         1.0,
+        ReviewState::HumanCorrected,
     )
     .expect("update override with category");
 
@@ -755,6 +763,7 @@ fn test_migrate_purges_botanical_and_bogus_fallbacks_even_with_user_override() {
             classification: avicull::types::Classification::from_slug(slug),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: is_override,
+            review_state: Default::default(),
         };
 
         let cat_enum = cat.parse().unwrap_or(AssetCategory::Bird);
@@ -842,4 +851,168 @@ fn test_migrate_purges_botanical_and_bogus_fallbacks_even_with_user_override() {
             "Decision {b_id} user override flag must be reset to 0"
         );
     }
+}
+
+#[test]
+fn test_db_migrates_legacy_user_override_to_human_corrected() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("legacy_manifest.sqlite");
+
+    {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE runs (
+                run_id TEXT PRIMARY KEY,
+                started_at TEXT NOT NULL,
+                input_root TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                status TEXT NOT NULL
+            );
+            INSERT INTO runs (run_id, started_at, input_root, mode, status)
+            VALUES ('run1', '2026-01-01T00:00:00Z', '/tmp', 'in-place', 'completed');
+
+            CREATE TABLE bundles (
+                bundle_id TEXT PRIMARY KEY,
+                run_id TEXT NOT NULL,
+                source_inode INTEGER NOT NULL DEFAULT 1,
+                trip_folder TEXT NOT NULL DEFAULT 'trip',
+                original_stem TEXT NOT NULL DEFAULT 'stem',
+                burst_id TEXT,
+                detection_conf REAL NOT NULL,
+                bbox_json TEXT,
+                assigned_species_slug TEXT NOT NULL,
+                frame_conf REAL NOT NULL,
+                final_conf REAL NOT NULL,
+                routing_tier TEXT NOT NULL,
+                top5_predictions_json TEXT NOT NULL,
+                bundle_json TEXT NOT NULL,
+                is_user_override INTEGER NOT NULL DEFAULT 0,
+                relative_path TEXT,
+                was_dataless INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL DEFAULT 'Birds'
+            );
+
+            CREATE TABLE bundle_decisions (
+                bundle_id TEXT PRIMARY KEY,
+                assigned_species_slug TEXT NOT NULL,
+                routing_tier TEXT NOT NULL,
+                frame_conf REAL NOT NULL,
+                final_conf REAL NOT NULL,
+                detection_conf REAL NOT NULL,
+                burst_id TEXT,
+                bbox_json TEXT,
+                top5_predictions_json TEXT NOT NULL,
+                is_user_override INTEGER NOT NULL DEFAULT 0,
+                category TEXT NOT NULL DEFAULT 'Birds'
+            );
+
+            INSERT INTO bundles (
+                bundle_id, run_id, detection_conf, assigned_species_slug,
+                frame_conf, final_conf, routing_tier, top5_predictions_json,
+                bundle_json, is_user_override, category
+            ) VALUES
+                ('b_override', 'run1', 0.9, 'mallard', 0.8, 1.0, 'BirdConfirmed', '[]', '{\"bundle_id\":\"b_override\",\"primary_path\":\"/tmp/a.jpg\",\"sidecar_paths\":[],\"capture_timestamp\":null,\"gps_coords\":null,\"is_raw\":false}', 1, 'Birds'),
+                ('b_auto', 'run1', 0.9, 'mallard', 0.8, 0.8, 'BirdConfirmed', '[]', '{\"bundle_id\":\"b_auto\",\"primary_path\":\"/tmp/b.jpg\",\"sidecar_paths\":[],\"capture_timestamp\":null,\"gps_coords\":null,\"is_raw\":false}', 0, 'Birds');
+
+            INSERT INTO bundle_decisions (
+                bundle_id, assigned_species_slug, routing_tier, frame_conf, final_conf,
+                detection_conf, top5_predictions_json, is_user_override, category
+            ) VALUES
+                ('b_override', 'mallard', 'BirdConfirmed', 0.8, 1.0, 0.9, '[]', 1, 'Birds'),
+                ('b_auto', 'mallard', 'BirdConfirmed', 0.8, 0.8, 0.9, '[]', 0, 'Birds');
+            ",
+        )
+        .unwrap();
+    }
+
+    let db = ManifestDb::open(&db_path).unwrap();
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let b_override_state: String = conn
+        .query_row(
+            "SELECT review_state FROM bundles WHERE bundle_id = 'b_override'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(b_override_state, "human_corrected");
+
+    let b_auto_state: String = conn
+        .query_row(
+            "SELECT review_state FROM bundles WHERE bundle_id = 'b_auto'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(b_auto_state, "none");
+
+    let d_override_state: String = conn
+        .query_row(
+            "SELECT review_state FROM bundle_decisions WHERE bundle_id = 'b_override'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(d_override_state, "human_corrected");
+
+    let decisions = db.query_decisions().unwrap();
+    let (dec, _, _) = decisions
+        .into_iter()
+        .find(|(d, _, _)| d.bundle_id == "b_override")
+        .expect("b_override decision should be loaded");
+    assert_eq!(
+        dec.review_state,
+        avicull::types::ReviewState::HumanCorrected
+    );
+}
+
+#[test]
+fn test_db_persists_human_validated_state() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("validated_manifest.sqlite");
+    let db = ManifestDb::open(&db_path).unwrap();
+    db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+    let mut bundle = dummy_bundle();
+    bundle.bundle_id = "b1".to_string();
+    let mut decision = dummy_decision();
+    decision.bundle_id = "b1".to_string();
+    decision.frame_confidence = 0.72;
+    decision.final_confidence = 0.72;
+    decision.routing_tier = RoutingTier::NeedsReview;
+    decision.is_user_override = false;
+    decision.review_state = avicull::types::ReviewState::None;
+
+    db.record_bundle("run1", &bundle, &decision).unwrap();
+    db.insert_bundle_decision(&decision, &avicull::types::AssetCategory::Bird, None)
+        .unwrap();
+
+    db.validate_bundle("b1", RoutingTier::ConfirmedSpecies)
+        .unwrap();
+
+    let decisions = db.query_decisions().unwrap();
+    let (fetched, _, _) = decisions
+        .into_iter()
+        .find(|(d, _, _)| d.bundle_id == "b1")
+        .expect("b1 decision should be loaded");
+    assert_eq!(
+        fetched.review_state,
+        avicull::types::ReviewState::HumanValidated
+    );
+    assert!(fetched.is_user_override);
+    assert!((fetched.final_confidence - 1.0).abs() < 1e-6);
+    assert_eq!(fetched.routing_tier, RoutingTier::ConfirmedSpecies);
+
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let (b_state, b_override, b_tier): (String, i64, String) = conn
+        .query_row(
+            "SELECT review_state, is_user_override, routing_tier FROM bundles WHERE bundle_id = 'b1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(b_state, "human_validated");
+    assert_eq!(b_override, 1);
+    assert_eq!(b_tier, "ConfirmedSpecies");
 }

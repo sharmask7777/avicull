@@ -152,3 +152,49 @@ fn test_organize_preserves_human_overrides_unless_reclassify_passed() {
         "--reclassify must re-evaluate from scratch and reset previous override"
     );
 }
+
+#[test]
+fn test_human_validated_preserved_across_organize_rerun() {
+    let bundle = avicull::types::AssetBundle {
+        bundle_id: "b_val_1".to_string(),
+        source_inode: 1,
+        trip_folder_name: "photos".to_string(),
+        original_stem: "IMG_0001".to_string(),
+        primary_image: PathBuf::from("IMG_0001.JPG"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: Some(avicull::GpsCoordinate {
+            latitude: 28.6,
+            longitude: 77.2,
+            source: avicull::LocationSource::ExifGps,
+        }),
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let mut old_bundle = bundle.clone();
+    old_bundle.gps_coords = None; // Even if GPS changed, HumanValidated must be preserved
+
+    let decision = avicull::types::BundleDecision {
+        bundle_id: "b_val_1".to_string(),
+        burst_id: None,
+        detection_confidence: 0.85,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.85,
+        final_confidence: 0.85,
+        classification: avicull::types::Classification::from_slug("House_Sparrow"),
+        routing_tier: avicull::types::RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: avicull::types::ReviewState::HumanValidated,
+    };
+
+    assert!(
+        !avicull::organizer::should_reclassify_bundle(&bundle, &decision, &old_bundle, false),
+        "HumanValidated bundle must not be reclassified when force_reclassify is false"
+    );
+    assert!(
+        avicull::organizer::should_reclassify_bundle(&bundle, &decision, &old_bundle, true),
+        "HumanValidated bundle must be reclassified when force_reclassify is true"
+    );
+}

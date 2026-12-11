@@ -229,6 +229,7 @@ fn test_guardrail_view_rendering_zero_image_io_and_missing_source_resilience() {
             classification: Classification::from_slug(&pred.folder_slug),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         };
 
         db.record_bundle(run_id, &bundle, &decision)

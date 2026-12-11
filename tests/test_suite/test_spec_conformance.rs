@@ -42,6 +42,7 @@ fn test_nested_and_parent_coexistence_via_hardlinks() {
         classification: avicull::types::Classification::from_slug("Tibetan_Snowcock"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let db_leh_path = leh_hierarchy
@@ -98,6 +99,7 @@ fn test_nested_and_parent_coexistence_via_hardlinks() {
         classification: avicull::types::Classification::from_slug("Tibetan_Snowcock"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let db_parent_path = parent_hierarchy
@@ -181,6 +183,7 @@ fn test_incremental_auto_detection_of_newer_files() {
             classification: avicull::types::Classification::from_slug("Painted_Stork"),
             routing_tier: RoutingTier::ConfirmedSpecies,
             is_user_override: false,
+            review_state: Default::default(),
         })
         .collect();
 
@@ -224,6 +227,7 @@ fn test_incremental_auto_detection_of_newer_files() {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_run("run-2", &input, &output, false, "{}")
@@ -281,6 +285,7 @@ fn test_inplace_mode_sqlite_cache_hit_by_inode_on_subsequent_runs() {
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     db.record_run("run-1", &input, &input, false, "{}").unwrap();
@@ -343,6 +348,7 @@ fn test_no_bird_detected_routes_to_special_tier_folder() {
         classification: avicull::types::Classification::from_slug("Unknown_Bird"),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let target_dir = compute_target_dir(&output, &decision);
@@ -390,6 +396,7 @@ fn test_force_recomputation_bypasses_cache() {
         classification: avicull::types::Classification::from_slug("Old_Species"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
     db.record_run("run-1", &input, &output, false, "{}")
         .unwrap();
@@ -606,6 +613,7 @@ fn test_hierarchy_organize_multi_taxa_category_routing() {
         classification: avicull::types::Classification::from_slug("Malabar_Giant_Squirrel"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let bird_decision = BundleDecision {
@@ -619,6 +627,7 @@ fn test_hierarchy_organize_multi_taxa_category_routing() {
         classification: avicull::types::Classification::from_slug("White_throated_Kingfisher"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let ops_m =
@@ -676,6 +685,7 @@ fn test_no_subject_detected_contains_unclassified_files_with_symlink_to_no_bird_
         classification: avicull::types::Classification::from_slug("No_Subject_Detected"),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let ops = materialize_bundle_hardlinks(&bundles[0], &decision, &output, "run-unclass", false)

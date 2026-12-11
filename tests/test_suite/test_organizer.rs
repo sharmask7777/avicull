@@ -160,6 +160,7 @@ fn test_materialize_hardlinks_and_idempotency_and_clean() {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let run_id = "run-001";
@@ -271,6 +272,7 @@ fn test_collision_across_trips_prefixes_trip_name() {
         classification: avicull::types::Classification::from_slug("Painted_Stork"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // Materialize Trip 1
@@ -350,6 +352,7 @@ fn test_numbered_counter_collision_resolution_on_duplicate_stems() {
         classification: avicull::types::Classification::from_slug("Chukar"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     // Materialize first file: creates Bird/Chukar/IMG_9999_0.90.JPG
@@ -475,6 +478,7 @@ fn test_materialize_hardlinks_with_date_and_location() {
         classification: avicull::types::Classification::from_slug("Brahminy_Kite"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: false,
+        review_state: Default::default(),
     };
 
     let ops = materialize_bundle_hardlinks(&bundle, &decision, &output_dir, "run-annotated", false)

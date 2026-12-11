@@ -44,6 +44,7 @@ fn create_valid_decision(bundle_id: &str, is_override: bool) -> BundleDecision {
         classification: avicull::types::Classification::from_slug("House_Sparrow"),
         routing_tier: RoutingTier::ConfirmedSpecies,
         is_user_override: is_override,
+        review_state: Default::default(),
     }
 }
 
@@ -61,6 +62,7 @@ fn create_mock_failed_decision(bundle_id: &str) -> BundleDecision {
         ),
         routing_tier: RoutingTier::NoBirdDetected,
         is_user_override: false,
+        review_state: Default::default(),
     }
 }
 

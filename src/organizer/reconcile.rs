@@ -233,25 +233,33 @@ pub fn reconcile_manual_disk_moves(
         };
 
         if let Some((existing_decision, _)) = existing_bundle_map.get(&bundle_id).cloned() {
+            let is_species_diff = existing_decision.assigned_species_slug() != target_slug;
+            let is_category_diff = existing_decision.category() != &target_category;
+            let is_promoted = existing_decision.routing_tier == RoutingTier::NeedsReview
+                && target_tier == RoutingTier::ConfirmedSpecies;
             let is_override = if target_tier == RoutingTier::NoBirdDetected {
                 existing_decision.routing_tier != RoutingTier::NoBirdDetected
             } else {
-                let is_species_diff = existing_decision.assigned_species_slug() != target_slug;
-                let is_promoted = existing_decision.routing_tier == RoutingTier::NeedsReview
-                    && target_tier == RoutingTier::ConfirmedSpecies;
                 let is_tier_diff = existing_decision.routing_tier != target_tier;
                 is_species_diff
+                    || is_category_diff
                     || is_promoted
-                    || (is_tier_diff && !existing_decision.is_user_override)
+                    || (is_tier_diff && !existing_decision.is_human_reviewed())
             };
 
             if is_override {
+                let new_review_state = if is_species_diff || is_category_diff {
+                    crate::types::ReviewState::HumanCorrected
+                } else {
+                    crate::types::ReviewState::HumanValidated
+                };
                 db.update_bundle_override_with_category(
                     &bundle_id,
                     target_category.as_str(),
                     &target_slug,
                     target_tier,
                     1.0,
+                    new_review_state,
                 )?;
 
                 let mut updated_dec = existing_decision;
@@ -260,6 +268,7 @@ pub fn reconcile_manual_disk_moves(
                 updated_dec.routing_tier = target_tier;
                 updated_dec.final_confidence = 1.0;
                 updated_dec.is_user_override = true;
+                updated_dec.review_state = new_review_state;
                 existing_bundle_map.update_decision(&bundle_id, updated_dec);
 
                 reconciled_bundle_ids.insert(bundle_id.clone());
@@ -554,16 +563,20 @@ pub fn reconcile_inplace_manual_renames(
             && !lower_stem.contains("no_subject_detected")
             && !lower_stem.contains("no_bird_detected");
 
+        let is_species_diff = existing_decision.assigned_species_slug() != target_slug;
+        let is_category_diff = existing_decision.category() != &target_cat;
+        let is_promoted = existing_decision.routing_tier == RoutingTier::NeedsReview
+            && target_tier == RoutingTier::ConfirmedSpecies;
         let is_override = if needs_stem_cleansing {
             true
         } else if target_tier == RoutingTier::NoBirdDetected {
             existing_decision.routing_tier != RoutingTier::NoBirdDetected
         } else {
-            let is_species_diff = existing_decision.assigned_species_slug() != target_slug;
-            let is_promoted = existing_decision.routing_tier == RoutingTier::NeedsReview
-                && target_tier == RoutingTier::ConfirmedSpecies;
             let is_tier_diff = existing_decision.routing_tier != target_tier;
-            is_species_diff || is_promoted || (is_tier_diff && !existing_decision.is_user_override)
+            is_species_diff
+                || is_category_diff
+                || is_promoted
+                || (is_tier_diff && !existing_decision.is_human_reviewed())
         };
 
         if is_override {
@@ -611,6 +624,14 @@ pub fn reconcile_inplace_manual_renames(
                 }
             }
 
+            let new_review_state = if needs_stem_cleansing {
+                crate::types::ReviewState::None
+            } else if is_species_diff || is_category_diff {
+                crate::types::ReviewState::HumanCorrected
+            } else {
+                crate::types::ReviewState::HumanValidated
+            };
+
             if needs_stem_cleansing {
                 db.update_bundle_cleansed(
                     &bundle_id,
@@ -626,6 +647,7 @@ pub fn reconcile_inplace_manual_renames(
                     &target_slug,
                     target_tier,
                     1.0,
+                    new_review_state,
                 )?;
             }
 
@@ -634,6 +656,7 @@ pub fn reconcile_inplace_manual_renames(
             updated_dec.routing_tier = target_tier;
             updated_dec.final_confidence = 1.0;
             updated_dec.is_user_override = !needs_stem_cleansing;
+            updated_dec.review_state = new_review_state;
             existing_bundle_map.update_decision(&bundle_id, updated_dec);
 
             if file_ino != 0 {

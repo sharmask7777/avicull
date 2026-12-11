@@ -445,6 +445,10 @@ pub struct CorrectArgs {
         default_value_t = false
     )]
     pub propagate_burst: bool,
+
+    /// Validate the current AI classification as human-approved without changing species
+    #[arg(long, default_value_t = false)]
+    pub validate: bool,
 }
 
 #[derive(Args, Debug)]
