@@ -14,7 +14,7 @@ use crate::types::{
 };
 use anyhow::{Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -413,6 +413,7 @@ impl ManifestDb {
         }
 
         migrate_bundle_decisions(&conn)?;
+        backfill_unlinked_hardlink_operations(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -2683,6 +2684,80 @@ fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
     let mut stmt = conn.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1")?;
     let mut rows = stmt.query(params![table])?;
     Ok(rows.next()?.is_some())
+}
+
+/// Backfills `bundle_id` on legacy `hardlink_operations` rows where `bundle_id` is `NULL` or empty.
+///
+/// Matches rows against `bundles` first by `source_inode` (when `> 0`) and falls back to
+/// `file_stem` prefix matching against `original_stem`. Safe to run idempotently on every open.
+fn backfill_unlinked_hardlink_operations(conn: &Connection) -> Result<()> {
+    let unlinked: Vec<(i64, String, String, i64)> = {
+        let mut stmt = conn.prepare(
+            "SELECT rowid, source_path, dest_path, source_inode
+             FROM hardlink_operations
+             WHERE bundle_id IS NULL OR bundle_id = ''",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })?;
+        let mut items = Vec::new();
+        for r in rows {
+            items.push(r?);
+        }
+        items
+    };
+
+    if unlinked.is_empty() {
+        return Ok(());
+    }
+
+    let mut by_inode = conn.prepare(
+        "SELECT bundle_id FROM bundles WHERE source_inode = ?1 ORDER BY rowid DESC LIMIT 1",
+    )?;
+    let mut by_stem = conn.prepare(
+        "SELECT bundle_id FROM bundles
+         WHERE original_stem = ?1 OR ?1 LIKE original_stem || '_%'
+         ORDER BY LENGTH(original_stem) DESC, rowid DESC
+         LIMIT 1",
+    )?;
+    let mut update_stmt =
+        conn.prepare("UPDATE hardlink_operations SET bundle_id = ?1 WHERE rowid = ?2")?;
+
+    for (rowid, source_path, dest_path, source_inode) in unlinked {
+        let matched_by_inode: Option<String> = if source_inode > 0 {
+            by_inode
+                .query_row(params![source_inode], |r| r.get(0))
+                .optional()?
+        } else {
+            None
+        };
+
+        let matched_bundle_id = if let Some(id) = matched_by_inode {
+            Some(id)
+        } else {
+            let stem = Path::new(&source_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    Path::new(&dest_path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                });
+            if let Some(s) = stem {
+                by_stem.query_row(params![s], |r| r.get(0)).optional()?
+            } else {
+                None
+            }
+        };
+
+        if let Some(bundle_id) = matched_bundle_id {
+            update_stmt.execute(params![bundle_id, rowid])?;
+        }
+    }
+
+    Ok(())
 }
 
 /// Migrates database tables to ensure `category` and `visual_embedding` columns exist.
