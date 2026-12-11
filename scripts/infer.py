@@ -1044,6 +1044,56 @@ class AvianInferenceEngine:
             predictions = normalized
         return predictions
 
+    def _refine_multi_detection_crop(  # noqa: PLR0913
+        self,
+        img: Image.Image,
+        crop: Image.Image | None,
+        det_conf: float,
+        img_emb: torch.Tensor | None,
+        all_sims: torch.Tensor | None,
+        detections: list[dict[str, Any]],
+        min_detect: float,
+    ) -> tuple[Image.Image | None, float, torch.Tensor | None, torch.Tensor | None]:
+        """Re-ranks multiple valid YOLO detections by BioCLIP peak biological similarity."""
+        if crop is None or all_sims is None or len(detections) <= 1:
+            return crop, det_conf, img_emb, all_sims
+
+        valid = [d for d in detections if float(d.get("confidence", 0.0)) >= min_detect]
+        if len(valid) <= 1:
+            return crop, det_conf, img_emb, all_sims
+
+        w, h = img.size
+        best_peak = float(all_sims.max().item())
+        best_tuple = (crop, det_conf, img_emb, all_sims)
+
+        # Evaluate up to top 3 highest-confidence detections to avoid background/stump
+        # false positives.
+        for det in sorted(valid, key=lambda d: float(d.get("confidence", 0.0)), reverse=True)[:3]:
+            bx = det.get("bbox_xyxy", [])
+            if len(bx) != 4:
+                continue
+            cand_conf = float(det.get("confidence", 0.0))
+            bw, bh = bx[2] - bx[0], bx[3] - bx[1]
+            padded = DetectionBox(
+                x1=bx[0] - bw * 0.15,
+                y1=bx[1] - bh * 0.15,
+                x2=bx[2] + bw * 0.15,
+                y2=bx[3] + bh * 0.15,
+                confidence=cand_conf,
+                class_id=int(det.get("class_id", 0)),
+            ).clip(w, h)
+            if padded.area <= 0:
+                continue
+            cand_crop = img.crop(padded.to_xyxy())
+            ev_crop, ev_emb, ev_sims = self._evaluate_detected_crop(cand_crop, cand_conf)
+            if ev_crop is not None and ev_sims is not None:
+                cand_peak = float(ev_sims.max().item())
+                if cand_peak > best_peak + 0.02:
+                    best_peak = cand_peak
+                    best_tuple = (ev_crop, cand_conf, ev_emb, ev_sims)
+
+        return best_tuple
+
     def process_image(  # noqa: PLR0913
         self,
         image_path: str,
@@ -1063,6 +1113,9 @@ class AvianInferenceEngine:
 
         crop, det_conf, detections = self.detect_and_crop(img, min_detect=min_detect)
         crop, img_emb, all_sims = self._evaluate_detected_crop(crop, det_conf)
+        crop, det_conf, img_emb, all_sims = self._refine_multi_detection_crop(
+            img, crop, det_conf, img_emb, all_sims, detections, min_detect=min_detect
+        )
 
         if crop is None:
             fallback_err, fallback_res = self._evaluate_non_animal_fallback(img, image_path)
