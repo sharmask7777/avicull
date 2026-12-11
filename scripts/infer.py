@@ -1044,34 +1044,44 @@ class AvianInferenceEngine:
             predictions = normalized
         return predictions
 
-    def _refine_multi_detection_crop(  # noqa: PLR0913
+    def _refine_multi_detection_crop(
         self,
         img: Image.Image,
-        crop: Image.Image | None,
-        det_conf: float,
-        img_emb: torch.Tensor | None,
-        all_sims: torch.Tensor | None,
+        primary_eval: tuple[Image.Image | None, float, torch.Tensor | None, torch.Tensor | None],
         detections: list[dict[str, Any]],
         min_detect: float,
     ) -> tuple[Image.Image | None, float, torch.Tensor | None, torch.Tensor | None]:
         """Re-ranks multiple valid YOLO detections by BioCLIP peak biological similarity."""
-        if crop is None or all_sims is None or len(detections) <= 1:
-            return crop, det_conf, img_emb, all_sims
-
-        valid = [d for d in detections if float(d.get("confidence", 0.0)) >= min_detect]
-        if len(valid) <= 1:
-            return crop, det_conf, img_emb, all_sims
+        crop, _det_conf, _img_emb, all_sims = primary_eval
+        if len(detections) <= 1:
+            return primary_eval
 
         w, h = img.size
-        best_peak = float(all_sims.max().item())
-        best_tuple = (crop, det_conf, img_emb, all_sims)
+        img_area = float(w * h)
+        valid = [
+            d
+            for d in detections
+            if float(d.get("confidence", 0.0)) >= min_detect
+            and len(d.get("bbox_xyxy", [])) == 4
+            and (
+                max(0.0, d["bbox_xyxy"][2] - d["bbox_xyxy"][0])
+                * max(0.0, d["bbox_xyxy"][3] - d["bbox_xyxy"][1])
+                / img_area
+                >= 0.001
+                if img_area > 0
+                else False
+            )
+        ]
+        if len(valid) <= 1:
+            return primary_eval
 
-        # Evaluate up to top 3 highest-confidence detections to avoid background/stump
-        # false positives.
+        initial_peak = float(all_sims.max().item()) if all_sims is not None else -1.0
+        best_peak = initial_peak
+        best_tuple = primary_eval
+
+        # Evaluate top 3 highest-confidence detections to avoid background/stump false positives.
         for det in sorted(valid, key=lambda d: float(d.get("confidence", 0.0)), reverse=True)[:3]:
-            bx = det.get("bbox_xyxy", [])
-            if len(bx) != 4:
-                continue
+            bx = det["bbox_xyxy"]
             cand_conf = float(det.get("confidence", 0.0))
             bw, bh = bx[2] - bx[0], bx[3] - bx[1]
             padded = DetectionBox(
@@ -1082,13 +1092,20 @@ class AvianInferenceEngine:
                 confidence=cand_conf,
                 class_id=int(det.get("class_id", 0)),
             ).clip(w, h)
-            if padded.area <= 0:
+            ix1, iy1, ix2, iy2 = (
+                int(padded.x1),
+                int(padded.y1),
+                int(padded.x2),
+                int(padded.y2),
+            )
+            if ix2 - ix1 < 1 or iy2 - iy1 < 1:
                 continue
-            cand_crop = img.crop(padded.to_xyxy())
+            cand_crop = img.crop((ix1, iy1, ix2, iy2))
             ev_crop, ev_emb, ev_sims = self._evaluate_detected_crop(cand_crop, cand_conf)
             if ev_crop is not None and ev_sims is not None:
                 cand_peak = float(ev_sims.max().item())
-                if cand_peak > best_peak + 0.02:
+                threshold = initial_peak + 0.02 if crop is not None else -1.0
+                if cand_peak > threshold and cand_peak > best_peak:
                     best_peak = cand_peak
                     best_tuple = (ev_crop, cand_conf, ev_emb, ev_sims)
 
@@ -1114,7 +1131,7 @@ class AvianInferenceEngine:
         crop, det_conf, detections = self.detect_and_crop(img, min_detect=min_detect)
         crop, img_emb, all_sims = self._evaluate_detected_crop(crop, det_conf)
         crop, det_conf, img_emb, all_sims = self._refine_multi_detection_crop(
-            img, crop, det_conf, img_emb, all_sims, detections, min_detect=min_detect
+            img, (crop, det_conf, img_emb, all_sims), detections, min_detect=min_detect
         )
 
         if crop is None:

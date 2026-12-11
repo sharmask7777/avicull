@@ -1042,7 +1042,7 @@ class TestOfflineModelLoading(unittest.TestCase):
             ],
         ):
             out_crop, out_conf, out_emb, out_sims = cls._refine_multi_detection_crop(
-                img, base_crop, 0.90, base_emb, base_sims, detections, 0.25
+                img, (base_crop, 0.90, base_emb, base_sims), detections, 0.25
             )
             self.assertEqual(out_crop, better_crop)
             self.assertEqual(out_conf, 0.70)
