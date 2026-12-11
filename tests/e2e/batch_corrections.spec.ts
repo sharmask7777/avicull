@@ -28,6 +28,14 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     await expect(page.locator('#batchCount')).toHaveText('1');
     await expect(page.locator('#batchCountCopy')).toHaveText('1');
 
+    // Click Copy Batch Script and wait for it to restore, then add another correction
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = async () => {};
+    });
+    await page.locator('#btnCopyBatchScript').click();
+    await expect(page.locator('#btnCopyBatchScript')).toContainText('Copied!');
+    await expect(page.locator('#batchCountCopy')).toHaveText('1', { timeout: 3000 });
+
     // 3. Open second card (bundle-2)
     await page.locator('#card-bundle-2 .btn-correct').click();
     await expect(page.locator('#correctionModal')).toHaveClass(/open/);
