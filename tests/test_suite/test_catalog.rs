@@ -1,3 +1,9 @@
+//! # HTML Catalog & Client-Side Script Integration Tests
+//!
+//! Validates HTML catalog generation, client-side JavaScript command builders,
+//! autocomplete ranking, multi-taxa categorization, and correction workflows.
+
+use crate::common::copy_models_fixture_to_temp;
 use avicull::catalog::{generate_html_catalog, CatalogItem, ClassifiedBundleItem};
 use avicull::db::ManifestDb;
 use avicull::types::{
@@ -9,28 +15,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
-
-fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
-    let dst = host.join("models_copy");
-    std::fs::create_dir_all(&dst).unwrap();
-    let mut stack = vec![src_root.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let from = entry.path();
-            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
-            let to = dst.join(&rel);
-            if from.is_dir() {
-                std::fs::create_dir_all(&to).unwrap();
-                stack.push(from);
-            } else {
-                std::fs::copy(&from, &to).unwrap();
-            }
-        }
-    }
-    dst
-}
 
 #[test]
 fn test_generate_html_catalog_basic() {
@@ -3355,8 +3339,8 @@ fn make_mock_svg_data_uri(species: &str, color: &str) -> String {
 
 #[test]
 fn test_generate_taxa_catalog_fixture_for_playwright() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fixture_path = manifest_dir.join("fixtures/test_taxa_catalog.html");
+    let dir = tempdir().expect("create tempdir for taxa catalog fixture");
+    let fixture_path = dir.path().join("test_taxa_catalog.html");
 
     let item1 = CatalogItem {
         bundle_id: "b-bird-1".to_string(),

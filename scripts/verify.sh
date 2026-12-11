@@ -69,6 +69,7 @@ else
 fi
 
 # 4. Unit & Integration Tests
+export AVICULL_NO_UPDATE_CHECK=1
 echo -e "${BOLD}[4/8] Running unit and integration tests (cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads=${RUST_TEST_THREADS})...${NC}"
 if cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
     echo -e "${GREEN}✓ cargo test passed.${NC}\n"

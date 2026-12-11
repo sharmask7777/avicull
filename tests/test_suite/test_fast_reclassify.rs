@@ -6,46 +6,17 @@
 //!   thresholds and updates routing tiers directly from SQLite with zero RAW file reads.
 //! - Standalone `reclassify` CLI subcommand execution operates without raw image files.
 
+use crate::common::make_test_organize_args;
 use avicull::catalog::{CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME};
-use avicull::cli::{Cli, Commands, OrganizeArgs, ReclassifyMode};
+use avicull::cli::{Cli, Commands, ReclassifyMode};
 use avicull::db::ManifestDb;
 use avicull::organizer::run_organize;
-use avicull::types::{
-    AssetCategory, Classification, OrganizationMode, RoutingTier, SpeciesPrediction,
-};
+use avicull::types::{AssetCategory, Classification, RoutingTier, SpeciesPrediction};
 use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use tempfile::tempdir;
-
-fn make_test_organize_args(input: PathBuf) -> OrganizeArgs {
-    OrganizeArgs {
-        input,
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
-    }
-}
 
 #[test]
 fn test_reclassify_mode_enum_default_is_fast() {
@@ -107,7 +78,7 @@ fn test_fast_reclassify_updates_routing_tier_without_raw_reads() {
     fs::write(&raw_file, b"test_jpeg_bytes").expect("write raw photo");
 
     // 1. Initial organize to create manifest and catalog files with min_confidence = 0.85
-    let mut org_args = make_test_organize_args(trip_dir.clone());
+    let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     org_args.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
@@ -148,7 +119,7 @@ fn test_fast_reclassify_updates_routing_tier_without_raw_reads() {
     assert!(!raw_file.exists(), "Raw source file must be gone");
 
     // 3. Run fast reclassify with min_confidence = 0.65
-    let mut reclass_args = make_test_organize_args(trip_dir.clone());
+    let mut reclass_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     reclass_args.reclassify = true;
     reclass_args.reclassify_mode = ReclassifyMode::Fast;
     reclass_args.min_confidence = 0.65;
@@ -189,7 +160,7 @@ fn test_reclassify_command_cli_execution() {
     fs::write(&raw_file, b"test_jpeg_cli_bytes").expect("write raw photo");
 
     // 1. Initial organize with min_confidence = 0.85
-    let mut org_args = make_test_organize_args(trip_dir.clone());
+    let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     org_args.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
@@ -266,7 +237,7 @@ fn test_fast_reclassify_preserves_user_override() {
     fs::create_dir_all(&trip_dir).expect("create trip dir");
     fs::write(trip_dir.join("DSC_0003.JPG"), b"test_jpeg_bytes").expect("write raw photo");
 
-    let mut org_args = make_test_organize_args(trip_dir.clone());
+    let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     org_args.min_confidence = 0.85;
     run_organize(&org_args).expect("initial organize");
 
@@ -314,7 +285,7 @@ fn test_fast_reclassify_preserves_user_override() {
     // and the flag cleared. The fast path must at least re-apply refreshed
     // priors and warn loudly (asserted via poll below) instead of silently
     // re-pooling stale posteriors.
-    let mut reclass_args = make_test_organize_args(trip_dir.clone());
+    let mut reclass_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     reclass_args.reclassify = true;
     reclass_args.reclassify_mode = ReclassifyMode::Fast;
     reclass_args.min_confidence = 0.65;
@@ -377,7 +348,7 @@ fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
     )
     .expect("seed region cache");
 
-    let mut org_args = make_test_organize_args(trip_dir.clone());
+    let mut org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     org_args.min_confidence = 0.85;
     org_args.models_dir = Some(models_dir.clone());
     run_organize(&org_args).expect("initial organize");
@@ -419,21 +390,32 @@ fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
     db.insert_bundle_decision(&dec, &AssetCategory::Mammalia, Some(&dummy_embedding))
         .expect("seed stale-prior decision");
 
-    let mut reclass_args = make_test_organize_args(trip_dir.clone());
-    reclass_args.reclassify = true;
-    reclass_args.reclassify_mode = ReclassifyMode::Fast;
-    reclass_args.min_confidence = 0.65;
-    reclass_args.models_dir = Some(models_dir.clone());
-    reclass_args.update_region_cache = true;
-    // SAFETY of env in test: single-threaded test binary serialises via
-    // test harness; restore afterwards. No network expected (key removed).
-    let prev_key = std::env::var("EBIRD_API_KEY").ok();
-    std::env::remove_var("EBIRD_API_KEY");
-    let run_result = run_organize(&reclass_args);
-    if let Some(k) = prev_key {
-        std::env::set_var("EBIRD_API_KEY", k);
-    }
-    run_result.expect("fast reclassify with region refresh must succeed");
+    let output = Command::new(env!("CARGO_BIN_EXE_avicull"))
+        .args([
+            "organize",
+            "--input",
+            trip_dir.to_str().expect("trip dir str"),
+            "--reclassify",
+            "--reclassify-mode",
+            "fast",
+            "--min-confidence",
+            "0.65",
+            "--models-dir",
+            models_dir.to_str().expect("models dir str"),
+            "--update-region-cache",
+            "--threads",
+            "1",
+            "--no-prompt",
+        ])
+        .env_remove("EBIRD_API_KEY")
+        .output()
+        .expect("run fast reclassify subprocess");
+    assert!(
+        output.status.success(),
+        "fast reclassify with region refresh must succeed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     let post = db.get_all_bundles(None).expect("get post bundles");
     let (post_dec, _) = &post[0];

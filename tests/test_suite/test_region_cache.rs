@@ -1,3 +1,9 @@
+//! # Dynamic Regional Checklist Cache & iNaturalist Gateway Tests
+//!
+//! Validates scientific name normalization, dynamic region cache freshness/TTL,
+//! gateway outage latching, representative GPS selection, and `--update-region-cache`.
+
+use crate::common::{copy_models_fixture_to_temp, make_test_bundle, make_test_organize_args};
 use avicull::classifier::*;
 use avicull::classifier::{inat_gateway_open, inat_gateway_open_with, reset_inat_gateway};
 use std::path::{Path, PathBuf};
@@ -286,31 +292,9 @@ fn forced_args() -> avicull::cli::OrganizeArgs {
 }
 
 fn forced_args_with(update_region_cache: bool) -> avicull::cli::OrganizeArgs {
-    avicull::cli::OrganizeArgs {
-        input: PathBuf::from("."),
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: avicull::types::OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache,
-    }
+    let mut args = make_test_organize_args(PathBuf::from("."), None, PathBuf::new());
+    args.update_region_cache = update_region_cache;
+    args
 }
 
 #[test]
@@ -379,51 +363,19 @@ fn test_ensure_offline_returns_static_without_panicking() {
     assert!(!entry.taxon_ids.is_empty());
 }
 
-fn copy_models_fixture_to_temp(temp: &Path) -> PathBuf {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
-    let dst = temp.join("models");
-    std::fs::create_dir_all(&dst).unwrap();
-    let mut stack = vec![src];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let from = entry.path();
-            let rel = from
-                .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models"))
-                .unwrap()
-                .to_path_buf();
-            let to = dst.join(&rel);
-            if from.is_dir() {
-                std::fs::create_dir_all(&to).unwrap();
-                stack.push(from);
-            } else {
-                std::fs::copy(&from, &to).unwrap();
-            }
-        }
-    }
-    dst
-}
-
 #[test]
 fn test_representative_prefers_first_nonzero_gps() {
     use avicull::organizer::engine::{RegionCollection, TripRegionMap};
 
-    let mk = |id: &str, gps: Option<(f64, f64)>| avicull::types::AssetBundle {
-        bundle_id: id.into(),
-        source_inode: 1,
-        trip_folder_name: "Trip".into(),
-        original_stem: id.into(),
-        primary_image: PathBuf::from(format!("/in/Trip/{id}.jpg")),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        capture_timestamp_ms: None,
-        gps_coords: gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
+    let mk = |id: &str, gps: Option<(f64, f64)>| {
+        let mut bundle = make_test_bundle(id, PathBuf::from(format!("/in/Trip/{id}.jpg")));
+        bundle.gps_coords = gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
             latitude,
             longitude,
             source: avicull::types::LocationSource::ExifGps,
-        }),
-        resolved_location_name: None,
-        relative_path: Some(PathBuf::from(format!("Trip/{id}.jpg"))),
+        });
+        bundle.relative_path = Some(PathBuf::from(format!("Trip/{id}.jpg")));
+        bundle
     };
     let all = [
         mk("a", None),

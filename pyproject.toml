@@ -75,6 +75,7 @@ name = "Data prep pipelines must not depend on heavy inference runtime"
 type = "forbidden"
 source_modules = [
     "scripts.build_gazetteer",
+    "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
 ]
@@ -87,8 +88,10 @@ name = "Independent scripts must remain modular and cycle-free"
 type = "independence"
 modules = [
     "scripts.build_gazetteer",
+    "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
+    "scripts.infer",
 ]
 
 [tool.pytest.ini_options]
@@ -99,7 +102,6 @@ addopts = "--strict-markers -ra"
 
 [tool.coverage.run]
 source = ["scripts"]
-omit = ["scripts/test_export_mock.py"]
 
 [tool.coverage.report]
 fail_under = 95

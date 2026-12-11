@@ -1,59 +1,34 @@
-// Verifies all aspects of HTML catalog generation:
-// 1. Card Layout & Metadata Display (species, separate date and location lines)
-// 2. Directory Overrides Tab & Bulk Location Management
-// 3. Reclassification Review Modal DOM & Script Execution
+//! # Catalog HTML Generation & Client-Side Script Tests
+//!
+//! Verifies all aspects of HTML catalog generation:
+//! 1. Card Layout & Metadata Display (species, separate date and location lines)
+//! 2. Directory Overrides Tab & Bulk Location Management
+//! 3. Reclassification Review Modal DOM & Script Execution
+
+use crate::common::{make_test_catalog_item, run_catalog_js_in_node};
 use avicull::catalog::{generate_html_catalog, CatalogItem};
-use avicull::types::{AssetCategory, OrganizationMode, RoutingTier, SpeciesPrediction};
+use avicull::types::{OrganizationMode, RoutingTier, SpeciesPrediction};
 use std::path::PathBuf;
-use std::process::Command;
 use tempfile::tempdir;
 
 fn make_card_item(species: &str, date: Option<&str>, location: Option<&str>) -> CatalogItem {
-    CatalogItem {
-        bundle_id: "b1".into(),
-        original_stem: "IMG_001".into(),
-        current_path: PathBuf::from("IMG_001.CR2"),
-        primary_image: PathBuf::from("IMG_001.CR2"),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        relative_preview_path: None,
-        is_local: Some(false),
-        assigned_species: species.to_string(),
-        scientific_name: None,
-        routing_tier: RoutingTier::ConfirmedSpecies,
-        confidence: 0.95,
-        capture_date: date.map(String::from),
-        location_name: location.map(String::from),
-        location_source: None,
-        subdirectory: None,
-        top_predictions: vec![],
-        category: AssetCategory::Bird,
-        review_state: avicull::types::ReviewState::None,
-    }
+    let mut item = make_test_catalog_item("b1", species);
+    item.original_stem = "IMG_001".into();
+    item.current_path = PathBuf::from("IMG_001.CR2");
+    item.primary_image = PathBuf::from("IMG_001.CR2");
+    item.capture_date = date.map(String::from);
+    item.location_name = location.map(String::from);
+    item
 }
 
 fn item_with_subdir(subdir: &str) -> CatalogItem {
-    CatalogItem {
-        bundle_id: "b1".into(),
-        original_stem: "IMG_001".into(),
-        current_path: PathBuf::from(format!("{}/IMG_001.CR2", subdir)),
-        primary_image: PathBuf::from(format!("{}/IMG_001.CR2", subdir)),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        relative_preview_path: None,
-        is_local: Some(false),
-        assigned_species: "House Sparrow".into(),
-        scientific_name: None,
-        routing_tier: RoutingTier::ConfirmedSpecies,
-        confidence: 0.95,
-        capture_date: Some("2026-10-25".into()),
-        location_name: Some("Leh".into()),
-        location_source: None,
-        subdirectory: Some(subdir.to_string()),
-        top_predictions: vec![],
-        category: AssetCategory::Bird,
-        review_state: avicull::types::ReviewState::None,
-    }
+    let mut item = make_test_catalog_item("b1", "House Sparrow");
+    item.original_stem = "IMG_001".into();
+    item.current_path = PathBuf::from(format!("{subdir}/IMG_001.CR2"));
+    item.primary_image = PathBuf::from(format!("{subdir}/IMG_001.CR2"));
+    item.location_name = Some("Leh".into());
+    item.subdirectory = Some(subdir.to_string());
+    item
 }
 
 fn make_reclassify_item(
@@ -63,50 +38,40 @@ fn make_reclassify_item(
     species: &str,
     confidence: f32,
 ) -> CatalogItem {
-    CatalogItem {
-        bundle_id: id.into(),
-        original_stem: stem.into(),
-        current_path: PathBuf::from(format!("{}/{}.jpg", subdir, stem)),
-        primary_image: PathBuf::from(format!("{}/{}.jpg", subdir, stem)),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        relative_preview_path: None,
-        is_local: Some(false),
-        assigned_species: species.into(),
-        scientific_name: None,
-        routing_tier: if confidence >= 0.85 {
-            RoutingTier::ConfirmedSpecies
-        } else {
-            RoutingTier::NeedsReview
+    let mut item = make_test_catalog_item(id, species);
+    item.original_stem = stem.into();
+    item.current_path = PathBuf::from(format!("{subdir}/{stem}.jpg"));
+    item.primary_image = PathBuf::from(format!("{subdir}/{stem}.jpg"));
+    item.routing_tier = if confidence >= 0.85 {
+        RoutingTier::ConfirmedSpecies
+    } else {
+        RoutingTier::NeedsReview
+    };
+    item.confidence = confidence;
+    item.capture_date = Some("2026-02-07".into());
+    item.location_name = Some("Test Loc".into());
+    item.subdirectory = Some(subdir.to_string());
+    item.top_predictions = vec![
+        SpeciesPrediction {
+            taxon_id: "tx1".into(),
+            common_name: species.into(),
+            folder_slug: species.replace(' ', "_"),
+            scientific_name: "Test sci".into(),
+            visual_prob: confidence,
+            geo_prior: 1.0,
+            combined_score: confidence,
         },
-        confidence,
-        capture_date: Some("2026-02-07".into()),
-        location_name: Some("Test Loc".into()),
-        location_source: None,
-        subdirectory: Some(subdir.to_string()),
-        top_predictions: vec![
-            SpeciesPrediction {
-                taxon_id: "tx1".into(),
-                common_name: species.into(),
-                folder_slug: species.replace(' ', "_"),
-                scientific_name: "Test sci".into(),
-                visual_prob: confidence,
-                geo_prior: 1.0,
-                combined_score: confidence,
-            },
-            SpeciesPrediction {
-                taxon_id: "tx2".into(),
-                common_name: "Alternative Bird".into(),
-                folder_slug: "Alternative_Bird".into(),
-                scientific_name: "Alt sci".into(),
-                visual_prob: 0.25,
-                geo_prior: 1.0,
-                combined_score: 0.25,
-            },
-        ],
-        category: AssetCategory::Bird,
-        review_state: avicull::types::ReviewState::None,
-    }
+        SpeciesPrediction {
+            taxon_id: "tx2".into(),
+            common_name: "Alternative Bird".into(),
+            folder_slug: "Alternative_Bird".into(),
+            scientific_name: "Alt sci".into(),
+            visual_prob: 0.25,
+            geo_prior: 1.0,
+            combined_score: 0.25,
+        },
+    ];
+    item
 }
 
 // ---------------------------------------------------------------------------
@@ -233,77 +198,30 @@ fn test_catalog_html_node_script_executes_bulk_location_batch() {
     generate_html_catalog("Test Trip", &items, OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start");
-    let script_end = html.rfind("</script>").expect("script end");
-    let script_content = &html[script_start + 8..script_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-const jsdom = (() => {{
-  let domElements = {{}};
-  return {{
-    getElementById: (id) => {{
-      if (!domElements[id]) {{
-        domElements[id] = {{
-          value: '',
-          textContent: '',
-          innerHTML: '',
-          style: {{}},
-          classList: {{
-            add: () => {{}},
-            remove: () => {{}},
-            contains: () => false
-          }}
-        }};
-      }}
-      return domElements[id];
-    }},
-    querySelectorAll: () => [],
-    addEventListener: () => {{}}
-  }};
-}})();
-
-global.document = jsdom;
-global.window = {{
-  addEventListener: () => {{}},
-  location: {{ search: '' }}
-}};
-global.navigator = {{ clipboard: {{ writeText: () => Promise.resolve() }} }};
-
-{script_content}
-
 bulkLocationRowsData = [
-  {{ subdir: 'Trip A', location: 'Leh Ladakh' }},
-  {{ subdir: 'Trip A/Morning', location: '' }},
-  {{ subdir: 'Trip B', location: '   ' }}
+  { subdir: 'Trip A', location: 'Leh Ladakh' },
+  { subdir: 'Trip A/Morning', location: '' },
+  { subdir: 'Trip B', location: '   ' }
 ];
 
 const cmds = buildBulkLocationCommands();
 const cmdsText = cmds.join('\n');
 
-if (!cmdsText.includes('--location "Leh Ladakh"')) {{
+if (!cmdsText.includes('--location "Leh Ladakh"')) {
   console.error("FAIL: Expected location 'Leh Ladakh' in commands, got:\n" + cmdsText);
   process.exit(1);
-}}
-if (cmdsText.includes('Trip B') || cmdsText.includes('Trip A/Morning')) {{
+}
+if (cmdsText.includes('Trip B') || cmdsText.includes('Trip A/Morning')) {
   console.error("FAIL: Empty location rows should not produce commands, got:\n" + cmdsText);
   process.exit(1);
-}}
+}
 
 console.log("NODE BULK LOCATION TEST PASSED");
 "#,
-        script_content = script_content
     );
-
-    let runner_path = dir.path().join("test_runner.js");
-    std::fs::write(&runner_path, runner_js).unwrap();
-
-    let output = Command::new("node")
-        .arg(&runner_path)
-        .output()
-        .expect("Failed to execute node. Ensure node is installed.");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -386,96 +304,48 @@ fn test_catalog_html_node_script_location_reclassify_toggle_updates_commands() {
     generate_html_catalog("Test", &items, OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start");
-    let script_end = html.rfind("</script>").expect("script end");
-    let script_content = &html[script_start + 8..script_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-const jsdom = (() => {{
-  let domElements = {{}};
-  return {{
-    getElementById: (id) => {{
-      if (!domElements[id]) {{
-        domElements[id] = {{
-          value: '',
-          checked: false,
-          textContent: '',
-          innerHTML: '',
-          style: {{}},
-          classList: {{
-            add: () => {{}},
-            remove: () => {{}},
-            contains: () => false
-          }}
-        }};
-      }}
-      return domElements[id];
-    }},
-    querySelectorAll: () => [],
-    addEventListener: () => {{}}
-  }};
-}})();
-
-global.document = jsdom;
-global.window = {{
-  addEventListener: () => {{}},
-  location: {{ search: '' }}
-}};
-global.navigator = {{ clipboard: {{ writeText: () => Promise.resolve() }} }};
-
-{script_content}
-
 // 1. When checked, buildLocationCommands includes --reclassify
 document.getElementById('reclassifyOnLocationChange').checked = true;
 let cmdsWith = buildLocationCommands("Pangong Tso");
 let txtWith = cmdsWith.join('\n');
-if (!txtWith.includes('--reclassify')) {{
+if (!txtWith.includes('--reclassify')) {
   console.error("FAIL: Expected --reclassify when checked, got:\n" + txtWith);
   process.exit(1);
-}}
+}
 
 // 2. When unchecked, buildLocationCommands omits --reclassify
 document.getElementById('reclassifyOnLocationChange').checked = false;
 let cmdsWithout = buildLocationCommands("Pangong Tso");
 let txtWithout = cmdsWithout.join('\n');
-if (txtWithout.includes('--reclassify')) {{
+if (txtWithout.includes('--reclassify')) {
   console.error("FAIL: Expected no --reclassify when unchecked, got:\n" + txtWithout);
   process.exit(1);
-}}
+}
 
 // 3. Bulk location commands also respect bulkReclassifyOnLocationChange
 bulkLocationRowsData = [
-  {{ subdir: 'Leh Valley', location: 'Hemis' }}
+  { subdir: 'Leh Valley', location: 'Hemis' }
 ];
 document.getElementById('bulkReclassifyOnLocationChange').checked = true;
 let bulkWith = buildBulkLocationCommands().join('\n');
-if (!bulkWith.includes('--reclassify')) {{
+if (!bulkWith.includes('--reclassify')) {
   console.error("FAIL: Expected --reclassify in bulk when checked, got:\n" + bulkWith);
   process.exit(1);
-}}
+}
 
 document.getElementById('bulkReclassifyOnLocationChange').checked = false;
 let bulkWithout = buildBulkLocationCommands().join('\n');
-if (bulkWithout.includes('--reclassify')) {{
+if (bulkWithout.includes('--reclassify')) {
   console.error("FAIL: Expected no --reclassify in bulk when unchecked, got:\n" + bulkWithout);
   process.exit(1);
-}}
+}
 
 console.log("NODE RECLASSIFY TOGGLE TEST PASSED");
 "#,
-        script_content = script_content
     );
-
-    let runner_path = dir.path().join("test_reclassify_toggle_runner.js");
-    std::fs::write(&runner_path, runner_js).unwrap();
-
-    let output = Command::new("node")
-        .arg(&runner_path)
-        .output()
-        .expect("Failed to execute node");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -506,92 +376,34 @@ fn test_catalog_html_node_script_reclassify_modal_scopes_to_subdirectory() {
     generate_html_catalog("Test Trip", &items, OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let json_start = html
-        .find(r#"<script id="catalog-data" type="application/json">"#)
-        .expect("json script start");
-    let after_start = &html[json_start..];
-    let data_start = after_start.find('>').expect("close tag") + 1;
-    let data_end = after_start.find("</script>").expect("script end");
-    let embedded_json = after_start[data_start..data_end].trim();
-
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start not found");
-    let script_end = html.rfind("</script>").expect("script end not found");
-    let js_code = &html[script_start + 8..script_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-let appendedRows = [];
-const domElements = {{
-  "catalog-data": {{ textContent: String.raw`{embedded_json}` }},
-  batchCount: {{ textContent: "0" }},
-  batchCountCopy: {{ textContent: "0" }},
-  locationModal: {{ classList: {{ add: () => {{}}, remove: () => {{}} }} }},
-  reclassifyModal: {{ classList: {{ add: () => {{}}, remove: () => {{}} }} }},
-  locationScopeSelect: {{ value: "directory" }},
-  locationSubdirSelect: {{ value: "nagarhole" }},
-  locationInput: {{ value: "12.06000, 76.15111" }},
-  tabSingle: {{ style: {{}} }},
-  tabBulk: {{ style: {{}} }},
-  reclassifyChangeCount: {{ textContent: "0" }},
-  reclassifyDiffTableBody: {{
-    textContent: "",
-    appendChild: (tr) => appendedRows.push(tr),
-  }},
-  reclassifyCommandOutput: {{ textContent: "" }},
-}};
-
-global.document = {{
-  getElementById: (id) => domElements[id] || {{
-    textContent: "",
-    style: {{}},
-    classList: {{ add: () => {{}}, remove: () => {{}} }},
-    appendChild: () => {{}},
-  }},
-  createElement: (tag) => ({{
-    tag,
-    style: {{}},
-    classList: {{ add: () => {{}}, remove: () => {{}} }},
-    appendChild: () => {{}},
-  }}),
-  addEventListener: () => {{}},
-}};
-
-global.window = {{}};
-
-{js_code}
+document.getElementById('locationScopeSelect').value = 'directory';
+document.getElementById('locationSubdirSelect').value = 'nagarhole';
+document.getElementById('locationInput').value = '12.06000, 76.15111';
 
 openReclassifyReviewModal();
 
-if (reclassifyDiffItems.length !== 3) {{
+if (reclassifyDiffItems.length !== 3) {
   console.error("Expected 3 items scoped to nagarhole, got:", reclassifyDiffItems.length);
   process.exit(1);
-}}
+}
 
 const cmds = buildReclassifyCommands().join("\n");
-if (!cmds.includes('avicull location --dir "nagarhole" --location "12.06000, 76.15111" --reclassify')) {{
+if (!cmds.includes('avicull location --dir "nagarhole" --location "12.06000, 76.15111" --reclassify')) {
   console.error("Expected location --reclassify command, got:", cmds);
   process.exit(1);
-}}
+}
 
 console.log("RECLASSIFY MODAL TEST PASSED");
 "#,
-        embedded_json = embedded_json,
-        js_code = js_code
     );
 
-    let test_js_file = dir.path().join("test_reclassify_runner.js");
-    std::fs::write(&test_js_file, runner_js).expect("write test runner");
-
-    let node_status = std::process::Command::new("node")
-        .arg(&test_js_file)
-        .status()
-        .expect("failed to execute node");
-
     assert!(
-        node_status.success(),
-        "Node reclassify modal test runner must succeed"
+        output.status.success(),
+        "Node reclassify modal test runner must succeed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -610,91 +422,33 @@ fn test_catalog_html_node_script_reclassify_modal_renders_empty_state() {
     generate_html_catalog("Test Trip", &items, OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let json_start = html
-        .find(r#"<script id="catalog-data" type="application/json">"#)
-        .expect("json script start");
-    let after_start = &html[json_start..];
-    let data_start = after_start.find('>').expect("close tag") + 1;
-    let data_end = after_start.find("</script>").expect("script end");
-    let embedded_json = after_start[data_start..data_end].trim();
-
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start not found");
-    let script_end = html.rfind("</script>").expect("script end not found");
-    let js_code = &html[script_start + 8..script_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-let appendedRows = [];
-const domElements = {{
-  "catalog-data": {{ textContent: String.raw`{embedded_json}` }},
-  batchCount: {{ textContent: "0" }},
-  batchCountCopy: {{ textContent: "0" }},
-  locationModal: {{ classList: {{ add: () => {{}}, remove: () => {{}} }} }},
-  reclassifyModal: {{ classList: {{ add: () => {{}}, remove: () => {{}} }} }},
-  locationScopeSelect: {{ value: "directory" }},
-  locationSubdirSelect: {{ value: "non_existent_folder" }},
-  locationInput: {{ value: "12.06000, 76.15111" }},
-  tabSingle: {{ style: {{}} }},
-  tabBulk: {{ style: {{}} }},
-  reclassifyChangeCount: {{ textContent: "0" }},
-  reclassifyDiffTableBody: {{
-    textContent: "",
-    appendChild: (tr) => appendedRows.push(tr),
-  }},
-  reclassifyCommandOutput: {{ textContent: "" }},
-}};
-
-global.document = {{
-  getElementById: (id) => domElements[id] || {{
-    textContent: "",
-    style: {{}},
-    classList: {{ add: () => {{}}, remove: () => {{}} }},
-    appendChild: () => {{}},
-  }},
-  createElement: (tag) => ({{
-    tag,
-    style: {{}},
-    classList: {{ add: () => {{}}, remove: () => {{}} }},
-    appendChild: (child) => appendedRows.push(child),
-  }}),
-  addEventListener: () => {{}},
-}};
-
-global.window = {{}};
-
-{js_code}
+document.getElementById('locationScopeSelect').value = 'directory';
+document.getElementById('locationSubdirSelect').value = 'non_existent_folder';
+document.getElementById('locationInput').value = '12.06000, 76.15111';
 
 openReclassifyReviewModal();
 
-if (reclassifyDiffItems.length !== 0) {{
+if (reclassifyDiffItems.length !== 0) {
   console.error("Expected 0 items for non-existent subdir, got:", reclassifyDiffItems.length);
   process.exit(1);
-}}
+}
 
-if (appendedRows.length === 0) {{
+if (document.getElementById('reclassifyDiffTableBody').children.length === 0) {
   console.error("Expected an empty state row to be appended");
   process.exit(1);
-}}
+}
 
 console.log("EMPTY STATE TEST PASSED");
 "#,
-        embedded_json = embedded_json,
-        js_code = js_code
     );
 
-    let test_js_file = dir.path().join("test_reclassify_empty_runner.js");
-    std::fs::write(&test_js_file, runner_js).expect("write test runner");
-
-    let node_status = std::process::Command::new("node")
-        .arg(&test_js_file)
-        .status()
-        .expect("failed to execute node");
-
     assert!(
-        node_status.success(),
-        "Node reclassify empty state test runner must succeed"
+        output.status.success(),
+        "Node reclassify empty state test runner must succeed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -713,69 +467,28 @@ fn test_catalog_html_fallback_move_commands_do_not_rename_in_inplace_mode() {
     generate_html_catalog("Test Trip", &items, OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let json_start = html
-        .find(r#"<script id="catalog-data" type="application/json">"#)
-        .expect("json script start");
-    let after_start = &html[json_start..];
-    let data_start = after_start.find('>').expect("close tag") + 1;
-    let data_end = after_start.find("</script>").expect("script end");
-    let embedded_json = after_start[data_start..data_end].trim();
-
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start not found");
-    let after_script = &html[script_start..];
-    let code_start = after_script.find('>').expect("close tag") + 1;
-    let code_end = after_script.find("</script>").expect("script end");
-    let js_code = &after_script[code_start..code_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-let appendedRows = [];
-const rawJson = {embedded_json:?};
-global.document = {{
-  getElementById: (id) => {{
-    if (id === 'catalog-data') return {{ textContent: rawJson }};
-    return {{ value: '', checked: true, innerHTML: '', appendChild: () => {{}}, dataset: {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}, style: {{}} }};
-  }},
-  createElement: () => ({{ innerHTML: '', setAttribute: () => {{}}, style: {{}}, appendChild: () => {{}} }}),
-  querySelectorAll: () => [],
-  addEventListener: () => {{}}
-}};
-global.window = {{
-  matchMedia: () => ({{ matches: false, addEventListener: () => {{}} }})
-}};
-
-{js_code}
-
 const cmds = buildMoveCommandsForItem(CATALOG_DATA.items[0], 'Painted_Stork');
 const hasMv = cmds.some(cmd => cmd.trim().startsWith('mv ') || cmd.includes('  mv '));
-if (hasMv) {{
+if (hasMv) {
   console.error("In-place mode fallback move commands should NOT include mv commands:", cmds);
   process.exit(1);
-}}
+}
 const hasWarn = cmds.some(cmd => cmd.includes('strictly read-only'));
-if (!hasWarn) {{
+if (!hasWarn) {
   console.error("Expected warning about read-only in-place mode, got:", cmds);
   process.exit(1);
-}}
+}
 console.log("IN-PLACE NO-MV TEST PASSED");
 "#,
-        embedded_json = embedded_json,
-        js_code = js_code
     );
 
-    let test_js_file = dir.path().join("test_inplace_no_mv.js");
-    std::fs::write(&test_js_file, runner_js).expect("write test runner");
-
-    let node_status = std::process::Command::new("node")
-        .arg(&test_js_file)
-        .status()
-        .expect("failed to execute node");
-
     assert!(
-        node_status.success(),
-        "Node in-place fallback move commands test runner must succeed"
+        output.status.success(),
+        "Node in-place fallback move commands test runner must succeed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 
@@ -807,80 +520,40 @@ fn test_catalog_html_correction_commands_use_relative_path_for_disambiguation() 
     .unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
-    let json_start = html
-        .find(r#"<script id="catalog-data" type="application/json">"#)
-        .expect("json script start");
-    let after_start = &html[json_start..];
-    let data_start = after_start.find('>').expect("close tag") + 1;
-    let data_end = after_start.find("</script>").expect("script end");
-    let embedded_json = after_start[data_start..data_end].trim();
-
-    let script_start = html
-        .find("<script>\n  let CATALOG_DATA")
-        .expect("script start not found");
-    let after_script = &html[script_start..];
-    let code_start = after_script.find('>').expect("close tag") + 1;
-    let code_end = after_script.find("</script>").expect("script end");
-    let js_code = &after_script[code_start..code_end];
-
-    let runner_js = format!(
+    let output = run_catalog_js_in_node(
+        &html,
         r#"
-const rawJson = {embedded_json:?};
-global.document = {{
-  getElementById: (id) => {{
-    if (id === 'catalog-data') return {{ textContent: rawJson }};
-    return {{ value: '', checked: true, innerHTML: '', appendChild: () => {{}}, dataset: {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}, style: {{}} }};
-  }},
-  createElement: () => ({{ innerHTML: '', setAttribute: () => {{}}, style: {{}}, appendChild: () => {{}} }}),
-  querySelectorAll: () => [],
-  addEventListener: () => {{}}
-}};
-global.window = {{
-  matchMedia: () => ({{ matches: false, addEventListener: () => {{}} }})
-}};
-
-{js_code}
-
 const item1 = CATALOG_DATA.items[0];
 const item2 = CATALOG_DATA.items[1];
 
 const cmds1 = buildMoveCommandsForItem(item1, 'Painted_Stork');
 const correctCmd1 = cmds1.find(cmd => cmd.includes('avicull correct'));
-if (!correctCmd1) {{
+if (!correctCmd1) {
   console.error("Missing avicull correct command in cmds1:", cmds1);
   process.exit(1);
-}}
+}
 
 // Must contain relative path for unambiguous matching, NOT bare dubare_19
-if (!correctCmd1.includes('--file "Dubare - 2 and nagarhole 2024 /Processed - compressed/dubare_19.jpg"')) {{
+if (!correctCmd1.includes('--file "Dubare - 2 and nagarhole 2024 /Processed - compressed/dubare_19.jpg"')) {
   console.error("Expected unambiguous relative path in correction command, but got:", correctCmd1);
   process.exit(1);
-}}
+}
 
 const cmds2 = buildMoveCommandsForItem(item2, 'Painted_Stork');
 const correctCmd2 = cmds2.find(cmd => cmd.includes('avicull correct'));
-if (!correctCmd2.includes('--file "Kashmir and Dubare -1  2024/Processed/Dubare compressed/dubare_19.jpg"')) {{
+if (!correctCmd2.includes('--file "Kashmir and Dubare -1  2024/Processed/Dubare compressed/dubare_19.jpg"')) {
   console.error("Expected unambiguous relative path for item2, but got:", correctCmd2);
   process.exit(1);
-}}
+}
 
 console.log("RELATIVE PATH DISAMBIGUATION TEST PASSED");
 "#,
-        embedded_json = embedded_json,
-        js_code = js_code
     );
 
-    let test_js_file = dir.path().join("test_disambiguation.js");
-    std::fs::write(&test_js_file, runner_js).expect("write test runner");
-
-    let node_status = std::process::Command::new("node")
-        .arg(&test_js_file)
-        .status()
-        .expect("failed to execute node");
-
     assert!(
-        node_status.success(),
-        "Node disambiguation test runner must succeed"
+        output.status.success(),
+        "Node disambiguation test runner must succeed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

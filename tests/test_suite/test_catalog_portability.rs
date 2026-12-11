@@ -1,3 +1,9 @@
+//! # Catalog Path Portability & Rebase Tests
+//!
+//! Verifies relative path serialization, cross-machine catalog relocation, and
+//! live `file://` URL directory resolution in client-side scripts.
+
+use crate::common::{copy_dir_all, make_test_organize_args};
 use avicull::catalog::{
     generate_html_catalog, CatalogItem, CatalogPayload, DEFAULT_CATALOG_FILENAME,
 };
@@ -16,35 +22,10 @@ fn write_valid_jpeg(path: &Path) {
         .expect("write valid test jpeg");
 }
 
-fn copy_dir_all(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).expect("create dst dir");
-    for entry in fs::read_dir(src).expect("read src dir") {
-        let entry = entry.expect("dir entry");
-        let ty = entry.file_type().expect("file type");
-        let dst_path = dst.join(entry.file_name());
-        if ty.is_symlink() {
-            let target = fs::read_link(entry.path()).expect("read symlink");
-            std::os::unix::fs::symlink(target, dst_path).expect("recreate symlink");
-        } else if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst_path);
-        } else {
-            fs::copy(entry.path(), dst_path).expect("copy file");
-        }
-    }
-}
-
 fn extract_catalog_payload(html_path: &Path) -> CatalogPayload {
     let html = fs::read_to_string(html_path).expect("read catalog html");
-    let start_marker = r#"<script id="catalog-data" type="application/json">"#;
-    let start_idx = html
-        .find(start_marker)
-        .expect("catalog-data script tag missing")
-        + start_marker.len();
-    let end_idx = html[start_idx..]
-        .find("</script>")
-        .expect("closing script tag missing")
-        + start_idx;
-    serde_json::from_str(html[start_idx..end_idx].trim()).expect("parse CatalogPayload JSON")
+    let val = crate::common::extract_catalog_payload(&html);
+    serde_json::from_value(val).expect("parse CatalogPayload JSON")
 }
 
 fn make_organize_args(
@@ -53,31 +34,9 @@ fn make_organize_args(
     mode: OrganizationMode,
     no_models_dir: PathBuf,
 ) -> OrganizeArgs {
-    OrganizeArgs {
-        input,
-        output,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: Some(no_models_dir),
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
-    }
+    let mut args = make_test_organize_args(input, output, no_models_dir);
+    args.mode = mode;
+    args
 }
 
 fn assert_all_item_paths_relative(payload: &CatalogPayload, forbidden_prefix: Option<&Path>) {
@@ -410,7 +369,7 @@ fn test_copied_archive_organize_cache_hit_emits_new_paths() {
     run_organize(&org_a).expect("organize trip_a");
 
     let trip_b = loc_b.join("trip_copy");
-    copy_dir_all(&trip_a, &trip_b);
+    copy_dir_all(&trip_a, &trip_b).expect("copy trip_a to trip_b");
 
     // Advance copied directory mtime so directory probe detects the copy and enters cache-hit organize
     let touch_status = Command::new("touch")
@@ -813,7 +772,7 @@ fn test_copied_hierarchy_correction_does_not_mutate_original_and_handles_missing
 
     // Copy birds_hierarchy to loc_b while keeping loc_a intact
     let hier_b = loc_b.join("birds_hierarchy_copy");
-    copy_dir_all(&hier_a, &hier_b);
+    copy_dir_all(&hier_a, &hier_b).expect("copy hier_a to hier_b");
 
     let orig_bucket_dir = hier_a.join("_No_Subject_Detected");
     let orig_link = fs::read_dir(&orig_bucket_dir)

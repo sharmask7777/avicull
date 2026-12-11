@@ -511,3 +511,60 @@ fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
         "All command copy helpers must route through copyCommandTextWithFeedback"
     );
 }
+
+#[test]
+fn test_guardrail_test_suite_hermetic_isolation() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let suite_dir = manifest_dir.join("tests/test_suite");
+    let entries = fs::read_dir(&suite_dir).expect("read tests/test_suite");
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+            continue;
+        }
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        if file_name == "test_static_architecture_guardrails.rs" {
+            continue;
+        }
+
+        let content = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+
+        for (idx, raw_line) in content.lines().enumerate() {
+            let trimmed = raw_line.trim();
+            if trimmed.starts_with("//") {
+                continue;
+            }
+            assert!(
+                !trimmed.contains("std::env::set_var")
+                    && !trimmed.contains("std::env::remove_var")
+                    && !trimmed.contains("env::set_var")
+                    && !trimmed.contains("env::remove_var"),
+                "Test isolation violation in {}:{}: never mutate process-wide env (`set_var`/`remove_var`); use Command::env/env_remove in a subprocess instead.",
+                path.display(),
+                idx + 1
+            );
+            assert!(
+                !trimmed.contains(r#"join("fixtures/"#),
+                "Test isolation violation in {}:{}: never write directly to repo `fixtures/`; write to `tempfile::tempdir()` instead.",
+                path.display(),
+                idx + 1
+            );
+        }
+    }
+}
+
+#[test]
+fn test_guardrail_snapshot_harness_requires_update_flag() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let snapshot_rs = manifest_dir.join("tests/test_suite/test_catalog_snapshot.rs");
+    let content = fs::read_to_string(&snapshot_rs).expect("read test_catalog_snapshot.rs");
+    assert!(
+        !content.contains("!snapshot_path.exists() || std::env::var(\"UPDATE_SNAPSHOTS\")"),
+        "test_catalog_snapshot.rs must fail loudly when a .snap file is missing unless UPDATE_SNAPSHOTS=1 is explicitly set"
+    );
+}

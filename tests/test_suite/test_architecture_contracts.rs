@@ -7,15 +7,110 @@
 //! - Scanners (`src/scanner.rs`, `src/scanner/`) must NEVER depend on presentation (`src/catalog/`).
 //! - Machine learning classification (`src/classifier.rs`, `src/burst.rs`) must remain decoupled from presentation.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-fn parse_crate_imports(file_path: &Path) -> Vec<String> {
-    let content = fs::read_to_string(file_path).unwrap_or_default();
-    let mut imports = Vec::new();
-    let mut in_test_cfg = false;
+/// Strips `//` line comments and double-quoted string literal contents from a Rust source line.
+fn strip_comments_and_strings(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.char_indices().peekable();
+    let mut in_string = false;
+    let mut escape = false;
 
-    for line in content.lines() {
+    while let Some((_, ch)) = chars.next() {
+        if in_string {
+            if escape {
+                escape = false;
+            } else if ch == '\\' {
+                escape = true;
+            } else if ch == '"' {
+                in_string = false;
+                out.push('"');
+            }
+            continue;
+        }
+        if ch == '/' && chars.peek().is_some_and(|(_, next)| *next == '/') {
+            break;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push('"');
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Extracts top-level crate submodule names from a `crate::...` path or brace group.
+fn extract_modules_after_crate(after_crate: &str, out: &mut BTreeSet<String>) {
+    let trimmed = after_crate.trim();
+    if let Some(inner) = trimmed.strip_prefix('{') {
+        let mut depth = 1usize;
+        let mut current = String::new();
+        for ch in inner.chars() {
+            match ch {
+                '{' => {
+                    if depth == 1 {
+                        let ident = current
+                            .split("::")
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .trim_end_matches(';');
+                        if !ident.is_empty()
+                            && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            out.insert(ident.to_string());
+                        }
+                    }
+                    depth += 1;
+                    current.push(ch);
+                }
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let ident = current.split("::").next().unwrap_or("").trim();
+                        if !ident.is_empty()
+                            && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        {
+                            out.insert(ident.to_string());
+                        }
+                        break;
+                    }
+                    current.push(ch);
+                }
+                ',' if depth == 1 => {
+                    let ident = current.split("::").next().unwrap_or("").trim();
+                    if !ident.is_empty()
+                        && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        out.insert(ident.to_string());
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+    } else {
+        let ident: String = trimmed
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if !ident.is_empty() {
+            out.insert(ident);
+        }
+    }
+}
+
+fn parse_crate_imports_from_str(content: &str) -> Vec<String> {
+    let mut imports = BTreeSet::new();
+    let mut in_test_cfg = false;
+    let mut pending_use: Option<String> = None;
+
+    for raw_line in content.lines() {
+        let line = strip_comments_and_strings(raw_line);
         let trimmed = line.trim();
 
         // Skip unit test submodules
@@ -26,31 +121,48 @@ fn parse_crate_imports(file_path: &Path) -> Vec<String> {
         if in_test_cfg && trimmed.starts_with("mod tests") {
             break;
         }
+        if trimmed.is_empty() {
+            continue;
+        }
 
-        // Handle `use crate::...` and `pub use crate::...`
-        let search_prefix = if let Some(after) = trimmed.strip_prefix("pub use crate::") {
-            Some(after)
-        } else {
-            trimmed.strip_prefix("use crate::")
-        };
-
-        if let Some(after_crate) = search_prefix {
-            // Strip group delimiters like `{` or `}`
-            let cleaned = after_crate.trim_start_matches('{');
-            let tokens = cleaned.split([';', ' ']).next().unwrap_or("");
-            for part in tokens.split(',') {
-                let token = part
-                    .split(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim_matches(|c: char| c.is_whitespace() || c == '{' || c == '}');
-                if !token.is_empty() {
-                    imports.push(token.to_string());
+        if let Some(ref mut buf) = pending_use {
+            buf.push(' ');
+            buf.push_str(trimmed);
+            if trimmed.contains(';') {
+                let stmt = buf.clone();
+                pending_use = None;
+                let after = stmt
+                    .trim_start()
+                    .strip_prefix("pub use crate::")
+                    .or_else(|| stmt.trim_start().strip_prefix("use crate::"));
+                if let Some(rest) = after {
+                    extract_modules_after_crate(rest, &mut imports);
                 }
             }
+            continue;
+        }
+
+        if (trimmed.starts_with("use crate::") || trimmed.starts_with("pub use crate::"))
+            && !trimmed.contains(';')
+        {
+            pending_use = Some(trimmed.to_string());
+            continue;
+        }
+
+        // Scan any `crate::<mod>` occurrences (covers single-line `use` and inline `crate::<mod>::`)
+        let mut rest = trimmed;
+        while let Some(pos) = rest.find("crate::") {
+            let after = &rest[pos + "crate::".len()..];
+            extract_modules_after_crate(after, &mut imports);
+            rest = after;
         }
     }
-    imports
+    imports.into_iter().collect()
+}
+
+fn parse_crate_imports(file_path: &Path) -> Vec<String> {
+    let content = fs::read_to_string(file_path).unwrap_or_default();
+    parse_crate_imports_from_str(&content)
 }
 
 #[test]
@@ -98,7 +210,7 @@ fn test_storage_does_not_depend_on_catalog_or_cli() {
         }
     }
 
-    let forbidden = ["catalog", "cli"];
+    let forbidden = ["catalog", "organizer", "cli"];
     for f in files {
         let imports = parse_crate_imports(&f);
         for imp in &imports {
@@ -175,10 +287,16 @@ fn test_subsystems_do_not_depend_on_orchestration_or_cli() {
         "geo.rs",
         "classifier.rs",
         "burst.rs",
+        "detector.rs",
+        "manifest.rs",
+        "dataset.rs",
+        "update.rs",
         "scanner.rs",
         "scanner/probe.rs",
         "location/mod.rs",
-        "location/parser.rs",
+        "location/coord_parser.rs",
+        "location/gazetteer.rs",
+        "location/path_parser.rs",
         "location/resolver.rs",
     ];
     let forbidden = ["organizer", "catalog", "cli"];
@@ -229,4 +347,31 @@ fn test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override() {
             }
         }
     }
+}
+
+#[test]
+fn test_parse_crate_imports_handles_multiline_and_inline_paths() {
+    let sample = r#"
+        use crate::{
+            catalog::CatalogItem,
+            organizer::{run_organize, clean},
+        };
+        pub use crate::db::ManifestDb;
+
+        fn helper() {
+            let _ = crate::geo::lookup();
+            // crate::should_be_ignored_in_comment::foo();
+            let _msg = "crate::should_be_ignored_in_string::bar";
+        }
+    "#;
+    let imports = parse_crate_imports_from_str(sample);
+    assert_eq!(
+        imports,
+        vec![
+            "catalog".to_string(),
+            "db".to_string(),
+            "geo".to_string(),
+            "organizer".to_string(),
+        ]
+    );
 }

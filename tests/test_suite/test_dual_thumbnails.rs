@@ -1,3 +1,9 @@
+//! # Dual Thumbnail Embedding Strategy Tests
+//!
+//! Validates `ThumbnailEmbeddingPolicy` thresholds, relative preview path generation,
+//! and embedded vs. suppressed micro-thumbnail serialization.
+
+use crate::common::make_test_catalog_item;
 use avicull::catalog::{
     generate_html_catalog_with_policy, CatalogItem, CatalogPayload, ThumbnailEmbeddingPolicy,
     CATALOG_FILES_DIR,
@@ -12,42 +18,22 @@ fn make_test_item(id: &str, stem: &str, subdir: Option<&str>) -> CatalogItem {
         Some(sub) => PathBuf::from(format!("{sub}/{stem}.CR2")),
         None => PathBuf::from(format!("{stem}.CR2")),
     };
-    CatalogItem {
-        bundle_id: id.to_string(),
-        original_stem: stem.to_string(),
-        current_path: current_path.clone(),
-        primary_image: current_path,
-        companion_images: vec![],
-        sidecar_files: vec![],
-        relative_preview_path: None,
-        is_local: Some(false),
-        assigned_species: "Common Kingfisher".to_string(),
-        scientific_name: Some("Alcedo atthis".to_string()),
-        routing_tier: RoutingTier::ConfirmedSpecies,
-        confidence: 0.96,
-        capture_date: Some("2024-05-15".to_string()),
-        location_name: Some("Kaziranga".to_string()),
-        location_source: Some("trip_gazetteer".to_string()),
-        subdirectory: subdir.map(String::from),
-        top_predictions: vec![],
-        category: AssetCategory::Bird,
-        review_state: avicull::types::ReviewState::None,
-    }
+    let mut item = make_test_catalog_item(id, "Common Kingfisher");
+    item.original_stem = stem.to_string();
+    item.current_path = current_path.clone();
+    item.primary_image = current_path;
+    item.scientific_name = Some("Alcedo atthis".to_string());
+    item.confidence = 0.96;
+    item.capture_date = Some("2024-05-15".to_string());
+    item.location_name = Some("Kaziranga".to_string());
+    item.location_source = Some("trip_gazetteer".to_string());
+    item.subdirectory = subdir.map(String::from);
+    item
 }
 
 fn extract_catalog_payload(html: &str) -> CatalogPayload {
-    let json_str = extract_raw_catalog_json(html);
-    serde_json::from_str(json_str).expect("valid CatalogPayload json")
-}
-
-fn extract_raw_catalog_json(html: &str) -> &str {
-    let json_start = html
-        .find(r#"<script id="catalog-data" type="application/json">"#)
-        .expect("catalog-data start tag");
-    let after_start = &html[json_start..];
-    let data_start = after_start.find('>').expect("close script tag") + 1;
-    let data_end = after_start.find("</script>").expect("script end tag");
-    after_start[data_start..data_end].trim()
+    let val = crate::common::extract_catalog_payload(html);
+    serde_json::from_value(val).expect("valid CatalogPayload json")
 }
 
 #[test]
