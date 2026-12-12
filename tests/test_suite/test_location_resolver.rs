@@ -1,3 +1,7 @@
+//! # Integration Test: Test Location Resolver
+//!
+//! 4-tier location precedence resolution.
+
 // tests/test_location_resolver.rs
 
 use avicull::location::gazetteer::GazetteerEngine;

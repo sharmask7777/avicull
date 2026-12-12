@@ -1,3 +1,7 @@
+//! # Integration Test: Test Diversity Classification
+//!
+//! Multi-taxa diversity classification routing.
+
 use avicull::types::{BundleDecision, RoutingTier, SpeciesPrediction};
 use std::path::PathBuf;
 

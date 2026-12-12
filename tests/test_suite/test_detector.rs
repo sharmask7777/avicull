@@ -1,3 +1,7 @@
+//! # Integration Test: Test Detector
+//!
+//! Bird detector cropping, padding, and mock inference contracts.
+
 use avicull::detector::*;
 use image::{DynamicImage, Rgb, RgbImage};
 

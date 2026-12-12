@@ -1,3 +1,7 @@
+//! # Integration Test: Test Inplace Rename
+//!
+//! In-place rename mode: atomic pairs and journaling.
+
 use avicull::organizer::*;
 use avicull::types::*;
 use std::fs::{self, File};

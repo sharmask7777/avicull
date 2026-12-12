@@ -26,6 +26,9 @@ pub struct Detection {
 
 /// Abstract Bird Detector interface for testability and runtime flexibility.
 pub trait BirdDetector: Send + Sync {
+    ///
+    /// # Errors
+    /// Returns an error if inference fails or the model backend is unavailable.
     fn detect(&self, image: &DynamicImage) -> Result<Vec<Detection>>;
 }
 
@@ -55,6 +58,9 @@ pub struct OrtBirdDetector {
 }
 
 impl OrtBirdDetector {
+    ///
+    /// # Errors
+    /// Returns an error if the model file cannot be loaded by the ONNX runtime.
     pub fn new(model_path: &Path) -> Result<Self> {
         Ok(Self {
             model_path: model_path.to_path_buf(),

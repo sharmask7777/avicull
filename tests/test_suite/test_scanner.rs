@@ -1,3 +1,7 @@
+//! # Integration Test: Test Scanner
+//!
+//! Input traversal, sidecar bundling, and dataless guards.
+
 use avicull::scanner::*;
 use std::fs::{self, File};
 use std::io::Write;

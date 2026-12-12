@@ -1,3 +1,7 @@
+//! # Integration Test: Test Location Precedence
+//!
+//! LocationSource precedence trait unification.
+
 use anyhow::Result;
 use avicull::location::resolver::ResolvedLocation;
 use avicull::manifest::ManifestDb;

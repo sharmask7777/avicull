@@ -1,3 +1,7 @@
+//! # Integration Test: Test Dataset Generator
+//!
+//! Mini-dataset generation used by E2E fixture seeding.
+
 use avicull::dataset::*;
 use std::fs;
 use std::path::PathBuf;

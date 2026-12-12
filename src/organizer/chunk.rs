@@ -25,6 +25,9 @@ impl ChunkBudget {
 }
 
 /// Parses human-readable size strings (e.g. "5GB", "500MB", "1024KB", "1048576") into byte counts.
+///
+/// # Errors
+/// Returns an error if the size string is empty or cannot be parsed.
 pub fn parse_size_budget(size_str: &str) -> Result<u64> {
     let trimmed = size_str.trim();
     if trimmed.is_empty() {

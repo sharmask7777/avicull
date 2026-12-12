@@ -1,3 +1,7 @@
+//! # Integration Test: Test Help
+//!
+//! Embedded help topics and CLI reference rendering.
+
 use avicull::help::{list_topics, render_help, HelpTopic};
 use std::str::FromStr;
 

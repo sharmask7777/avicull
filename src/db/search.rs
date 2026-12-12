@@ -6,6 +6,9 @@ use anyhow::Result;
 use super::ManifestDb;
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn find_candidate_bundle_entries_by_query(
         &self,
         query: &str,

@@ -30,6 +30,9 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 
+///
+/// # Errors
+/// Returns an error if the catalog output directory cannot be created or the HTML cannot be written.
 pub fn generate_html_catalog(
     trip_name: &str,
     items: &[CatalogItem],
@@ -45,6 +48,9 @@ pub fn generate_html_catalog(
     )
 }
 
+///
+/// # Errors
+/// Returns an error if the catalog output directory cannot be created or the HTML cannot be written.
 pub fn generate_html_catalog_with_policy(
     trip_name: &str,
     items: &[CatalogItem],

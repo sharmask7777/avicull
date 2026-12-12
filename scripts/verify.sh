@@ -106,10 +106,14 @@ else
     echo -e "${YELLOW}  Install via: brew install cargo-deny (or: cargo install --locked cargo-deny)${NC}\n"
 fi
 
-# 7. Playwright E2E UI Smoke Test
-echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test...${NC}"
+# 7. Playwright E2E UI Smoke Test (all specs)
+echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
-    if npm --prefix tests/e2e test -- bird_catalog.spec.ts batch_corrections.spec.ts catalog_visual_snapshot.spec.ts --project=chromium; then
+    # Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
+    cargo run --quiet --example generate_fixture_catalog >/dev/null
+    cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
+    # shellcheck disable=SC2086
+    if AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
         echo -e "${GREEN}✓ Playwright E2E UI smoke test passed.${NC}\n"
     else
         echo -e "${RED}✗ Playwright E2E UI smoke test failed.${NC}\n"

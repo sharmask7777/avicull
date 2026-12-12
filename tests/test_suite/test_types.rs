@@ -1,3 +1,7 @@
+//! # Integration Test: Test Types
+//!
+//! Core domain types: AssetBundle, BundleDecision, RoutingTier.
+
 use avicull::types::*;
 use std::path::PathBuf;
 

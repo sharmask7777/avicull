@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { TAXA_CATALOG_URL } from './fixtures';
 import path from 'path';
 
-const FIXTURE_PATH = `file://${path.resolve(__dirname, '../../fixtures/test_taxa_catalog.html')}`;
+const FIXTURE_PATH = TAXA_CATALOG_URL;
 
 test.describe('Avicull Taxa Categories & Unified Semantic Search E2E Tests', () => {
   test.beforeEach(async ({ page }) => {

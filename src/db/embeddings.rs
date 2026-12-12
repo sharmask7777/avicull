@@ -10,6 +10,9 @@ use std::path::Path;
 use super::{has_column, routing_tier_from_db_str, routing_tier_to_db_str, ManifestDb};
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn insert_bundle_decision(
         &self,
         decision: &BundleDecision,

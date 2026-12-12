@@ -1,3 +1,7 @@
+//! # Integration Test: Test Regional Prior
+//!
+//! Regional checklist priors and geo-weight flooring.
+
 use avicull::classifier::{
     compute_posterior, get_regional_prior_multiplier, load_embedded_regional_checklists,
     EMBEDDED_REGIONAL_CHECKLISTS,

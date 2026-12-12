@@ -1,3 +1,7 @@
+//! # Integration Test: Test Subdirectory Manifest Inheritance
+//!
+//! Subdirectory manifest inheritance and rollups.
+
 use avicull::db::ManifestDb;
 use avicull::types::{
     AssetBundle, BundleDecision, GpsCoordinate, LocationSource, RoutingTier, SpeciesPrediction,

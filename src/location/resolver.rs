@@ -306,6 +306,9 @@ pub fn resolve_from_override(
 /// Resolves geographic locations for trip directories using candidate tokens,
 /// interactive disambiguation prompts, or non-interactive confident matching,
 /// backed by persistent SQLite caching.
+///
+/// # Errors
+/// Returns an error if location resolution I/O or gazetteer persistence fails.
 pub fn resolve_trip_locations<R: BufRead, W: Write>(
     trips_to_tokens: &[(String, Vec<String>)],
     engine: &GazetteerEngine,

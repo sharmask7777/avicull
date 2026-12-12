@@ -1,3 +1,7 @@
+//! # Integration Test: Test Storage Backend
+//!
+//! Storage backend locality, retries, and preview extraction.
+
 use avicull::storage::cloud::MacOSCloudStorageBackend;
 use avicull::storage::network::NetworkShareBackend;
 use avicull::storage::{detect_storage_backend, FileLocality, StorageBackend, StorageKind};

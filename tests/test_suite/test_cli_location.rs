@@ -1,3 +1,7 @@
+//! # Integration Test: Test Cli Location
+//!
+//! `avicull location` CLI override and reclassify flows.
+
 use anyhow::Result;
 use avicull::manifest::ManifestDb;
 use std::fs;

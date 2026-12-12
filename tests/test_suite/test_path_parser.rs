@@ -1,3 +1,7 @@
+//! # Integration Test: Test Path Parser
+//!
+//! Path parsing: stems, compound extensions, and slugs.
+
 // tests/test_path_parser.rs
 use avicull::location::path_parser::{
     extract_candidate_location_tokens, is_structural_noise_token,

@@ -44,6 +44,9 @@ use std::path::{Path, PathBuf};
 
 /// Validates that the requested organization mode is supported by the storage backend.
 /// Rejects `--mode hierarchy` on non-local storage backends (CloudStorage / NetworkShare).
+///
+/// # Errors
+/// Returns an error if the underlying I/O, database, or filesystem operation fails.
 pub fn validate_organization_mode_for_backend(
     backend: &dyn StorageBackend,
     mode: OrganizationMode,
@@ -283,6 +286,9 @@ pub fn compute_target_dir_with_category(
 
 /// Unlinks generated hard links or rolls back in-place renames for a given run ID,
 /// leaving input files completely untouched and restoring original filenames.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_operations(db: &ManifestDb, run_id: &str) -> Result<usize> {
     let ops = db.get_run_operations(run_id)?;
     let mut cleaned_count = 0usize;
@@ -362,6 +368,9 @@ pub fn clean_run_operations(db: &ManifestDb, run_id: &str) -> Result<usize> {
 
 /// Unlinks all generated hard links in output directory for a given run ID,
 /// leaving input files completely untouched. Also safely rolls back any in-place renames.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_hardlinks(db: &ManifestDb, run_id: &str) -> Result<usize> {
     clean_run_operations(db, run_id)
 }
@@ -440,6 +449,9 @@ pub fn materialize_chunk_with_retry(
 }
 
 /// Reverts all in-place renames for a given run ID.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_inplace(db: &ManifestDb, run_id: &str) -> Result<usize> {
     db.rollback_inplace_renames(run_id)
 }

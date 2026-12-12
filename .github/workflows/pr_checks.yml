@@ -86,6 +86,41 @@ jobs:
       - name: Run Python Verification Suite (ruff, mypy, pytest with coverage gate)
         run: ./scripts/verify_python.sh
 
+  playwright-e2e:
+    name: Playwright Catalog E2E (chromium)
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Playwright dependencies and chromium
+        run: |
+          npm --prefix tests/e2e ci
+          npx --prefix tests/e2e playwright install chromium
+
+      - name: Generate deterministic E2E fixtures
+        env:
+          AVICULL_NO_UPDATE_CHECK: "1"
+        run: |
+          cargo run --quiet --example generate_fixture_catalog
+          cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored
+
+      - name: Run Playwright E2E suite
+        env:
+          AVICULL_NO_UPDATE_CHECK: "1"
+        run: npm --prefix tests/e2e test -- --project=chromium
+
   build-sanity:
     name: Release Build Sanity Check
     runs-on: macos-15

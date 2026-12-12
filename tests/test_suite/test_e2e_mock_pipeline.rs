@@ -1,3 +1,7 @@
+//! # Integration Test: Test E2E Mock Pipeline
+//!
+//! Mock pipeline organize-to-catalog end-to-end.
+
 use avicull::classifier::{get_regional_prior_multiplier, EMBEDDED_REGIONAL_CHECKLISTS};
 use avicull::db::ManifestDb;
 use avicull::location::gazetteer::GazetteerEngine;

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Burst
+//!
+//! Burst clustering and confidence-weighted consensus.
+
 use avicull::burst::*;
 use avicull::types::*;
 

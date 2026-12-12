@@ -9,6 +9,9 @@ use super::embeddings::insert_bundle_decision;
 use super::{ChildSyncRecord, ManifestDb};
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn import_child_manifest(&self, child_db_path: &Path, rel_subdir: &Path) -> Result<usize> {
         if !child_db_path.exists() {
             anyhow::bail!(

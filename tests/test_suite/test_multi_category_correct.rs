@@ -1,3 +1,7 @@
+//! # Integration Test: Test Multi Category Correct
+//!
+//! Multi-category correct command flows (Mammalia/Insecta/Scenery).
+
 use avicull::db::ManifestDb;
 use avicull::organizer::apply_bundle_correction_with_category;
 use avicull::types::{

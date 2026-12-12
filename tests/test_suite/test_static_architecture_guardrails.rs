@@ -611,6 +611,47 @@ fn test_guardrail_hermetic_isolation_catches_synthetic_violations() {
 }
 
 #[test]
+fn test_guardrail_test_suite_module_doc_headers() {
+    // Every test_suite module must open with a `//!` doc header describing its
+    // scope (Task 10 audit). Fails if a new module is added without one.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let suite_dir = manifest_dir.join("tests/test_suite");
+    let mut rs_files = Vec::new();
+    collect_rs_files_recursive(&suite_dir, &mut rs_files);
+    let mut missing = Vec::new();
+    for path in &rs_files {
+        if path.file_name().is_some_and(|n| n == "main.rs") {
+            continue;
+        }
+        let content = fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        if !content.trim_start().starts_with("//!") {
+            missing.push(path.display().to_string());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "test_suite modules missing `//!` doc header: {missing:?}"
+    );
+}
+
+#[test]
+fn test_guardrail_cargo_toml_strict_doc_lints() {
+    // Task 10: missing_errors_doc / missing_panics_doc must be denied (not
+    // allowed) once every pub Result fn carries an `# Errors` section.
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let cargo_toml = fs::read_to_string(manifest_dir.join("Cargo.toml")).expect("read Cargo.toml");
+    assert!(
+        cargo_toml.contains("missing_errors_doc = \"deny\""),
+        "Cargo.toml must deny missing_errors_doc"
+    );
+    assert!(
+        cargo_toml.contains("missing_panics_doc = \"deny\""),
+        "Cargo.toml must deny missing_panics_doc"
+    );
+}
+
+#[test]
 fn test_guardrail_snapshot_harness_requires_update_flag() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let snapshot_rs = manifest_dir.join("tests/test_suite/test_catalog_snapshot.rs");

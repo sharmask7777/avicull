@@ -1,10 +1,9 @@
 import { test, expect } from '@playwright/test';
-import { execFileSync } from 'child_process';
-import fs from 'fs';
+import { BIRD_CATALOG_URL, fixtureUrl } from './fixtures';
 import os from 'os';
 import path from 'path';
 
-const FIXTURE_PATH = `file://${path.resolve(__dirname, '../../fixtures/test_bird_catalog.html')}`;
+const FIXTURE_PATH = BIRD_CATALOG_URL;
 
 // Helper modifier: Mac uses 'Meta', other OSes can use 'Control' or 'Meta'
 const CMD_MODIFIER = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -647,124 +646,10 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
   });
 
   test.describe('Human Review State & Validate Flow', () => {
-    let tmpDir: string;
-    let catalogUrl: string;
-
-    test.beforeAll(() => {
-      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'avicull-review-ui-'));
-      const dbDir = path.join(tmpDir, 'avicull_catalog_files');
-      fs.mkdirSync(dbDir, { recursive: true });
-      const dbPath = path.join(dbDir, 'manifest.sqlite');
-
-      const pyScript = `
-import sqlite3, json
-conn = sqlite3.connect(${JSON.stringify(dbPath)})
-conn.executescript("""
-CREATE TABLE IF NOT EXISTS runs (
-    run_id TEXT PRIMARY KEY, started_at INTEGER NOT NULL, completed_at INTEGER,
-    mode TEXT NOT NULL, input_root TEXT NOT NULL, output_root TEXT, status TEXT NOT NULL,
-    config_json TEXT NOT NULL DEFAULT '{}'
-);
-CREATE TABLE IF NOT EXISTS bundles (
-    bundle_id TEXT PRIMARY KEY,
-    run_id TEXT NOT NULL,
-    source_inode INTEGER NOT NULL,
-    trip_folder TEXT NOT NULL,
-    original_stem TEXT NOT NULL,
-    capture_timestamp_ms INTEGER,
-    lat REAL,
-    lon REAL,
-    location_source TEXT,
-    burst_id TEXT,
-    detection_conf REAL,
-    bbox_json TEXT,
-    assigned_species_slug TEXT NOT NULL,
-    frame_conf REAL NOT NULL,
-    final_conf REAL NOT NULL,
-    routing_tier TEXT NOT NULL,
-    top5_predictions_json TEXT NOT NULL,
-    bundle_json TEXT NOT NULL,
-    is_user_override INTEGER NOT NULL DEFAULT 0,
-    review_state TEXT NOT NULL DEFAULT 'none',
-    relative_path TEXT,
-    was_dataless INTEGER DEFAULT 0,
-    category TEXT NOT NULL DEFAULT 'No_Subject_Detected',
-    visual_embedding BLOB
-);
-CREATE TABLE IF NOT EXISTS bundle_thumbnails (
-    bundle_id TEXT PRIMARY KEY,
-    embedded_thumb_data_uri TEXT,
-    updated_at INTEGER NOT NULL DEFAULT 0
-);
-""")
-conn.execute("INSERT INTO runs (run_id, started_at, completed_at, mode, input_root, status) VALUES ('r1', 1000, 1001, 'in-place', ?, 'completed')", (${JSON.stringify(tmpDir)},))
-rows = [
-    ('b_review', 101, 'IMG_0001', 'himalayan_monal', 'NeedsReview', 'Himalayan Monal', 'Lophophorus impejanus', 0.62, 'none', 'IMG_0001.JPG'),
-    ('b_corrected', 102, 'IMG_0002', 'kalij_pheasant', 'ConfirmedSpecies', 'Kalij Pheasant', 'Lophura leucomelanos', 1.0, 'human_corrected', 'IMG_0002.JPG'),
-    ('b_unreviewed', 103, 'IMG_0003', 'rose_ringed_parakeet', 'ConfirmedSpecies', 'Rose-ringed Parakeet', 'Psittacula krameri', 0.95, 'none', 'IMG_0003.JPG'),
-    ('b_nobird', 104, 'IMG_0004', '_No_Bird_Detected', 'NoBirdDetected', 'No Subject Detected', None, 0.0, 'none', 'IMG_0004.JPG'),
-]
-for bid, inode, stem, slug, tier, common, sci, conf, rev, rel in rows:
-    bundle_obj = {
-        "bundle_id": bid,
-        "source_inode": inode,
-        "trip_folder": "",
-        "trip_folder_name": "",
-        "original_stem": stem,
-        "primary_image": rel,
-        "companion_images": [],
-        "sidecar_files": [],
-        "capture_timestamp_ms": 1700000000000,
-        "gps": None,
-        "location_name": None,
-        "location_source": None,
-        "burst_id": None,
-        "detection_conf": conf,
-        "bbox": None,
-        "assigned_species_slug": slug,
-        "assigned_species": common,
-        "scientific_name": sci,
-        "frame_conf": conf,
-        "final_conf": conf,
-        "routing_tier": tier,
-        "top5_predictions": [],
-        "is_user_override": False,
-        "review_state": rev,
-        "relative_path": rel,
-        "was_dataless": False,
-        "category": "Bird"
-    }
-    conn.execute("""
-        INSERT INTO bundles (
-            bundle_id, run_id, source_inode, trip_folder, original_stem,
-            detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier,
-            top5_predictions_json, bundle_json, is_user_override, review_state,
-            relative_path, was_dataless, category
-        ) VALUES (?, 'r1', ?, '', ?, ?, 'null', ?, ?, ?, ?, '[]', ?, 0, ?, ?, 0, 'Bird')
-    """, (bid, inode, stem, conf, slug, conf, conf, tier, json.dumps(bundle_obj), rev, rel))
-conn.commit()
-conn.close()
-`;
-      execFileSync('python3', ['-c', pyScript], { stdio: 'inherit' });
-
-      const repoRoot = path.resolve(__dirname, '../..');
-      const binPath = path.join(repoRoot, 'target/debug/avicull');
-      if (fs.existsSync(binPath)) {
-        execFileSync(binPath, ['render-catalog', '--input', tmpDir], { stdio: 'inherit' });
-      } else {
-        execFileSync('cargo', ['run', '--quiet', '--', 'render-catalog', '--input', tmpDir], {
-          cwd: repoRoot,
-          stdio: 'inherit',
-        });
-      }
-      catalogUrl = `file://${path.join(tmpDir, 'catalog.html')}`;
-    });
-
-    test.afterAll(() => {
-      if (tmpDir && fs.existsSync(tmpDir)) {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    });
+    // Fixture is pre-rendered from a real SQLite manifest by
+    // `cargo test --test test_suite -- test_e2e_fixture_generation --include-ignored`
+    // (ManifestDb::record_bundle + insert_bundle_decision, no inline DDL).
+    const catalogUrl = fixtureUrl('human_review/catalog.html');
 
     test('validating a NeedsReview card updates badges, pill counts, command box, and filters', async ({ page }) => {
       await page.goto(catalogUrl);

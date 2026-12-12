@@ -1,23 +1,11 @@
 import { test, expect } from '@playwright/test';
-import fs from 'fs';
-import path from 'path';
+import { MOCK_CATALOG_URL } from './fixtures';
 
-// Validates the live generated HTML catalog from the local mock dataset demo (in-place or hierarchy)
-// Falls back to target/mock_run_output or committed reference snapshot when a live run demo directory is not active in /tmp
-const INPLACE_PATH = path.resolve('/tmp/avicull_pr23_demo/bird_catalog.html');
-const HIERARCHY_PATH = path.resolve('/tmp/avicull_pr23_demo/birds_hierarchy/bird_catalog.html');
-const TARGET_MOCK_PATH = path.resolve(__dirname, '../../target/mock_run_output/bird_catalog.html');
-const SNAPSHOT_PATH = path.resolve(__dirname, '../fixtures/snapshots/bird_catalog_reference.snap');
-
-const RESOLVED_PATH = fs.existsSync(TARGET_MOCK_PATH)
-  ? TARGET_MOCK_PATH
-  : fs.existsSync(INPLACE_PATH)
-  ? INPLACE_PATH
-  : fs.existsSync(HIERARCHY_PATH)
-  ? HIERARCHY_PATH
-  : SNAPSHOT_PATH;
-
-const DEMO_CATALOG_PATH = `file://${RESOLVED_PATH}`;
+// Validates the deterministic mock-dataset catalog rendered from a real
+// SQLite manifest (see tests/test_suite/test_e2e_fixture_generation.rs).
+// The Kelp Gull card is NeedsReview (6 confirmed / 1 review of 7 total),
+// matching the production `create-mini-dataset` + organize pipeline output.
+const DEMO_CATALOG_PATH = MOCK_CATALOG_URL;
 
 test.describe('Mock Directory Structure Catalog Visual & Interaction Tests', () => {
   test.beforeEach(async ({ page }) => {
@@ -31,8 +19,8 @@ test.describe('Mock Directory Structure Catalog Visual & Interaction Tests', () 
 
     // Verify stats header
     await expect(page.locator('#statTotal')).toHaveText('7');
-    await expect(page.locator('#statConfirmed')).toHaveText('7');
-    await expect(page.locator('#statReview')).toHaveText('0');
+    await expect(page.locator('#statConfirmed')).toHaveText('6');
+    await expect(page.locator('#statReview')).toHaveText('1');
   });
 
   test('displays species name, date, and location on distinct lines', async ({ page }) => {

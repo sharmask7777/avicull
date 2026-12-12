@@ -544,6 +544,9 @@ pub fn resolve_location_override(
 }
 
 /// Applies the override and builds the confirmation block for the `location` command.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> Result<String> {
     let resolved = resolve_location_override(&args.location)?;
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());

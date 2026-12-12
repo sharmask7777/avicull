@@ -210,6 +210,9 @@ pub fn find_species_typo_suggestion(
 }
 
 /// Applies a direct manual classification correction for a single photo bundle or burst defaulting to `"Bird"`.
+///
+/// # Errors
+/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
 pub fn apply_bundle_correction(
     db: &ManifestDb,
     operating_root: &Path,
@@ -735,6 +738,9 @@ fn finalize_bundle_action(
 /// When `propagate_burst` is enabled or confirmed interactively, all frames belonging
 /// to the same burst are reclassified and relocated lockstep.
 #[allow(clippy::too_many_arguments)]
+///
+/// # Errors
+/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
 pub fn apply_bundle_correction_with_category(
     db: &ManifestDb,
     operating_root: &Path,

@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { BIRD_CATALOG_URL } from './fixtures';
 import path from 'path';
 
-const FIXTURE_PATH = `file://${path.resolve(__dirname, '../../fixtures/test_bird_catalog.html')}`;
+const FIXTURE_PATH = BIRD_CATALOG_URL;
 
 test.describe('Species Deep Dive Modal', () => {
   test.beforeEach(async ({ page }) => {

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Update
+//!
+//! Self-update checker and release downloader safety.
+
 use avicull::update::{
     atomic_replace_binary, default_cache_path, is_newer_version, parse_semver,
     unpack_release_archive, verify_sha256_checksum, UpdateCheckCache,

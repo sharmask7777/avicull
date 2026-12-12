@@ -1,3 +1,7 @@
+//! # Integration Test: Test Geo
+//!
+//! EXIF GPS extraction, sibling propagation, and gazetteer resolution.
+
 use avicull::geo::*;
 use avicull::types::*;
 use std::fs::File;

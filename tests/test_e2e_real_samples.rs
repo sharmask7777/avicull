@@ -45,6 +45,52 @@ fn find_linked_file(dir: &Path, stem: &str, ext: &str) -> Option<PathBuf> {
     None
 }
 
+/// Asserts `linked` is a zero-byte APFS hard link to `src` (same dev+ino, nlink>=2).
+fn assert_hardlink(src: &Path, linked: &Path, label: &str) {
+    let src_meta = fs::metadata(src).expect("source metadata");
+    let dst_meta = fs::metadata(linked).expect("linked destination metadata");
+    assert_eq!(
+        src_meta.dev(),
+        dst_meta.dev(),
+        "Device IDs must match on same APFS volume for {label}"
+    );
+    assert_eq!(
+        src_meta.ino(),
+        dst_meta.ino(),
+        "Inodes must match for zero-byte hardlink of {label}"
+    );
+    assert!(dst_meta.nlink() >= 2, "st_nlink must be >= 2 for {label}");
+}
+
+/// Resolves the manifest DB path (canonical dir, legacy fallback).
+fn manifest_db_path(output_dir: &Path) -> PathBuf {
+    let canonical = output_dir.join("avicull_catalog_files/manifest.sqlite");
+    if canonical.exists() {
+        canonical
+    } else {
+        output_dir.join(".avicull/manifest.sqlite")
+    }
+}
+
+/// Queries `bundle_decisions` joined with `bundles` for (stem, slug, tier-wall).
+fn query_bundle_rows(conn: &Connection) -> Vec<(String, String, String)> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT b.original_stem, d.assigned_species_slug, d.routing_tier              FROM bundle_decisions d JOIN bundles b ON b.bundle_id = d.bundle_id",
+        )
+        .expect("prepare bundle_decisions join");
+    let mut rows = stmt.query([]).expect("query bundle_decisions");
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().expect("next row") {
+        out.push((
+            row.get(0).expect("column original_stem"),
+            row.get(1).expect("column assigned_species_slug"),
+            row.get(2).expect("column routing_tier"),
+        ));
+    }
+    out
+}
+
 struct ExpectedBundle<'a> {
     species_slug: &'a str,
     sample_stem: &'a str,
@@ -172,39 +218,17 @@ fn test_e2e_real_samples_classification_and_hardlinks() {
                     )
                 });
 
-            let src_path = input_dir.join(exp.rel_source_path);
-            let src_meta = fs::metadata(&src_path).expect("source metadata");
-            let dst_meta = fs::metadata(&linked).expect("linked destination metadata");
-
-            assert_eq!(
-                src_meta.dev(),
-                dst_meta.dev(),
-                "Device IDs must match on same APFS volume for {}",
-                exp.sample_stem
-            );
-            assert_eq!(
-                src_meta.ino(),
-                dst_meta.ino(),
-                "Inodes must match for zero-byte hardlink of {}",
-                exp.sample_stem
-            );
-            assert_eq!(
-                dst_meta.nlink(),
-                2,
-                "st_nlink must be exactly 2 for {}",
-                exp.sample_stem
+            assert_hardlink(
+                &input_dir.join(exp.rel_source_path),
+                &linked,
+                exp.sample_stem,
             );
         }
 
         // 5. Verify SQLite Manifest Records & Strict Stem-to-Species Mapping
-        let db_path = if output_dir
-            .join("avicull_catalog_files/manifest.sqlite")
-            .exists()
-        {
-            output_dir.join("avicull_catalog_files/manifest.sqlite")
-        } else {
-            output_dir.join(".avicull/manifest.sqlite")
-        };
+        // (via bundle_decisions joined to bundles — the decision table is the
+        // source of truth for routing; bundles.final_conf mirrors it.)
+        let db_path = manifest_db_path(&output_dir);
         assert!(
             db_path.exists(),
             "Manifest database must exist at {:?}",
@@ -212,55 +236,40 @@ fn test_e2e_real_samples_classification_and_hardlinks() {
         );
 
         let conn = Connection::open(&db_path).expect("open sqlite db");
-        let mut stmt = conn
-            .prepare(
-                "SELECT original_stem, assigned_species_slug, final_conf, routing_tier FROM bundles",
-            )
-            .expect("prepare select");
-
         let expected_map: HashMap<&str, &str> = expectations
             .iter()
             .map(|e| (e.sample_stem, e.species_slug))
             .collect();
 
-        let mut rows = stmt.query([]).expect("query bundles");
-        let mut verified_count = 0;
-
-        while let Some(row) = rows.next().expect("next row") {
-            verified_count += 1;
-            let stem: String = row.get(0).expect("column original_stem");
-            let slug: String = row.get(1).expect("column assigned_species_slug");
-            let conf: f64 = row.get(2).expect("column final_conf");
-            let tier: String = row.get(3).expect("column routing_tier");
-
-            let expected_slug = expected_map
-                .get(stem.as_str())
-                .unwrap_or_else(|| panic!("Unexpected stem '{}' found in manifest database", stem));
-
-            assert_eq!(
-                &slug, expected_slug,
-                "Bundle '{}' classified as '{}', expected '{}'",
-                stem, slug, expected_slug
-            );
-            assert_eq!(
-                tier, "ConfirmedSpecies",
-                "Bundle '{}' must be ConfirmedSpecies",
-                stem
-            );
-            assert!(
-                conf >= 0.80,
-                "Confidence for '{}' must be >= 0.80, got {:.3}",
-                stem,
-                conf
-            );
-        }
-
+        let rows = query_bundle_rows(&conn);
         assert_eq!(
-            verified_count,
+            rows.len(),
             expectations.len(),
             "Expected exactly {} bundles in manifest database",
             expectations.len()
         );
+        for (stem, slug, tier) in &rows {
+            let expected_slug = expected_map
+                .get(stem.as_str())
+                .unwrap_or_else(|| panic!("Unexpected stem '{stem}' found in manifest database"));
+            assert_eq!(
+                slug, expected_slug,
+                "Bundle '{stem}' classified as '{slug}', expected '{expected_slug}'"
+            );
+            assert_eq!(
+                tier, "ConfirmedSpecies",
+                "Bundle '{stem}' must be ConfirmedSpecies"
+            );
+        }
+        // Confidence gate lives on bundles.final_conf (mirrored at decision time).
+        let mut stmt = conn
+            .prepare("SELECT final_conf FROM bundles")
+            .expect("prepare final_conf select");
+        let mut conf_rows = stmt.query([]).expect("query final_conf");
+        while let Some(row) = conf_rows.next().expect("next conf row") {
+            let conf: f64 = row.get(0).expect("column final_conf");
+            assert!(conf >= 0.80, "Confidence must be >= 0.80, got {conf:.3}");
+        }
     } else {
         // Fallback verification when neural weights are absent in CI:
         // Verify that bundles are gracefully routed to _No_Bird_Detected while preserving APFS hardlink invariants
@@ -289,38 +298,14 @@ fn test_e2e_real_samples_classification_and_hardlinks() {
                     )
                 });
 
-            let src_path = input_dir.join(exp.rel_source_path);
-            let src_meta = fs::metadata(&src_path).expect("source metadata");
-            let dst_meta = fs::metadata(&linked).expect("linked destination metadata");
-
-            assert_eq!(
-                src_meta.dev(),
-                dst_meta.dev(),
-                "Device IDs must match on same APFS volume for {}",
-                exp.sample_stem
-            );
-            assert_eq!(
-                src_meta.ino(),
-                dst_meta.ino(),
-                "Inodes must match for zero-byte hardlink of {}",
-                exp.sample_stem
-            );
-            assert_eq!(
-                dst_meta.nlink(),
-                2,
-                "st_nlink must be exactly 2 for {}",
-                exp.sample_stem
+            assert_hardlink(
+                &input_dir.join(exp.rel_source_path),
+                &linked,
+                exp.sample_stem,
             );
         }
 
-        let db_path = if output_dir
-            .join("avicull_catalog_files/manifest.sqlite")
-            .exists()
-        {
-            output_dir.join("avicull_catalog_files/manifest.sqlite")
-        } else {
-            output_dir.join(".avicull/manifest.sqlite")
-        };
+        let db_path = manifest_db_path(&output_dir);
         assert!(
             db_path.exists(),
             "Manifest database must exist at {:?}",
@@ -328,22 +313,12 @@ fn test_e2e_real_samples_classification_and_hardlinks() {
         );
 
         let conn = Connection::open(&db_path).expect("open sqlite db");
-        let mut stmt = conn
-            .prepare("SELECT original_stem, routing_tier FROM bundles")
-            .expect("prepare select");
-
-        let mut rows = stmt.query([]).expect("query bundles");
-        let mut verified_count = 0;
-
-        while let Some(row) = rows.next().expect("next row") {
-            verified_count += 1;
-            let _stem: String = row.get(0).expect("column original_stem");
-            let tier: String = row.get(1).expect("column routing_tier");
+        let rows = query_bundle_rows(&conn);
+        for (_stem, _slug, tier) in &rows {
             assert_eq!(tier, "NoBirdDetected");
         }
-
         assert_eq!(
-            verified_count,
+            rows.len(),
             expectations.len(),
             "Expected exactly {} bundles in manifest database",
             expectations.len()

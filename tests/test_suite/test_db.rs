@@ -1,3 +1,7 @@
+//! # Integration Test: Test Db
+//!
+//! SQLite manifest schema, transactions, and bundle persistence.
+
 use avicull::db::*;
 use avicull::types::*;
 use std::path::{Path, PathBuf};

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Property Invariants
+//!
+//! Property-based invariants for geo, taxonomy, and confidence math.
+
 use avicull::classifier::{
     compute_posterior, get_regional_prior_multiplier, EMBEDDED_REGIONAL_CHECKLISTS,
 };

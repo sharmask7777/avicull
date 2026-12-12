@@ -11,6 +11,9 @@ use std::path::{Path, PathBuf};
 use super::{HardlinkOperation, ManifestDb};
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_bundle_id_by_inode(&self, inode: u64) -> Result<Option<String>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn
@@ -25,6 +28,9 @@ impl ManifestDb {
     }
 
     /// Updates the destination path for an existing hardlink operation by bundle ID and source inode.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_hardlink_destination_by_inode(
         &self,
         bundle_id: &str,
@@ -46,6 +52,9 @@ impl ManifestDb {
     }
 
     /// Updates the destination path for an existing hardlink operation by bundle ID and filename or extension pattern.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_hardlink_destination_by_filename(
         &self,
         bundle_id: &str,
@@ -88,6 +97,9 @@ impl ManifestDb {
     }
 
     /// Updates the destination path for an existing in-place rename operation by bundle ID and source inode.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_inplace_destination_by_inode(
         &self,
         bundle_id: &str,
@@ -109,6 +121,9 @@ impl ManifestDb {
     }
 
     /// Updates the destination path for an existing in-place rename operation by bundle ID and filename pattern.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_inplace_destination_by_filename(
         &self,
         bundle_id: &str,
@@ -151,6 +166,9 @@ impl ManifestDb {
     }
 
     /// Records hardlink operations in the database.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_hardlink_operations(&self, ops: &[HardlinkOperation]) -> Result<()> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
@@ -182,6 +200,9 @@ impl ManifestDb {
     }
 
     /// Queries all operations recorded for a given run ID.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_run_operations(&self, run_id: &str) -> Result<Vec<HardlinkOperation>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -221,6 +242,9 @@ impl ManifestDb {
     }
 
     /// Queries all operations recorded for a given bundle ID.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_bundle_operations(&self, bundle_id: &str) -> Result<Vec<HardlinkOperation>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -260,6 +284,9 @@ impl ManifestDb {
     }
 
     /// Updates the destination path and status for a hardlink operation by op_id.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_operation_dest(&self, op_id: i64, new_dest: &Path) -> Result<()> {
         let conn = self.lock_conn()?;
         conn.execute(
@@ -270,6 +297,9 @@ impl ManifestDb {
     }
 
     /// Returns the organization mode configured for the latest run, if any.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_latest_run_mode(&self) -> Result<Option<OrganizationMode>> {
         let conn = self.lock_conn()?;
         let mut stmt =
@@ -348,6 +378,9 @@ impl ManifestDb {
     }
 
     /// Records an in-place file rename in the database for tracking and rollback.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_inplace_rename(
         &self,
         run_id: &str,
@@ -417,6 +450,9 @@ impl ManifestDb {
     /// Reverts all in-place renames for the given run ID in reverse order.
     /// Renames files back from their current renamed path to their original path,
     /// ensuring zero data deletion and updating their operation status to 'reverted'.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn rollback_inplace_renames(&self, run_id: &str) -> Result<usize> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -473,6 +509,9 @@ impl ManifestDb {
     }
 
     /// Updates status of hardlink operations (e.g. marking as "unlinked").
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_operation_status(&self, op_id: i64, new_status: &str) -> Result<()> {
         let conn = self.lock_conn()?;
         conn.execute(
@@ -483,6 +522,9 @@ impl ManifestDb {
     }
 
     /// Returns the most recent run ID recorded in the database.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_latest_run_id(&self) -> Result<Option<String>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT run_id FROM runs ORDER BY started_at DESC LIMIT 1")?;

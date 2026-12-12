@@ -293,6 +293,9 @@ fn create_payload() -> CatalogPayload {
     }
 }
 
+///
+/// # Errors
+/// Returns an error if the catalog output directory cannot be created or the HTML cannot be written.
 pub fn generate_fixture(target_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let payload = create_payload();
     let html = render_catalog_html(&payload);
@@ -313,6 +316,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let e2e_fixture = Path::new("tests/e2e/fixtures/test_bird_catalog.html");
     generate_fixture(e2e_fixture)?;
+
+    // Stable target copies read by the Playwright specs (see
+    // tests/test_suite/test_e2e_fixture_generation.rs for the manifest-seeded
+    // taxa/mock fixtures rendered into the same directory).
+    let target_fixture = Path::new("target/e2e-fixtures/test_bird_catalog.html");
+    generate_fixture(target_fixture)?;
 
     Ok(())
 }

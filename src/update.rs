@@ -67,6 +67,9 @@ impl UpdateCheckCache {
     }
 
     /// Loads the update check cache from a JSON file.
+    ///
+    /// # Errors
+    /// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
     pub fn load_from_file(path: &Path) -> Result<Self> {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read update cache from {}", path.display()))?;
@@ -77,6 +80,9 @@ impl UpdateCheckCache {
     }
 
     /// Persists the update check cache to a JSON file.
+    ///
+    /// # Errors
+    /// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
     pub fn save_to_file(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -88,6 +94,9 @@ impl UpdateCheckCache {
 }
 
 /// Computes and verifies the SHA-256 checksum of a file on disk against an expected hexadecimal string.
+///
+/// # Errors
+/// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
 pub fn verify_sha256_checksum(path: &Path, expected_hex: &str) -> Result<bool> {
     let output = std::process::Command::new("shasum")
         .arg("-a")
@@ -106,6 +115,9 @@ pub fn verify_sha256_checksum(path: &Path, expected_hex: &str) -> Result<bool> {
 }
 
 /// Atomically replaces a target executable binary with a staged new binary file.
+///
+/// # Errors
+/// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
 pub fn atomic_replace_binary(target_bin: &Path, new_bin: &Path) -> Result<()> {
     let parent = target_bin.parent().unwrap_or_else(|| Path::new("."));
     let temp_dst = parent.join(format!(
@@ -150,6 +162,9 @@ pub struct ReleaseInfo {
 }
 
 /// Fetches the latest published release information from the GitHub Releases API.
+///
+/// # Errors
+/// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
 pub fn fetch_latest_release(repo: &str, timeout_secs: u32) -> Result<ReleaseInfo> {
     let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let output = std::process::Command::new("curl")
@@ -295,6 +310,9 @@ pub fn unpack_release_archive(tarball_path: &Path, target_dir: &Path) -> Result<
 }
 
 /// Executes a self-update by downloading, checksum-verifying, and atomically installing the latest release.
+///
+/// # Errors
+/// Returns an error if the network fetch, checksum verification, or atomic binary replacement fails.
 pub fn perform_self_update(check_only: bool) -> Result<()> {
     let current_version = env!("CARGO_PKG_VERSION");
     println!("[avicull] Checking for updates against GitHub Releases ({GITHUB_REPO})...");

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Classification Types
+//!
+//! Classification and AssetCategory domain type contracts.
+
 use avicull::types::{AssetCategory, BundleDecision, Classification, ReviewState, RoutingTier};
 use std::str::FromStr;
 

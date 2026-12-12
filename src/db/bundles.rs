@@ -12,6 +12,9 @@ use super::embeddings::resolve_review_state;
 use super::{ExistingBundleMap, ManifestDb, PendingFailure};
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_run(
         &self,
         run_id: &str,
@@ -40,6 +43,9 @@ impl ManifestDb {
     }
 
     /// Records a single bundle classification decision and metadata.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_bundle(
         &self,
         run_id: &str,
@@ -54,6 +60,9 @@ impl ManifestDb {
     }
 
     /// Marks a run session as completed.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn complete_run(&self, run_id: &str) -> Result<()> {
         let conn = self.lock_conn()?;
         let completed_at = Utc::now().to_rfc3339();
@@ -65,6 +74,9 @@ impl ManifestDb {
     }
 
     /// Records bundle classification decisions and metadata.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_bundles(
         &self,
         run_id: &str,
@@ -76,6 +88,9 @@ impl ManifestDb {
     }
 
     /// Records bundle classification decisions, metadata, and dataless status flags.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_bundles_with_locality(
         &self,
         run_id: &str,
@@ -165,6 +180,9 @@ impl ManifestDb {
     }
 
     /// Updates the routing tier of a specific bundle in the database.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn update_bundle_routing_tier(&self, bundle_id: &str, tier: RoutingTier) -> Result<()> {
         let conn = self.lock_conn()?;
         let tier_str = match tier {
@@ -349,6 +367,9 @@ impl ManifestDb {
     }
 
     /// Prunes/deletes a bundle and its related operations from SQLite manifest.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn delete_bundle(&self, bundle_id: &str) -> Result<bool> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
@@ -365,6 +386,9 @@ impl ManifestDb {
     }
 
     /// Returns whether the bundle was recorded as dataless during its processing run.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_bundle_was_dataless(&self, bundle_id: &str) -> Result<Option<bool>> {
         let conn = self.lock_conn()?;
         let mut stmt =
@@ -379,6 +403,9 @@ impl ManifestDb {
     }
 
     /// Records a pending download failure for a bundle in manifest.sqlite.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_pending_download_failure(
         &self,
         run_id: &str,
@@ -403,6 +430,9 @@ impl ManifestDb {
     }
 
     /// Queries all pending failures, optionally scoped to a run_id.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_pending_failures(&self, run_id: Option<&str>) -> Result<Vec<PendingFailure>> {
         let conn = self.lock_conn()?;
         let query = if run_id.is_some() {
@@ -447,6 +477,9 @@ impl ManifestDb {
     }
 
     /// Looks up the bundle ID for a given file inode from recorded hardlink operations.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_all_bundles(
         &self,
         run_id: Option<&str>,
@@ -541,6 +574,9 @@ impl ManifestDb {
     }
 
     /// Returns a map of bundle_id, source_inode, relative_path, and portable key -> (BundleDecision, AssetBundle) of all previously recorded bundles.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_existing_bundle_map(&self) -> Result<ExistingBundleMap> {
         let all = self.get_all_bundles(None)?;
         let mut by_id = std::collections::HashMap::new();

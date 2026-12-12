@@ -155,6 +155,9 @@ fn match_bundle_id_for_file(
 /// Scans the output directory tree, matches hard links to existing bundles via
 /// APFS inode parity and filename stems, detects if bundles have been moved into
 /// different species directories, and records permanent user overrides.
+///
+/// # Errors
+/// Returns an error if reconciliation cannot read the manifest or update stored overrides.
 pub fn reconcile_manual_disk_moves(
     output_root: &Path,
     db: &ManifestDb,
@@ -294,6 +297,9 @@ pub fn reconcile_manual_disk_moves(
 
 /// Purges bundles from the database and in-memory map if their assets no longer
 /// exist on disk in the input tree.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn prune_missing_bundles_from_manifest(
     discovered_bundles: &[crate::types::AssetBundle],
     db: &ManifestDb,
@@ -474,6 +480,9 @@ fn reconcile_companion_files(
 /// This function detects the change, updates the bundle decision in SQLite to the new species
 /// with `is_user_override = true`, renames all remaining companion and sidecar files to match,
 /// and updates the in-memory `ExistingBundleMap`.
+///
+/// # Errors
+/// Returns an error if a source file is missing or a rename/relink cannot be completed.
 pub fn reconcile_inplace_manual_renames(
     operating_root: &Path,
     db: &ManifestDb,

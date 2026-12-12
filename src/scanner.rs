@@ -48,6 +48,9 @@ const SIDECAR_EXTS: &[&str] = &["xmp", "dop", "pp3", "acr", "on1"];
 
 /// Validates that input and output directories are on the same filesystem volume
 /// and neither path is an ancestor/nested within the other.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<()> {
     if !input.exists() {
         return Err(anyhow!(
@@ -211,6 +214,9 @@ struct GroupAcc {
 }
 
 /// Scans the input tree recursively and groups related photo and sidecar files into `AssetBundle`s.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn scan_input_tree(input_dir: &Path) -> Result<Vec<AssetBundle>> {
     scan_input_tree_with_skip(input_dir, None)
 }
@@ -236,6 +242,9 @@ pub fn should_skip_dir(name: &str) -> bool {
 
 /// Recursively traverses input directory, skipping hidden directories, `avicull_catalog_files`, legacy `.avicull`,
 /// `birds_hierarchy`, `*.photoslibrary`, and any designated output skip directory.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn scan_input_tree_with_skip(
     input_dir: &Path,
     skip_dir: Option<&Path>,
@@ -395,6 +404,9 @@ pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
 /// beneath `input_dir`, checking `avicull_catalog_files` first with fallback to `.avicull`,
 /// excluding the root's own direct catalog files or `birds_hierarchy` catalog files.
 /// Returns a list of `(manifest_path, relative_subdir)`.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let mut results = Vec::new();
     let can_input = input_dir.canonicalize().with_context(|| {

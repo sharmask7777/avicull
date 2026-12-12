@@ -8,6 +8,9 @@ use std::path::Path;
 use super::ManifestDb;
 
 impl ManifestDb {
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_directory_location(
         &self,
         path_key: &str,
@@ -38,6 +41,9 @@ impl ManifestDb {
 
     /// Retrieves the resolved location for a trip directory path or any of its parent ancestors,
     /// selecting the most specific (deepest) match.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_hierarchical_directory_location(
         &self,
         path: &Path,
@@ -57,6 +63,9 @@ impl ManifestDb {
     }
 
     /// Saves or updates the resolved location for a trip directory path.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn set_directory_location(
         &self,
         path_key: &str,
@@ -211,6 +220,9 @@ impl ManifestDb {
     }
 
     /// Retrieves the resolved location for a specific photo bundle, if explicitly overridden.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_bundle_location(
         &self,
         bundle_id: &str,
@@ -359,6 +371,9 @@ impl ManifestDb {
     }
 
     /// Retrieves the cached base64 micro-thumbnail data URI for a bundle if present.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_thumbnail_data_uri(&self, bundle_id: &str) -> Result<Option<String>> {
         let conn = self.lock_conn()?;
         let mut stmt =
@@ -373,6 +388,9 @@ impl ManifestDb {
     }
 
     /// Retrieves all cached micro-thumbnails as a map of `bundle_id -> data_uri`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_all_thumbnails(&self) -> Result<std::collections::HashMap<String, String>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare("SELECT bundle_id, data_uri FROM bundle_thumbnails")?;
@@ -387,6 +405,9 @@ impl ManifestDb {
     }
 
     /// Stores or replaces the micro-thumbnail data URI for a specific bundle.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn store_thumbnail(&self, bundle_id: &str, data_uri: &str) -> Result<()> {
         let conn = self.lock_conn()?;
         let updated_at = Utc::now().timestamp_millis();
@@ -398,6 +419,9 @@ impl ManifestDb {
     }
 
     /// Bulk stores or replaces micro-thumbnail data URIs in a single transaction.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn store_thumbnails_bulk(&self, items: &[(&str, &str)]) -> Result<()> {
         if items.is_empty() {
             return Ok(());

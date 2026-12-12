@@ -1,3 +1,7 @@
+//! # Integration Test: Test Gazetteer
+//!
+//! Offline gazetteer lookup, tokenization, and location matching.
+
 // tests/test_gazetteer.rs
 
 use avicull::location::gazetteer::{GazetteerEngine, GazetteerEntry};

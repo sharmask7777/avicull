@@ -1,3 +1,7 @@
+//! # Integration Test: Test Organizer
+//!
+//! Organizer pipeline: hardlink hierarchy, in-place modes, and delta runs.
+
 use avicull::db::*;
 use avicull::organizer::*;
 use avicull::types::*;

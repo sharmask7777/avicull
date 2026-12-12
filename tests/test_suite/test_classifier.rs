@@ -1,3 +1,7 @@
+//! # Integration Test: Test Classifier
+//!
+//! Species classifier posterior math and vagrant down-ranking.
+
 use avicull::classifier::*;
 use avicull::types::*;
 use image::{DynamicImage, RgbImage};

@@ -1,7 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { MOCK_CATALOG_URL } from './fixtures';
 import * as path from 'path';
 
-const CATALOG_PATH = `file://${path.resolve(__dirname, '../../target/mock_run_output/bird_catalog.html')}`;
+const CATALOG_PATH = MOCK_CATALOG_URL;
 
 test.describe('Multi-Category Override Flow', () => {
   test.beforeEach(async ({ page }) => {
