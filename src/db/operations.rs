@@ -1,15 +1,5 @@
 //! Hardlink and in-place rename operation tracking and rollback.
 
-//! # Manifest Database & Atomic SQLite Operations
-//!
-//! Organizes state persistence across avicull runs:
-//! - **Schema Versioning**: Embedded SQL migrations for bundle classifications, hardlink journals, and directory locations.
-//! - **Two-Phase Journaling**: Hard link creations and in-place file renames are logged with status `"planned"`
-//!   before executing disk writes, guaranteeing atomic crash recovery.
-//! - **Sub-Second Delta Re-runs**: In-memory [`ExistingBundleMap`] caches previously processed bundles by
-//!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
-//!   on subsequent runs.
-
 use crate::types::OrganizationMode;
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -346,14 +336,14 @@ impl ManifestDb {
         }
 
         let dummy_id = format!("{original_stem}_inplace");
-        let _ = conn.execute(
+        conn.execute(
             "INSERT OR IGNORE INTO bundles (
                 bundle_id, run_id, source_inode, trip_folder, original_stem,
                 assigned_species_slug, frame_conf, final_conf, routing_tier,
                 top5_predictions_json, bundle_json
             ) VALUES (?1, ?2, 0, '', ?3, '', 0.0, 0.0, 'NoBirdDetected', '[]', '{}')",
             params![dummy_id, run_id, original_stem],
-        );
+        )?;
         Ok(Some(dummy_id))
     }
 

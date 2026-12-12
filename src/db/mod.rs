@@ -292,7 +292,6 @@ pub(crate) fn escape_like_pattern(raw: &str) -> String {
 }
 
 /// Converts a [`RoutingTier`] into its canonical SQLite string representation.
-#[allow(dead_code)]
 pub(crate) fn routing_tier_to_db_str(tier: crate::types::RoutingTier) -> &'static str {
     match tier {
         crate::types::RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
@@ -302,7 +301,6 @@ pub(crate) fn routing_tier_to_db_str(tier: crate::types::RoutingTier) -> &'stati
 }
 
 /// Parses a [`RoutingTier`] from its SQLite string representation.
-#[allow(dead_code)]
 pub(crate) fn routing_tier_from_db_str(s: &str) -> crate::types::RoutingTier {
     match s {
         "ConfirmedSpecies" => crate::types::RoutingTier::ConfirmedSpecies,
@@ -312,7 +310,6 @@ pub(crate) fn routing_tier_from_db_str(s: &str) -> crate::types::RoutingTier {
 }
 
 /// Checks whether `table` has a column named `col` via `PRAGMA table_info`.
-#[allow(dead_code)]
 pub(crate) fn has_column(conn: &Connection, table: &str, col: &str) -> Result<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;

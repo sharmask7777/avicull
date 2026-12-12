@@ -1,15 +1,5 @@
 //! Bundle, run, and pending-failure persistence.
 
-//! # Manifest Database & Atomic SQLite Operations
-//!
-//! Organizes state persistence across avicull runs:
-//! - **Schema Versioning**: Embedded SQL migrations for bundle classifications, hardlink journals, and directory locations.
-//! - **Two-Phase Journaling**: Hard link creations and in-place file renames are logged with status `"planned"`
-//!   before executing disk writes, guaranteeing atomic crash recovery.
-//! - **Sub-Second Delta Re-runs**: In-memory [`ExistingBundleMap`] caches previously processed bundles by
-//!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
-//!   on subsequent runs.
-
 use crate::types::{
     AssetBundle, AssetCategory, BundleDecision, Classification, RoutingTier, SpeciesPrediction,
 };
@@ -211,13 +201,10 @@ impl ManifestDb {
         review_state: crate::types::ReviewState,
     ) -> Result<()> {
         let conn = self.lock_conn()?;
-        let tier_str = match routing_tier {
-            RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
-            RoutingTier::NeedsReview => "NeedsReview",
-            RoutingTier::NoBirdDetected => "NoBirdDetected",
-        };
+        let tier_str = super::routing_tier_to_db_str(routing_tier);
         let review_state_str = review_state.as_str();
-        conn.execute(
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE bundles
              SET category = ?1,
                  assigned_species_slug = ?2,
@@ -235,7 +222,7 @@ impl ManifestDb {
                 review_state_str
             ],
         )?;
-        let _ = conn.execute(
+        tx.execute(
             "UPDATE bundle_decisions
              SET category = ?1,
                  assigned_species_slug = ?2,
@@ -252,7 +239,8 @@ impl ManifestDb {
                 bundle_id,
                 review_state_str
             ],
-        );
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -262,12 +250,9 @@ impl ManifestDb {
     /// Returns an error if SQLite update statements fail.
     pub fn validate_bundle(&self, bundle_id: &str, routing_tier: RoutingTier) -> Result<()> {
         let conn = self.lock_conn()?;
-        let tier_str = match routing_tier {
-            RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
-            RoutingTier::NeedsReview => "NeedsReview",
-            RoutingTier::NoBirdDetected => "NoBirdDetected",
-        };
-        conn.execute(
+        let tier_str = super::routing_tier_to_db_str(routing_tier);
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE bundles
              SET routing_tier = ?1,
                  final_conf = 1.0,
@@ -276,7 +261,7 @@ impl ManifestDb {
              WHERE bundle_id = ?2",
             params![tier_str, bundle_id],
         )?;
-        let _ = conn.execute(
+        tx.execute(
             "UPDATE bundle_decisions
              SET routing_tier = ?1,
                  final_conf = 1.0,
@@ -284,7 +269,8 @@ impl ManifestDb {
                  review_state = 'human_validated'
              WHERE bundle_id = ?2",
             params![tier_str, bundle_id],
-        );
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -308,12 +294,9 @@ impl ManifestDb {
         final_conf: f32,
     ) -> Result<()> {
         let conn = self.lock_conn()?;
-        let tier_str = match routing_tier {
-            RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
-            RoutingTier::NeedsReview => "NeedsReview",
-            RoutingTier::NoBirdDetected => "NoBirdDetected",
-        };
-        conn.execute(
+        let tier_str = super::routing_tier_to_db_str(routing_tier);
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
             "UPDATE bundles
              SET category = ?1,
                  assigned_species_slug = ?2,
@@ -323,7 +306,7 @@ impl ManifestDb {
              WHERE bundle_id = ?5",
             params![category, new_species_slug, tier_str, final_conf, bundle_id],
         )?;
-        let _ = conn.execute(
+        tx.execute(
             "UPDATE bundle_decisions
              SET category = ?1,
                  assigned_species_slug = ?2,
@@ -332,7 +315,8 @@ impl ManifestDb {
                  is_user_override = 0
              WHERE bundle_id = ?5",
             params![category, new_species_slug, tier_str, final_conf, bundle_id],
-        );
+        )?;
+        tx.commit()?;
         Ok(())
     }
 

@@ -1,23 +1,13 @@
 //! 512-dim embedding serialization and `bundle_decisions` table operations.
 
-//! # Manifest Database & Atomic SQLite Operations
-//!
-//! Organizes state persistence across avicull runs:
-//! - **Schema Versioning**: Embedded SQL migrations for bundle classifications, hardlink journals, and directory locations.
-//! - **Two-Phase Journaling**: Hard link creations and in-place file renames are logged with status `"planned"`
-//!   before executing disk writes, guaranteeing atomic crash recovery.
-//! - **Sub-Second Delta Re-runs**: In-memory [`ExistingBundleMap`] caches previously processed bundles by
-//!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
-//!   on subsequent runs.
-
 use crate::types::{
-    AssetCategory, AvicullError, BundleDecision, Classification, RoutingTier, SpeciesPrediction,
+    AssetCategory, AvicullError, BundleDecision, Classification, SpeciesPrediction,
 };
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-use super::ManifestDb;
+use super::{has_column, routing_tier_from_db_str, routing_tier_to_db_str, ManifestDb};
 
 impl ManifestDb {
     pub fn insert_bundle_decision(
@@ -93,23 +83,6 @@ pub fn deserialize_embedding_512(bytes: &[u8]) -> std::result::Result<Vec<f32>, 
         embedding.push(f32::from_le_bytes(chunk));
     }
     Ok(embedding)
-}
-
-fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
-    let pragma_sql = match table {
-        "bundle_decisions" => "PRAGMA table_info(bundle_decisions)",
-        "bundles" => "PRAGMA table_info(bundles)",
-        _ => return Ok(false),
-    };
-    let mut stmt = conn.prepare(pragma_sql)?;
-    let mut rows = stmt.query([])?;
-    while let Some(row) = rows.next()? {
-        let col_name: String = row.get(1)?;
-        if col_name.eq_ignore_ascii_case(column) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
@@ -457,11 +430,7 @@ pub fn insert_bundle_decision(
 
     let bbox_json = serde_json::to_string(&decision.bbox_xyxy_norm)?;
     let top5_json = serde_json::to_string(&decision.top_predictions)?;
-    let routing_tier_str = match decision.routing_tier {
-        RoutingTier::ConfirmedSpecies => "ConfirmedSpecies",
-        RoutingTier::NeedsReview => "NeedsReview",
-        RoutingTier::NoBirdDetected => "NoBirdDetected",
-    };
+    let routing_tier_str = routing_tier_to_db_str(decision.routing_tier);
 
     let blob_bytes = match embedding {
         Some(emb) if emb.len() == 512 && emb.iter().any(|&v| v != 0.0) => {
@@ -470,7 +439,8 @@ pub fn insert_bundle_decision(
         _ => None,
     };
 
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO bundle_decisions (
             bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
             frame_conf, final_conf, routing_tier, top5_predictions_json,
@@ -506,8 +476,8 @@ pub fn insert_bundle_decision(
         ],
     )?;
 
-    if table_exists(conn, "bundles")? {
-        let _ = conn.execute(
+    if table_exists(&tx, "bundles")? {
+        tx.execute(
             "UPDATE bundles SET
                 category = ?1,
                 visual_embedding = COALESCE(?2, visual_embedding),
@@ -537,9 +507,10 @@ pub fn insert_bundle_decision(
                 top5_json,
                 decision.bundle_id,
             ],
-        );
+        )?;
     }
 
+    tx.commit()?;
     Ok(())
 }
 
@@ -600,11 +571,7 @@ pub fn query_decisions(conn: &Connection) -> Result<Vec<QueriedDecision>> {
         let top_predictions: Vec<SpeciesPrediction> =
             serde_json::from_str(&top5_json).unwrap_or_default();
 
-        let routing_tier = match routing_tier_str.as_str() {
-            "ConfirmedSpecies" => RoutingTier::ConfirmedSpecies,
-            "NeedsReview" => RoutingTier::NeedsReview,
-            _ => RoutingTier::NoBirdDetected,
-        };
+        let routing_tier = routing_tier_from_db_str(&routing_tier_str);
 
         let is_override_bool = is_user_override != 0;
         let slug_cat = AssetCategory::from_slug(&assigned_species_slug);

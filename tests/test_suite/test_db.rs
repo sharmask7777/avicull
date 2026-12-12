@@ -1079,6 +1079,8 @@ fn test_like_wildcard_escaping_in_child_and_hardlink_queries() {
     let mut d1 = dummy_decision();
     d1.bundle_id = b1.bundle_id.clone();
     db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
 
     let mut b2 = dummy_bundle();
     b2.bundle_id = "2024X05_A::b2".to_string();
@@ -1182,6 +1184,8 @@ fn test_import_child_manifest_atomic_rollback_on_missing_child_db() {
     let mut d1 = dummy_decision();
     d1.bundle_id = b1.bundle_id.clone();
     db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
 
     let missing_child = tmp.path().join("does_not_exist.sqlite");
     let res = db.import_child_manifest(&missing_child, Path::new("trip_a"));
@@ -1203,6 +1207,8 @@ fn test_dual_table_parity_and_human_validated_preservation() {
     let mut d1 = dummy_decision();
     d1.bundle_id = "b1".to_string();
     db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
 
     // Validate the bundle -> HumanValidated.
     db.validate_bundle("b1", RoutingTier::ConfirmedSpecies)
@@ -1237,7 +1243,7 @@ fn test_dual_table_parity_and_human_validated_preservation() {
     // update_bundle_cleansed must keep bundles <-> bundle_decisions in sync.
     db.update_bundle_cleansed(
         "b1",
-        "Northern Cardinal",
+        "Bird",
         "Cardinalis cardinalis",
         RoutingTier::ConfirmedSpecies,
         0.99,
@@ -1250,7 +1256,15 @@ fn test_dual_table_parity_and_human_validated_preservation() {
             |r| r.get(0),
         )
         .unwrap();
+    let d_species: String = conn
+        .query_row(
+            "SELECT assigned_species_slug FROM bundle_decisions WHERE bundle_id = 'b1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
     assert_eq!(b_species, "Cardinalis cardinalis");
+    assert_eq!(d_species, "Cardinalis cardinalis");
 }
 
 #[test]
@@ -1265,6 +1279,8 @@ fn test_rollback_inplace_renames_does_not_clobber_existing_source() {
     let mut d1 = dummy_decision();
     d1.bundle_id = "b1".to_string();
     db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
 
     let src = tmp.path().join("IMG_0001.JPG");
     let dst = tmp.path().join("IMG_0001_Cardinal.JPG");
