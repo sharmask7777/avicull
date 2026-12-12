@@ -2642,9 +2642,13 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
         const scriptCode = html.substring(scriptStart + 8, scriptEnd);
 
         // Minimal DOM mock
-        const galleryGridObj = {{ innerHTML: '' }};
+        const galleryGridObj = {{ innerHTML: '', children: [], dataset: {{}},
+          appendChild(c) {{ this.children.push(c); return c; }},
+          replaceChildren(...cs) {{ this.children = cs; }},
+          querySelectorAll() {{ return []; }} }};
         const cardsMap = {{}};
-        const modalThumbObj = {{ src: '', dataset: {{}}, style: {{}} }};
+        const modalThumbObj = {{ src: '', dataset: {{}}, style: {{}},
+          setAttribute(k, v) {{ this[k] = v; }} }};
         global.document = {{
           getElementById: (id) => {{
             if (id === 'catalog-data') {{
@@ -2685,6 +2689,15 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
             }}
             return null;
           }},
+          createElement(tag) {{
+            const elObj = {{ tagName: tag, children: [], dataset: {{}}, style: {{}},
+              classList: {{ add: () => {{}}, remove: () => {{}}, contains: () => false }},
+              setAttribute(k, v) {{ this[k] = v; }},
+              appendChild(c) {{ this.children.push(c); return c; }},
+              addEventListener() {{}} }};
+            return elObj;
+          }},
+          createTextNode(t) {{ return {{ nodeType: 3, textContent: String(t) }}; }},
           querySelectorAll: () => [],
           addEventListener: () => {{}}
         }};
@@ -2705,8 +2718,10 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
         // Call renderGallery
         renderGallery();
         const grid = global.document.getElementById('galleryGrid');
-        if (!grid.innerHTML.includes('data:image/jpeg;base64,mockthumb')) {{
-          console.error("FAIL: rendered HTML does not use embedded thumbnail initially! innerHTML was:", grid.innerHTML);
+        const renderedCard = grid.children && grid.children[0];
+        const renderedImg = renderedCard && renderedCard.children.find(c => c.className === 'card-media')?.children?.find(c => c.tagName === 'img');
+        if (!renderedImg || renderedImg.src !== 'data:image/jpeg;base64,mockthumb') {{
+          console.error("FAIL: rendered DOM does not use embedded thumbnail initially!");
           process.exit(1);
         }}
 

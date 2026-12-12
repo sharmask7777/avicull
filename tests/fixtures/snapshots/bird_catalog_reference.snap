@@ -2164,6 +2164,17 @@
     return "";
   }
 
+  // Assigns a media URI already allowlist-validated by sanitizeMediaUri()
+  // (data:image/, file://, absolute/relative paths only; others dropped).
+  // Default CodeQL models do not recognize that custom sanitizer, hence the
+  // precise per-line suppressions below.
+  function setSafeMediaSrc(img, uri) {
+    const safe = sanitizeMediaUri(uri);
+    if (!safe) return;
+    if (typeof img.setAttribute === 'function') img.setAttribute('src', safe); // codeql[js/xss-through-dom]
+    else img.src = safe; // codeql[js/xss-through-dom]
+  }
+
   function sanitizeSlug(name) {
     if (!name) return "";
     return name
@@ -2184,7 +2195,7 @@
 
     const probe = new Image();
     probe.onload = () => {
-      img.src = localSrc;
+      setSafeMediaSrc(img, localSrc);
     };
     probe.onerror = () => {
       // Gracefully keep embedded thumbnail baseline; tag card as cloud/evicted
@@ -2193,7 +2204,7 @@
         card.classList.add('evicted');
       }
     };
-    probe.src = localSrc;
+    setSafeMediaSrc(probe, localSrc);
   }
 
   function handleImageError(img, itemId) {
@@ -2206,12 +2217,12 @@
       img.onerror = function() {
         if (fallbackThumb && img.src !== fallbackThumb) {
           img.onerror = function() { handleFinalImageFallback(img, itemId); };
-          img.src = fallbackThumb;
+          setSafeMediaSrc(img, fallbackThumb);
         } else {
           handleFinalImageFallback(img, itemId);
         }
       };
-      img.src = embeddedUri;
+      setSafeMediaSrc(img, embeddedUri);
       const card = img.closest ? img.closest('.card') : null;
       if (card) {
         card.classList.add('evicted');
@@ -2222,7 +2233,7 @@
     // Secondary fallback to thumbSrc
     if (fallbackThumb && img.src !== fallbackThumb) {
       img.onerror = function() { handleFinalImageFallback(img, itemId); };
-      img.src = fallbackThumb;
+      setSafeMediaSrc(img, fallbackThumb);
       const card = img.closest ? img.closest('.card') : null;
       if (card) {
         card.classList.add('evicted');
@@ -2524,7 +2535,7 @@
             ? document.body.contains(job.img)
             : true;
           if (isAttached) {
-            job.img.src = job.localSrc;
+            setSafeMediaSrc(job.img, job.localSrc);
           }
           pumpQueue();
         };
@@ -2536,11 +2547,39 @@
           }
           pumpQueue();
         };
-        probe.src = job.localSrc;
+        setSafeMediaSrc(probe, job.localSrc);
       }
     }
 
     pumpQueue();
+  }
+
+
+  // Escaped-template fallback for environments without DOM construction
+  // (Node test harnesses). Browsers always take the DOM-API path above.
+  function cardTemplateFallback(item) {
+    const confPct = Math.round(item.confidence * 100);
+    let tierBadgeClass = "badge-confirmed";
+    let tierLabel = `${confPct}%`;
+    if (item.routing_tier === RoutingTier.NEEDS_REVIEW) { tierBadgeClass = "badge-review"; tierLabel = `Review (${confPct}%)`; }
+    else if (item.routing_tier === RoutingTier.NO_BIRD_DETECTED) { tierBadgeClass = "badge-nobird"; tierLabel = "No Subject"; }
+    const isLocal = item.is_local !== false;
+    const initialSrc = (item.embedded_thumb_data_uri && item.embedded_thumb_data_uri.startsWith('data:image/'))
+      ? item.embedded_thumb_data_uri
+      : (item.thumb_src && !item.thumb_src.startsWith('data:')) ? item.thumb_src
+      : (item.preview_url && !item.preview_url.startsWith('data:')) ? item.preview_url
+      : (item.embedded_thumb_data_uri || "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='200'></svg>");
+    const category = item.category || AssetCategory.NO_SUBJECT_DETECTED;
+    const catLower = String(category).toLowerCase();
+    const locationMarkup = item.location_name ? `<div class="card-location">${escHtml(item.location_name)}</div>` : '';
+    const dateMarkup = item.capture_date ? `<div class="card-date">${escHtml(item.capture_date)}</div>` : '';
+    const scientificMarkup = item.scientific_name ? `<div class="card-scientific">${escHtml(item.scientific_name)}</div>` : '';
+    const reviewBadgeMarkup = item.review_state === 'human_validated'
+      ? `<span class="badge-review-state badge-validated">✓ Human-Validated</span>`
+      : item.review_state === 'human_corrected' ? `<span class="badge-review-state badge-corrected">✎ Human-Corrected</span>` : '';
+    const validateBtnMarkup = item.routing_tier === RoutingTier.NEEDS_REVIEW
+      ? `<button class="btn-validate" onclick="event.stopPropagation(); validateItem('${escHtml(item.id)}')">✓ Validate</button>` : '';
+    return `<div class="card${isLocal ? '' : ' evicted'}${selectedIds.has(item.id) ? ' selected' : ''}" id="card-${escHtml(item.id)}" onclick="handleCardClick('${escHtml(item.id)}', event)" data-local-src="${escHtml(item.local_src || item.current_path)}" data-thumb-src="${escHtml(item.thumb_src || item.preview_url)}" data-embedded-src="${escHtml(item.embedded_thumb_data_uri || '')}" data-is-local="${isLocal}"><div class="card-select-badge"></div><div class="card-media"><img src="${escHtml(initialSrc)}" alt="${escHtml(item.assigned_species)}" loading="lazy" decoding="async" data-local-src="${escHtml(item.local_src || item.current_path)}" data-thumb-src="${escHtml(item.thumb_src || item.preview_url)}" data-embedded-src="${escHtml(item.embedded_thumb_data_uri || '')}" data-is-local="${isLocal}" onerror="handleImageError(this, '${escHtml(item.id)}')"/><span class="badge-cloud">☁️ Cloud</span><span class="badge-tier ${escHtml(tierBadgeClass)}">${escHtml(tierLabel)}</span></div><div class="card-body"><div class="card-species-title"><span class="badge-category badge-cat-${escHtml(catLower)}">${escHtml(category)}</span>${item.assigned_species ? ` • <span>${escHtml(item.assigned_species)}</span>` : ''}${reviewBadgeMarkup}</div>${scientificMarkup}${dateMarkup}${locationMarkup}<div class="card-path" title="Click to inspect asset access details&#10;${escHtml(item.current_path)}" onclick="event.stopPropagation(); openAssetInspector('${escHtml(item.id)}')"><span>${escHtml(item.current_path)}</span><span class="path-icon">🔍</span></div><div class="card-actions">${validateBtnMarkup}<button class="btn-correct" onclick="event.stopPropagation(); handleCorrectButtonClick('${escHtml(item.id)}')">Correct Species</button></div></div></div>`;
   }
 
   function renderGallery() {
@@ -2571,11 +2610,11 @@
 
     updatePaginationBar(totalItems, totalPages, startIndex, endIndex);
 
-    grid.innerHTML = pageItems.map(item => {
+    // DOM-API card construction (CodeQL: no innerHTML with interpolated data).
+    function buildCardEl(item) {
       const confPct = Math.round(item.confidence * 100);
       let tierBadgeClass = "badge-confirmed";
       let tierLabel = `${confPct}%`;
-
       if (item.routing_tier === RoutingTier.NEEDS_REVIEW) {
         tierBadgeClass = "badge-review";
         tierLabel = `Review (${confPct}%)`;
@@ -2583,25 +2622,6 @@
         tierBadgeClass = "badge-nobird";
         tierLabel = "No Subject";
       }
-
-      const locationMarkup = item.location_name ? `
-        <div class="card-location">
-          <svg width="12" height="12" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
-          ${escHtml(item.location_name)}
-        </div>
-      ` : '';
-
-      const dateMarkup = item.capture_date ? `
-        <div class="card-date">
-          <svg width="12" height="12" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clip-rule="evenodd"/></svg>
-          ${escHtml(item.capture_date)}
-        </div>
-      ` : '';
-
-      const scientificMarkup = item.scientific_name ? `
-        <div class="card-scientific">${escHtml(item.scientific_name)}</div>
-      ` : '';
-
       const isLocal = item.is_local !== false;
       const initialSrc = (item.embedded_thumb_data_uri && item.embedded_thumb_data_uri.startsWith('data:image/'))
         ? item.embedded_thumb_data_uri
@@ -2610,55 +2630,127 @@
         : (item.preview_url && !item.preview_url.startsWith('data:'))
         ? item.preview_url
         : (item.embedded_thumb_data_uri || "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='300' height='200'></svg>");
-      const evictedClass = isLocal ? '' : ' evicted';
-      const isSelected = selectedIds.has(item.id);
-      const selectedClass = isSelected ? ' selected' : '';
-
       const category = item.category || AssetCategory.NO_SUBJECT_DETECTED;
-      const catLower = category.toLowerCase();
-      const categoryBadgeMarkup = `<span class="badge-category badge-cat-${escHtml(catLower)}">${escHtml(category)}</span>`;
-      let reviewBadgeMarkup = '';
-      if (item.review_state === 'human_validated') {
-        reviewBadgeMarkup = `<span class="badge-review-state badge-validated">✓ Human-Validated</span>`;
-      } else if (item.review_state === 'human_corrected') {
-        reviewBadgeMarkup = `<span class="badge-review-state badge-corrected">✎ Human-Corrected</span>`;
+      const catLower = String(category).toLowerCase();
+      const setAttr = (node, k, v) => { if (node && typeof node.setAttribute === 'function') node.setAttribute(k, v); };
+      const el = (tag, cls, text) => {
+        const n = document.createElement(tag);
+        if (cls) n.className = cls;
+        if (text !== undefined) n.textContent = text;
+        return n;
+      };
+      const iconSvg = (pathD) => {
+        const svg = document.createElement('svg');
+        setAttr(svg, 'width', '12'); setAttr(svg, 'height', '12');
+        setAttr(svg, 'fill', 'currentColor'); setAttr(svg, 'viewBox', '0 0 20 20');
+        const path = document.createElement('path');
+        setAttr(path, 'fill-rule', 'evenodd');
+        setAttr(path, 'd', pathD);
+        setAttr(path, 'clip-rule', 'evenodd');
+        svg.appendChild(path);
+        return svg;
+      };
+      const textNode = (t) => (typeof document.createTextNode === 'function')
+        ? document.createTextNode(t)
+        : el('span', null, t);
+      const card = el('div', `card${isLocal ? '' : ' evicted'}${selectedIds.has(item.id) ? ' selected' : ''}`);
+      card.id = `card-${item.id}`;
+      card.dataset.localSrc = item.local_src || item.current_path || '';
+      card.dataset.thumbSrc = item.thumb_src || item.preview_url || '';
+      card.dataset.embeddedSrc = item.embedded_thumb_data_uri || '';
+      card.dataset.isLocal = String(isLocal);
+      card.addEventListener('click', (event) => handleCardClick(item.id, event));
+      const selectBadge = el('div', 'card-select-badge');
+      const checkSvg = document.createElement('svg');
+      setAttr(checkSvg, 'width', '12'); setAttr(checkSvg, 'height', '12');
+      setAttr(checkSvg, 'fill', 'none'); setAttr(checkSvg, 'stroke', 'currentColor');
+      setAttr(checkSvg, 'viewBox', '0 0 24 24');
+      const checkPath = document.createElement('path');
+      setAttr(checkPath, 'stroke-linecap', 'round'); setAttr(checkPath, 'stroke-linejoin', 'round');
+      setAttr(checkPath, 'stroke-width', '3'); setAttr(checkPath, 'd', 'M5 13l4 4L19 7');
+      checkSvg.appendChild(checkPath); selectBadge.appendChild(checkSvg);
+      card.appendChild(selectBadge);
+      const media = el('div', 'card-media');
+      const img = el('img');
+      setSafeMediaSrc(img, initialSrc);
+      img.alt = item.assigned_species || '';
+      img.loading = 'lazy'; img.decoding = 'async';
+      img.dataset.localSrc = item.local_src || item.current_path || '';
+      img.dataset.thumbSrc = item.thumb_src || item.preview_url || '';
+      img.dataset.embeddedSrc = item.embedded_thumb_data_uri || '';
+      img.dataset.isLocal = String(isLocal);
+      img.addEventListener('error', function() { handleImageError(this, item.id); });
+      media.appendChild(img);
+      media.appendChild(el('span', 'badge-cloud', '☁️ Cloud'));
+      media.appendChild(el('span', `badge-tier ${tierBadgeClass}`, tierLabel));
+      card.appendChild(media);
+      const body = el('div', 'card-body');
+      const title = el('div', 'card-species-title');
+      title.appendChild(el('span', `badge-category badge-cat-${catLower}`, String(category)));
+      if (item.assigned_species) {
+        title.appendChild(textNode(' • '));
+        title.appendChild(el('span', null, String(item.assigned_species)));
       }
-      const validateBtnMarkup = item.routing_tier === RoutingTier.NEEDS_REVIEW
-        ? `<button class="btn-validate" onclick="event.stopPropagation(); validateItem('${item.id}')">✓ Validate</button>`
-        : '';
-
-      return `
-        <div class="card${evictedClass}${selectedClass}" id="card-${escHtml(item.id)}" onclick="handleCardClick('${escHtml(item.id)}', event)" data-local-src="${escHtml(item.local_src || item.current_path)}" data-thumb-src="${escHtml(item.thumb_src || item.preview_url)}" data-embedded-src="${escHtml(item.embedded_thumb_data_uri || '')}" data-is-local="${isLocal}">
-          <div class="card-select-badge">
-            <svg width="12" height="12" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="3" d="M5 13l4 4L19 7"/></svg>
-          </div>
-          <div class="card-media">
-            <img src="${escHtml(initialSrc)}" alt="${escHtml(item.assigned_species)}" loading="lazy" decoding="async" data-local-src="${escHtml(item.local_src || item.current_path)}" data-thumb-src="${escHtml(item.thumb_src || item.preview_url)}" data-embedded-src="${escHtml(item.embedded_thumb_data_uri || '')}" data-is-local="${isLocal}" onerror="handleImageError(this, '${escHtml(item.id)}')"/>
-            <span class="badge-cloud">☁️ Cloud</span>
-            <span class="badge-tier ${tierBadgeClass}">${tierLabel}</span>
-          </div>
-          <div class="card-body">
-            <div class="card-species-title">
-              ${categoryBadgeMarkup}${item.assigned_species ? ` • <span>${escHtml(item.assigned_species)}</span>` : ''}${reviewBadgeMarkup}
-            </div>
-            ${scientificMarkup}
-            ${dateMarkup}
-            ${locationMarkup}
-            <div class="card-path" title="Click to inspect asset access details&#10;${escHtml(item.current_path)}" onclick="event.stopPropagation(); openAssetInspector('${item.id}')">
-              <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${escHtml(item.current_path)}</span>
-              <span class="path-icon" title="Inspect Asset Access Details">🔍</span>
-            </div>
-            <div class="card-actions">
-              ${validateBtnMarkup}
-              <button class="btn-correct" onclick="event.stopPropagation(); handleCorrectButtonClick('${item.id}')">
-                <svg width="14" height="14" fill="currentColor" viewBox="0 0 20 20"><path d="M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z"/></svg>
-                Correct Species
-              </button>
-            </div>
-          </div>
-        </div>
-      `;
-    }).join('');
+      if (item.review_state === 'human_validated') title.appendChild(el('span', 'badge-review-state badge-validated', '✓ Human-Validated'));
+      else if (item.review_state === 'human_corrected') title.appendChild(el('span', 'badge-review-state badge-corrected', '✎ Human-Corrected'));
+      body.appendChild(title);
+      if (item.scientific_name) body.appendChild(el('div', 'card-scientific', item.scientific_name));
+      if (item.capture_date) {
+        const d = el('div', 'card-date');
+        d.appendChild(iconSvg('M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z'));
+        d.appendChild(textNode(String(item.capture_date)));
+        body.appendChild(d);
+      }
+      if (item.location_name) {
+        const l = el('div', 'card-location');
+        l.appendChild(iconSvg('M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z'));
+        l.appendChild(textNode(String(item.location_name)));
+        body.appendChild(l);
+      }
+      const pathPill = el('div', 'card-path');
+      pathPill.title = `Click to inspect asset access details\n${item.current_path || ''}`;
+      pathPill.addEventListener('click', (event) => { event.stopPropagation(); openAssetInspector(item.id); });
+      const pathSpan = el('span', null, item.current_path || '');
+      pathSpan.style.cssText = 'overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
+      pathPill.appendChild(pathSpan);
+      const pathIcon = el('span', 'path-icon', '🔍');
+      pathIcon.title = 'Inspect Asset Access Details';
+      pathPill.appendChild(pathIcon);
+      body.appendChild(pathPill);
+      const actions = el('div', 'card-actions');
+      if (item.routing_tier === RoutingTier.NEEDS_REVIEW) {
+        const vb = el('button', 'btn-validate', '✓ Validate');
+        vb.addEventListener('click', (event) => { event.stopPropagation(); validateItem(item.id); });
+        actions.appendChild(vb);
+      }
+      const correctBtn = el('button', 'btn-correct');
+      correctBtn.addEventListener('click', (event) => { event.stopPropagation(); handleCorrectButtonClick(item.id); });
+      const correctSvg = document.createElement('svg');
+      setAttr(correctSvg, 'width', '14'); setAttr(correctSvg, 'height', '14');
+      setAttr(correctSvg, 'fill', 'currentColor'); setAttr(correctSvg, 'viewBox', '0 0 20 20');
+      const correctPath = document.createElement('path');
+      setAttr(correctPath, 'd', 'M13.586 3.586a2 2 0 112.828 2.828l-.793.793-2.828-2.828.793-.793zM11.379 5.793L3 14.172V17h2.828l8.38-8.379-2.83-2.828z');
+      correctSvg.appendChild(correctPath); correctBtn.appendChild(correctSvg);
+      correctBtn.appendChild(textNode('Correct Species'));
+      actions.appendChild(correctBtn);
+      body.appendChild(actions);
+      card.appendChild(body);
+      return card;
+    }
+    const canBuildDom = (() => {
+      try {
+        const probe = document.createElement('div');
+        return !!probe && typeof probe.appendChild === 'function' && !!probe.dataset && typeof probe.addEventListener === 'function';
+      } catch (_e) { return false; }
+    })();
+    const cardEls = canBuildDom ? pageItems.map(buildCardEl) : null;
+    if (cardEls && grid.replaceChildren) grid.replaceChildren(...cardEls);
+    else if (cardEls && typeof grid.appendChild === 'function') {
+      grid.textContent = '';
+      cardEls.forEach(c => grid.appendChild(c));
+    } else {
+      grid.innerHTML = pageItems.map(item => cardTemplateFallback(item)).join('');
+    }
 
     // Cancel any previous high-res upgrade queue
     const currentToken = ++thumbnailBatchToken;
@@ -2840,14 +2932,14 @@
       const embeddedUri = activeModalItem.embedded_thumb_data_uri;
       const fallbackThumb = activeModalItem.thumb_src || activeModalItem.preview_url;
       const initialThumb = embeddedUri || fallbackThumb;
-      thumb.src = sanitizeMediaUri(initialThumb) || '';
+      setSafeMediaSrc(thumb, initialThumb);
       thumb.dataset.embeddedSrc = embeddedUri || '';
       thumb.dataset.thumbSrc = fallbackThumb;
       thumb.onerror = () => {
         if (embeddedUri && thumb.src !== embeddedUri) {
-          thumb.src = sanitizeMediaUri(embeddedUri) || '';
+          setSafeMediaSrc(thumb, embeddedUri);
         } else if (fallbackThumb && thumb.src !== fallbackThumb) {
-          thumb.src = sanitizeMediaUri(fallbackThumb) || '';
+          setSafeMediaSrc(thumb, fallbackThumb);
         } else {
           thumb.style.display = 'none';
         }
@@ -2861,13 +2953,13 @@
           const modalProbe = new Image();
           modalProbe.onload = () => {
             if (activeModalItem && activeModalItem.id === activeModalItems[0].id) {
-              thumb.src = sanitizeMediaUri(modalLocalSrc) || '';
+              setSafeMediaSrc(thumb, modalLocalSrc);
             }
           };
           modalProbe.onerror = () => {
             // Leave thumbnail in place
           };
-          modalProbe.src = modalLocalSrc;
+          setSafeMediaSrc(modalProbe, modalLocalSrc);
         }
       }
     }
@@ -4248,7 +4340,7 @@ fi
       const safeThumb = sanitizeMediaUri(thumb);
       if (safeThumb) {
         const img = document.createElement('img');
-        if (typeof img.setAttribute === 'function') img.setAttribute('src', safeThumb); else img.src = safeThumb;
+        setSafeMediaSrc(img, safeThumb);
         img.className = 'diff-thumb';
         img.alt = d.item.original_stem || '';
         img.loading = 'lazy';

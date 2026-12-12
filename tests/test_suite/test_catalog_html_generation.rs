@@ -111,13 +111,10 @@ fn test_catalog_html_card_renders_date_and_location_on_distinct_lines() {
     generate_html_catalog("Test Trip", &[item], OrganizationMode::InPlace, &out).unwrap();
     let html = std::fs::read_to_string(&out).unwrap();
 
+    // Cards are DOM-built (CodeQL XSS hardening): classes set via el().
     assert!(
-        html.contains("class=\"card-date\""),
-        "expected card-date element in HTML"
-    );
-    assert!(
-        html.contains("class=\"card-location\""),
-        "expected card-location element in HTML"
+        html.contains("'card-date'") && html.contains("'card-location'"),
+        "expected card-date/card-location DOM construction in HTML"
     );
 }
 

@@ -105,15 +105,15 @@ def build_gazetteer_data(raw_entries: Sequence[dict[str, Any]]) -> tuple[Gazette
         ValueError: If coordinates are out of bounds or required fields are missing.
     """
     hotspots: list[GazetteerHotspot] = []
-    seen_names: set[str] = set()
+    seen_hotspot_names: set[str] = set()
     for entry in raw_entries:
         name = entry.get("name")
         if not name or not isinstance(name, str):
             raise ValueError(f"Missing or invalid name in entry: {entry}")
         norm_name = normalize_hotspot_name(name)
-        if norm_name in seen_names:
+        if norm_name in seen_hotspot_names:
             continue
-        seen_names.add(norm_name)
+        seen_hotspot_names.add(norm_name)
 
         lat_val = entry.get("latitude") if "latitude" in entry else entry.get("lat")
         lon_val = entry.get("longitude") if "longitude" in entry else entry.get("lon")
@@ -2140,6 +2140,9 @@ INDIA_BASE_TAXON_IDS = [
     "eurspo1",  # Eurasian Spoonbill
     "inpher1",  # Indian Pond-Heron
     "categr1",  # Western Cattle-Egret
+    "categr2",  # Eastern Cattle-Egret
+    "rorpar",  # Rose-ringed Parakeet
+    "purswa3",  # Gray-headed Swamphen
     "integr1",  # Medium Egret
     "litegr",  # Little Egret
     "greegr",  # Great Egret
@@ -2441,11 +2444,9 @@ RAJASTHAN_SPECIFIC_TAXON_IDS = [
     "leswhi4",  # Lesser Whitethroat
     "asdwar1",  # Asian Desert Warbler
     "plhpar1",  # Plum-headed Parakeet
-    "rorpar",  # Rose-ringed Parakeet
     "alepar2",  # Alexandrine Parakeet
     "litgre1",  # Little Grebe
     "blasto1",  # Black Stork
-    "purswa3",  # Gray-headed Swamphen
     "barswa",  # Barn Swallow
     "witswa1",  # Wire-tailed Swallow
     "strher2",  # Striated Heron
@@ -3298,6 +3299,8 @@ WESTERN_GHATS_WILDLIFE_TAXON_IDS = [
     "scen_forest",  # Forest Canopy
     "scen_waterfall",  # Waterfall
     "scen_sunset",  # Sunset Sky
+    "scamin3",  # Orange Minivet
+    "lewduc1",  # Lesser Whistling-Duck
 ]
 
 # Mammals, insects, and scenery of Rajasthan / Thar / Ranthambore
