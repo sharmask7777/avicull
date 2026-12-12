@@ -32,11 +32,7 @@ pub fn compute_target_dir_with_category(
     category: &str,
     decision: &BundleDecision,
 ) -> PathBuf {
-    let subject_slug = decision
-        .classification
-        .entity_slug
-        .as_deref()
-        .unwrap_or("");
+    let subject_slug = decision.classification.entity_slug.as_deref().unwrap_or("");
     build_output_destination_path(output_root, category, subject_slug, decision.routing_tier)
 }
 
