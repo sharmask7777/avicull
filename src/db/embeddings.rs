@@ -255,16 +255,21 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
     // Generic, data-driven reconciliation to fix legacy deprecated categories and slugs in SQLite
     if table_exists(conn, "bundle_decisions")? {
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT assigned_species_slug, category FROM bundle_decisions WHERE is_user_override = 0",
+            "SELECT DISTINCT assigned_species_slug, category, routing_tier FROM bundle_decisions WHERE is_user_override = 0",
         )?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .filter_map(std::result::Result::ok)
             .collect();
 
-        for (slug, cat_str) in rows {
-            let slug_cat = AssetCategory::from_slug(&slug);
-            let target_cat = if slug_cat == AssetCategory::NoSubjectDetected {
+        for (slug, cat_str, tier) in rows {
+            let target_cat = if tier == "NoBirdDetected" {
+                // Demoted bundles keep their model top-1 slug for provenance;
+                // the tier is authoritative for the category (see
+                // resolve_category_for_decision). Slug-based reconciliation
+                // must not resurrect these rows as Bird/Mammalia.
+                AssetCategory::NoSubjectDetected
+            } else if AssetCategory::from_slug(&slug) == AssetCategory::NoSubjectDetected {
                 let parsed: AssetCategory =
                     cat_str.parse().unwrap_or(AssetCategory::NoSubjectDetected);
                 if parsed == AssetCategory::Bird {
@@ -273,12 +278,12 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
                     parsed
                 }
             } else {
-                slug_cat
+                AssetCategory::from_slug(&slug)
             };
             if target_cat.as_str() != cat_str {
                 let _ = conn.execute(
-                    "UPDATE bundle_decisions SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3 AND is_user_override = 0",
-                    rusqlite::params![target_cat.as_str(), slug, cat_str],
+                    "UPDATE bundle_decisions SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3 AND routing_tier = ?4 AND is_user_override = 0",
+                    rusqlite::params![target_cat.as_str(), slug, cat_str, tier],
                 );
             }
         }
@@ -303,19 +308,20 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
     if table_exists(conn, "bundles")? {
         let has_override = has_column(conn, "bundles", "is_user_override")?;
         let select_sql = if has_override {
-            "SELECT DISTINCT assigned_species_slug, category FROM bundles WHERE is_user_override = 0"
+            "SELECT DISTINCT assigned_species_slug, category, routing_tier FROM bundles WHERE is_user_override = 0"
         } else {
-            "SELECT DISTINCT assigned_species_slug, category FROM bundles"
+            "SELECT DISTINCT assigned_species_slug, category, routing_tier FROM bundles"
         };
         let mut stmt = conn.prepare(select_sql)?;
-        let rows: Vec<(String, String)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        let rows: Vec<(String, String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .filter_map(std::result::Result::ok)
             .collect();
 
-        for (slug, cat_str) in rows {
-            let slug_cat = AssetCategory::from_slug(&slug);
-            let target_cat = if slug_cat == AssetCategory::NoSubjectDetected {
+        for (slug, cat_str, tier) in rows {
+            let target_cat = if tier == "NoBirdDetected" {
+                AssetCategory::NoSubjectDetected
+            } else if AssetCategory::from_slug(&slug) == AssetCategory::NoSubjectDetected {
                 let parsed: AssetCategory =
                     cat_str.parse().unwrap_or(AssetCategory::NoSubjectDetected);
                 if parsed == AssetCategory::Bird {
@@ -324,17 +330,17 @@ pub fn migrate_bundle_decisions(conn: &Connection) -> Result<()> {
                     parsed
                 }
             } else {
-                slug_cat
+                AssetCategory::from_slug(&slug)
             };
             if target_cat.as_str() != cat_str {
                 let update_sql = if has_override {
-                    "UPDATE bundles SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3 AND is_user_override = 0"
+                    "UPDATE bundles SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3 AND routing_tier = ?4 AND is_user_override = 0"
                 } else {
-                    "UPDATE bundles SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3"
+                    "UPDATE bundles SET category = ?1 WHERE assigned_species_slug = ?2 AND category = ?3 AND routing_tier = ?4"
                 };
                 let _ = conn.execute(
                     update_sql,
-                    rusqlite::params![target_cat.as_str(), slug, cat_str],
+                    rusqlite::params![target_cat.as_str(), slug, cat_str, tier],
                 );
             }
         }

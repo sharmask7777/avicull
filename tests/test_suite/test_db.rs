@@ -523,6 +523,79 @@ fn test_legacy_schema_migration_and_query_decisions_reconciles_all_non_avian_cat
 }
 
 #[test]
+fn test_migrate_no_bird_tier_forces_no_subject_category_even_with_bird_slug() {
+    // Regression: a bundle demoted to NoBirdDetected (low detector confidence)
+    // can keep its model top-1 bird slug for provenance. The legacy slug-based
+    // reconciliation used to rewrite such rows back to category='Bird', which
+    // contradicted resolve_category_for_decision (tier-aware -> NoSubjectDetected)
+    // and made the DB tally disagree with the rendered catalog.
+    let conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
+    conn.execute(
+        "CREATE TABLE bundle_decisions (
+            bundle_id TEXT PRIMARY KEY,
+            burst_id TEXT,
+            detection_conf REAL NOT NULL,
+            bbox_json TEXT,
+            assigned_species_slug TEXT NOT NULL,
+            frame_conf REAL NOT NULL,
+            final_conf REAL NOT NULL,
+            routing_tier TEXT NOT NULL,
+            top5_predictions_json TEXT NOT NULL,
+            is_user_override INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT 'Bird'
+        )",
+        [],
+    )
+    .expect("create legacy table");
+    conn.execute(
+        "INSERT INTO bundle_decisions (
+            bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
+            frame_conf, final_conf, routing_tier, top5_predictions_json, is_user_override, category
+        ) VALUES ('bd_nobird_owl', NULL, 0.1, '[]', 'Spotted_Owlet', 0.9, 0.99,
+                  'NoBirdDetected', '[]', 0, 'Bird')",
+        [],
+    )
+    .expect("insert row");
+
+    migrate_bundle_decisions(&conn).expect("migration failed");
+
+    let (tier, category): (String, String) = conn
+        .query_row(
+            "SELECT routing_tier, category FROM bundle_decisions WHERE bundle_id = 'bd_nobird_owl'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("query migrated row");
+    assert_eq!(tier, "NoBirdDetected");
+    assert_eq!(
+        category, "No_Subject_Detected",
+        "NoBirdDetected tier must resolve to No_Subject_Detected even when the slug is a bird"
+    );
+
+    let decision = BundleDecision {
+        bundle_id: "bd_nobird_owl".to_string(),
+        burst_id: None,
+        detection_confidence: 0.1,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.9,
+        final_confidence: 0.99,
+        classification: Classification {
+            category: AssetCategory::Bird,
+            entity_slug: Some("Spotted_Owlet".to_string()),
+        },
+        routing_tier: RoutingTier::NoBirdDetected,
+        is_user_override: false,
+        review_state: Default::default(),
+    };
+    assert_eq!(
+        avicull::organizer::resolve_category_for_decision(&decision),
+        AssetCategory::NoSubjectDetected,
+        "migration must agree with tier-aware category resolution"
+    );
+}
+
+#[test]
 fn test_insert_bundle_decision_zero_embedding_stored_as_null() {
     let dir = tempdir().expect("create temp dir");
     let db_path = dir.path().join("manifest.sqlite");
