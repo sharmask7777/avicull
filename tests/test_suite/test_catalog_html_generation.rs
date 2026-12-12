@@ -651,3 +651,224 @@ fn test_catalog_html_modal_z_index_above_floating_bars() {
         ".modal-backdrop z-index ({modal_backdrop}) must be > .inspector-drawer ({inspector_drawer})"
     );
 }
+
+#[test]
+fn test_catalog_html_toast_z_index_above_modal_backdrop() {
+    let dir = tempdir().unwrap();
+    let item = make_reclassify_item("b_tz", "img_tz", "", "Indian Roller", 0.9);
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog("Toast Z-Index", &[item], OrganizationMode::InPlace, &out).unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+
+    let parse_z_index = |selector: &str| -> i32 {
+        let start = html
+            .find(selector)
+            .unwrap_or_else(|| panic!("Missing CSS selector {selector}"));
+        let block = &html[start..];
+        let end = block.find('}').expect("Unclosed CSS block");
+        let rule = &block[..end];
+        let z_pos = rule
+            .find("z-index:")
+            .unwrap_or_else(|| panic!("Missing z-index in {selector}"));
+        let after = &rule[z_pos + "z-index:".len()..];
+        after
+            .split(';')
+            .next()
+            .expect("Missing semicolon")
+            .trim()
+            .parse::<i32>()
+            .expect("Invalid z-index")
+    };
+
+    let toast_z = parse_z_index(".catalog-toast");
+    let modal_z = parse_z_index(".modal-backdrop");
+    assert!(
+        toast_z > modal_z,
+        ".catalog-toast z-index ({toast_z}) must be > .modal-backdrop ({modal_z})"
+    );
+}
+
+#[test]
+fn test_catalog_js_evicted_modal_and_escape_key_and_newlines() {
+    let dir = tempdir().unwrap();
+    let mut item = make_reclassify_item("b_ev", "img_ev", "", "Indian Roller", 0.9);
+    item.current_path = std::path::PathBuf::from("sub/img_ev.CR2");
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog("Evicted Test", &[item], OrganizationMode::InPlace, &out).unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+
+    assert!(
+        html.contains("closeEvictedModal()")
+            && html.contains("closeSpeciesDeepDiveModal()")
+            && html.contains("closeReclassifyModal()"),
+        "HTML must wire Escape key handlers for evictedModal, speciesDeepDiveModal, and reclassifyModal"
+    );
+
+    let output = run_catalog_js_in_node(
+        &html,
+        r#"
+const evictedModal = document.getElementById('evictedModal');
+
+openEvictedModal();
+if (!evictedModal.classList.contains('open')) {
+  console.error("openEvictedModal must add 'open' class, got:", evictedModal.className);
+  process.exit(1);
+}
+closeEvictedModal();
+if (evictedModal.classList.contains('open')) {
+  console.error("closeEvictedModal must remove 'open' class");
+  process.exit(1);
+}
+
+// Test generateEvictedBatchScriptContent emits real newlines, no literal \\n
+const scriptContent = generateEvictedBatchScriptContent([CATALOG_DATA.items[0]]);
+if (scriptContent.includes('\\n')) {
+  console.error("generateEvictedBatchScriptContent must not contain literal \\n:", scriptContent);
+  process.exit(1);
+}
+if (!scriptContent.includes('\n')) {
+  console.error("generateEvictedBatchScriptContent must contain real newlines");
+  process.exit(1);
+}
+
+// Test openAssetInspector Copy-All emits real newlines
+let copiedText = '';
+navigator.clipboard = { writeText: async (t) => { copiedText = t; } };
+openAssetInspector(CATALOG_DATA.items[0].bundle_id);
+const copyAllBtn = document.getElementById('inspectorCopyAllBtn');
+if (copyAllBtn && copyAllBtn.onclick) {
+  copyAllBtn.onclick();
+}
+if (copiedText.includes('\\n')) {
+  console.error("openAssetInspector Copy-All must not contain literal \\n:", copiedText);
+  process.exit(1);
+}
+console.log("EVICTED MODAL, ESCAPE, NEWLINES PASSED");
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "Node test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_catalog_xss_breakout_and_html_escaping() {
+    let dir = tempdir().unwrap();
+    let mut item = make_reclassify_item(
+        "b_xss",
+        "img_xss",
+        "",
+        "</script><script>alert(1)</script><img src=x onerror=\"alert(2)\">",
+        0.9,
+    );
+    item.current_path =
+        std::path::PathBuf::from("dir/</script><img src=x onerror=alert(3)>/img_xss.jpg");
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog(
+        "</script><script>alert(0)</script>",
+        &[item],
+        OrganizationMode::InPlace,
+        &out,
+    )
+    .unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+
+    // Must have only 3 </script> closing tags (catalog-data, inat_vertebrates.js, and main app script)
+    let script_close_count = html.matches("</script>").count();
+    assert_eq!(
+        script_close_count, 3,
+        "HTML must contain exactly 3 </script> tags (no JSON script breakout), found {script_close_count}"
+    );
+
+    let output = run_catalog_js_in_node(
+        &html,
+        r#"
+renderGallery();
+const gridHtml = document.getElementById('galleryGrid').innerHTML;
+if (gridHtml.includes('<img src=x')) {
+  console.error("renderGallery() failed to HTML-escape <img src=x>:", gridHtml);
+  process.exit(1);
+}
+
+openAssetInspector(CATALOG_DATA.items[0].bundle_id);
+const inspHtml = document.getElementById('inspectorContent').innerHTML;
+if (inspHtml.includes('<img src=x')) {
+  console.error("openAssetInspector() failed to HTML-escape <img src=x>:", inspHtml);
+  process.exit(1);
+}
+
+CATALOG_DATA.species_list = ['<img src=x onerror="alert(4)">'];
+handleSpeciesAutocomplete('img');
+const acHtml = document.getElementById('reclassifyAutocomplete').innerHTML;
+if (acHtml.includes('<img src=x')) {
+  console.error("handleSpeciesAutocomplete() failed to HTML-escape <img src=x>:", acHtml);
+  process.exit(1);
+}
+
+console.log("XSS ESCAPING PASSED");
+"#,
+    );
+    assert!(
+        output.status.success(),
+        "XSS Node test failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_catalog_shell_quoting_and_empty_gallery_pagination_token() {
+    let dir = tempdir().unwrap();
+    let mut item = make_reclassify_item("b_sh", "img_sh", "", "Indian Roller", 0.9);
+    item.current_path = std::path::PathBuf::from("dir/$HOME/`id`/\"quoted\"\\path/img_sh.jpg");
+    item.subdirectory = Some("dir/$HOME/`id`/\"quoted\"\\path".to_string());
+    let out = dir.path().join("catalog.html");
+
+    for mode in [
+        OrganizationMode::HierarchicalHardlinkHierarchy,
+        OrganizationMode::InPlaceRename,
+        OrganizationMode::InPlace,
+    ] {
+        generate_html_catalog("Shell Quoting", &[item.clone()], mode, &out).unwrap();
+        let html = std::fs::read_to_string(&out).unwrap();
+        let output = run_catalog_js_in_node(
+            &html,
+            r#"
+const item = CATALOG_DATA.items[0];
+const cmds = buildMoveCommandsForItem(item, 'Painted_Stork').join('\n');
+if (!cmds.includes('\\$HOME') || !cmds.includes('\\`id\\`') || !cmds.includes('\\"quoted\\"') || !cmds.includes('\\\\path')) {
+  console.error("buildMoveCommandsForItem failed to escape shell metacharacters:", cmds);
+  process.exit(1);
+}
+const batchBlock = renderBatchItemBlock({ label: item.original_stem, commands: buildMoveCommandsForItem(item, 'Painted_Stork') }, '  ').join('\n');
+if (!batchBlock.includes('\\$HOME') || !batchBlock.includes('\\`id\\`') || !batchBlock.includes('\\"quoted\\"') || !batchBlock.includes('\\\\path')) {
+  console.error("renderBatchItemBlock failed to escape shell metacharacters:", batchBlock);
+  process.exit(1);
+}
+
+// Test renderGallery() with 0 filtered items increments thumbnailBatchToken and clears queue
+const beforeToken = thumbnailBatchToken;
+highResUpgradeQueue.push({ dummy: true });
+highResActiveWorkers = 2;
+searchQuery = 'ZZZZ_NONEXISTENT_SPECIES_ZZZZ';
+renderGallery();
+if (thumbnailBatchToken <= beforeToken) {
+  console.error("renderGallery() with 0 items must increment thumbnailBatchToken");
+  process.exit(1);
+}
+if (highResUpgradeQueue.length !== 0 || highResActiveWorkers !== 0) {
+  console.error("renderGallery() with 0 items must clear highResUpgradeQueue and highResActiveWorkers");
+  process.exit(1);
+}
+console.log("SHELL QUOTING AND EMPTY GALLERY TOKEN PASSED");
+"#,
+        );
+        assert!(
+            output.status.success(),
+            "Shell quoting / empty gallery Node test failed for {:?}:\n{}",
+            mode,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

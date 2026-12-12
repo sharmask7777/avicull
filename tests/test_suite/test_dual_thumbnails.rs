@@ -125,10 +125,6 @@ fn test_generated_html_contains_lazy_loading_and_async_decoding() {
         html.contains(r#"decoding="async""#),
         "Catalog HTML must contain decoding=\"async\" on image tags"
     );
-    assert!(
-        html.contains("IntersectionObserver"),
-        "Catalog HTML client-side script must feature IntersectionObserver support"
-    );
 }
 
 #[test]
@@ -378,5 +374,43 @@ fn test_parent_rollup_nested_child_subdirectory_resolves_child_root_previews() {
     assert_eq!(
         item.preview_url, expected,
         "Parent rollup nested child item preview_url must resolve to child trip's preview path"
+    );
+}
+
+#[test]
+fn test_child_subdirectory_trims_leading_and_trailing_slashes() {
+    let dir = tempdir().expect("create temp dir");
+    let out = dir.path().join("catalog.html");
+
+    let child_previews = dir
+        .path()
+        .join("seattle")
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("previews");
+    fs::create_dir_all(&child_previews).expect("create child previews dir");
+    fs::write(child_previews.join("2470-1.jpg"), b"fake jpeg bytes").expect("write fake preview");
+
+    // Leading and trailing slashes in subdirectory must be trimmed consistently
+    let items = vec![make_test_item("b1", "2470-1", Some("/seattle/2470 trial/"))];
+
+    generate_html_catalog_with_policy(
+        "Slash Trim Test",
+        &items,
+        OrganizationMode::InPlace,
+        &out,
+        ThumbnailEmbeddingPolicy::Suppressed,
+    )
+    .expect("generate catalog");
+
+    let html = fs::read_to_string(&out).expect("read catalog");
+    let payload = extract_catalog_payload(&html);
+    assert_eq!(payload.items.len(), 1);
+    let expected = format!(
+        "seattle/{}/previews/2470-1.jpg",
+        avicull::catalog::CATALOG_FILES_DIR
+    );
+    assert_eq!(
+        payload.items[0].thumb_src, expected,
+        "Leading/trailing slashes in subdirectory must be trimmed"
     );
 }

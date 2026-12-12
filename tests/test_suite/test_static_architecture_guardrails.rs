@@ -279,9 +279,14 @@ fn test_guardrail_view_rendering_zero_image_io_and_missing_source_resilience() {
 #[test]
 fn test_guardrail_source_code_view_rendering_never_imports_image_scanners() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let template_file = manifest_dir.join("src/catalog/template.rs");
-
-    let content = fs::read_to_string(&template_file).expect("read catalog/template.rs");
+    let template_dir = manifest_dir.join("src/catalog/template");
+    let mut content = String::new();
+    for file in ["mod.rs", "markup.rs", "app.js", "styles.css"] {
+        content.push_str(
+            &fs::read_to_string(template_dir.join(file))
+                .unwrap_or_else(|e| panic!("read catalog/template/{file}: {e}")),
+        );
+    }
 
     // Static source code guardrail:
     // Ensure catalog::template NEVER imports WalkDir, image::open, or filesystem scanners
@@ -476,8 +481,8 @@ fn test_guardrail_subdirectory_location_token_resolution() {
 #[test]
 fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let template_file = manifest_dir.join("src/catalog/template.rs");
-    let content = fs::read_to_string(&template_file).expect("read catalog/template.rs");
+    let content = fs::read_to_string(manifest_dir.join("src/catalog/template/app.js"))
+        .expect("read catalog/template/app.js");
 
     assert_eq!(
         content.matches("findAvicullCmd().trim()").count(),
