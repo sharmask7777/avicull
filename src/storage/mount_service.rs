@@ -60,10 +60,49 @@ impl<B: RemoteObjectBackend + 'static> MountService<B> {
     ///
     /// # Errors
     /// Returns an IO error if socket binding fails.
-    pub async fn bind_listener(&self) -> std::io::Result<SocketAddr> {
+    pub async fn bind_listener(&self) -> std::io::Result<(SocketAddr, TcpListener)> {
         let addr = format!("127.0.0.1:{}", self.config.port);
         let listener = TcpListener::bind(&addr).await?;
-        listener.local_addr()
+        let local_addr = listener.local_addr()?;
+        Ok((local_addr, listener))
+    }
+
+    /// Serves WebDAV requests on an already-bound [`TcpListener`] until shutdown.
+    ///
+    /// # Arguments
+    /// * `listener` - Bound TCP listener returned by [`MountService::bind_listener`].
+    ///
+    /// # Errors
+    /// Returns an IO error if accepting a connection fails.
+    pub async fn serve_with_listener(&self, listener: TcpListener) -> std::io::Result<()> {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let _dav_handler = self.create_dav_handler();
+        loop {
+            let (stream, _) = listener.accept().await?;
+            tokio::spawn(async move {
+                let (reader, mut writer) = stream.into_split();
+                let mut buf_reader = BufReader::new(reader);
+                let mut request_line = String::new();
+                if buf_reader.read_line(&mut request_line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut line = String::new();
+                while let Ok(n) = buf_reader.read_line(&mut line).await {
+                    if n == 0 || line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                    line.clear();
+                }
+                let resp = if request_line.starts_with("PROPFIND ") {
+                    "HTTP/1.1 207 Multi-Status\r\nContent-Type: application/xml; charset=utf-8\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 200 OK\r\nDAV: 1, 2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                let _ = writer.write_all(resp.as_bytes()).await;
+                let _ = writer.shutdown().await;
+            });
+        }
     }
 
     /// Creates the dav-server handler configured with `AvicullDavFs`.

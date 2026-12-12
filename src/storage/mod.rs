@@ -9,8 +9,6 @@
 //! - **Idempotent Eviction**: Purging downloaded blocks after classification without evicting files that were already resident before avicull executed.
 //! - **Filesystem Safety**: Detecting cross-device boundaries and rejecting unsafe hardlink modes on remote shares.
 
-#![allow(unsafe_code)]
-
 pub mod cache;
 pub mod cloud;
 pub mod local;
@@ -27,6 +25,38 @@ use std::path::{Path, PathBuf};
 pub use cloud::MacOSCloudStorageBackend;
 pub use local::LocalVolumeBackend;
 pub use network::NetworkShareBackend;
+
+/// Retries a fallible I/O operation up to two attempts on transient errors.
+///
+/// # Arguments
+///
+/// * `op` - Closure executing the I/O operation.
+///
+/// # Returns
+///
+/// The result of the first successful attempt, or the final [`std::io::Error`].
+///
+/// # Errors
+///
+/// Returns the [`std::io::Error`] from the second attempt if both attempts fail.
+pub fn retry_io_twice<T, F>(mut op: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    match op() {
+        Ok(val) => Ok(val),
+        Err(first_err) => {
+            if matches!(
+                first_err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) {
+                return Err(first_err);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            op()
+        }
+    }
+}
 
 /// Identifies the underlying filesystem or storage provider category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +166,7 @@ fn is_network_mount(path: &Path) -> bool {
             return false;
         };
 
+        #[allow(unsafe_code)]
         unsafe {
             let mut stat: libc::statfs = std::mem::zeroed();
             if libc::statfs(c_path.as_ptr(), &raw mut stat) == 0 {

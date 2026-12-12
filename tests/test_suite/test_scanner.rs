@@ -264,3 +264,58 @@ fn test_extract_embedded_jpeg_ignores_lossless_raw_streams_without_standard_sof(
         .expect("Must extract displayable preview ignoring sensor stream");
     assert_eq!(extracted, display_preview);
 }
+
+#[test]
+fn test_discover_child_manifests_skips_hidden_and_birds_hierarchy() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // Valid child manifest
+    let valid = root.join("TripA/.avicull/manifest.sqlite");
+    fs::create_dir_all(valid.parent().unwrap()).unwrap();
+    fs::write(&valid, b"").unwrap();
+
+    // Hidden directory manifest (should be skipped)
+    let hidden = root.join(".hidden_trip/.avicull/manifest.sqlite");
+    fs::create_dir_all(hidden.parent().unwrap()).unwrap();
+    fs::write(&hidden, b"").unwrap();
+
+    // birds_hierarchy manifest (should be skipped)
+    let hierarchy = root.join("birds_hierarchy/.avicull/manifest.sqlite");
+    fs::create_dir_all(hierarchy.parent().unwrap()).unwrap();
+    fs::write(&hierarchy, b"").unwrap();
+
+    let found = avicull::scanner::discover_child_manifests(root).unwrap();
+    assert_eq!(
+        found.len(),
+        1,
+        "must only discover TripA manifest, found: {found:?}"
+    );
+    assert!(found[0].0.ends_with("TripA/.avicull/manifest.sqlite"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_probe_unreadable_subdir_surfaces_io_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var("USER").as_deref() == Ok("root") {
+        return;
+    }
+
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    let locked = root.join("locked_trip");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let res = avicull::scanner::probe::compute_directory_signature(root);
+
+    // Restore permissions before asserting so tempdir cleanup succeeds.
+    let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
+
+    assert!(
+        res.is_err(),
+        "unreadable 0o000 subdir in probe must surface I/O error rather than Ok(UpToDate), got: {res:?}"
+    );
+}

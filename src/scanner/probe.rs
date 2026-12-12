@@ -193,7 +193,10 @@ pub fn compute_directory_signature(root: &Path) -> Result<DirectorySignature> {
             }
         });
 
-    for _ in walker {}
+    for entry_res in walker {
+        entry_res
+            .map_err(|e| anyhow::anyhow!("Failed to probe directory {}: {e}", root.display()))?;
+    }
 
     Ok(DirectorySignature {
         max_mtime_secs,

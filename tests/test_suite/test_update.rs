@@ -339,3 +339,34 @@ fn test_unpack_release_archive_corrupted_and_missing() {
         .to_string()
         .contains("Could not find avicull executable"));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_atomic_replace_binary_permission_denied_is_detectable_via_root_cause() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if std::env::var("USER").as_deref() == Ok("root") {
+        return;
+    }
+
+    let tmp = tempdir().unwrap();
+    let ro_dir = tmp.path().join("readonly_bin");
+    fs::create_dir_all(&ro_dir).unwrap();
+    let target = ro_dir.join("avicull");
+    fs::write(&target, b"old").unwrap();
+    let new_bin = tmp.path().join("avicull_new");
+    fs::write(&new_bin, b"new").unwrap();
+
+    fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let err = avicull::update::atomic_replace_binary(&new_bin, &target).unwrap_err();
+    let _ = fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755));
+
+    let is_perm_denied = err
+        .root_cause()
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied);
+    assert!(
+        is_perm_denied,
+        "atomic_replace_binary PermissionDenied must be detectable via root_cause(), got: {err:?}"
+    );
+}

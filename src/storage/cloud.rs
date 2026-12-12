@@ -1,20 +1,24 @@
-#![allow(unsafe_code)]
+//! # macOS CloudStorage Backend
+//!
+//! Implements [`StorageBackend`] for macOS FileProvider-backed cloud folders
+//! (iCloud Drive, OneDrive, Dropbox, Google Drive), supporting on-demand
+//! hydration and native `NSFileManager` eviction.
 
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::thread::sleep;
-use std::time::Duration;
 
 use super::local::LocalVolumeBackend;
-use super::{FileLocality, StorageBackend, StorageKind};
+use super::{retry_io_twice, FileLocality, StorageBackend, StorageKind};
 
 /// macOS CloudStorage provider (OneDrive, Dropbox, Google Drive, iCloud via FileProvider).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MacOSCloudStorageBackend;
 
 impl MacOSCloudStorageBackend {
+    /// Creates a new [`MacOSCloudStorageBackend`] instance.
+    #[must_use]
     pub fn new() -> Self {
         Self
     }
@@ -30,31 +34,19 @@ impl StorageBackend for MacOSCloudStorageBackend {
     }
 
     fn materialize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        let mut last_err = None;
-        for attempt in 0..2 {
-            if attempt > 0 {
-                sleep(Duration::from_millis(500));
-            }
-            match File::open(path).and_then(|mut f| {
+        retry_io_twice(|| {
+            File::open(path).and_then(|mut f| {
                 let mut buf = [0u8; 4096];
                 let _ = f.read(&mut buf)?;
-                Ok(())
-            }) {
-                Ok(()) => return Ok(path.to_path_buf()),
-                Err(err) => {
-                    last_err = Some(err);
-                }
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| {
-            std::io::Error::other(format!("Failed to materialize {}", path.display()))
-        }))
+                Ok(path.to_path_buf())
+            })
+        })
     }
 
     fn evict(&self, path: &Path) -> std::io::Result<()> {
         #[cfg(target_os = "macos")]
         {
+            #[allow(unsafe_code)]
             let native_res = unsafe { macos_evict_ubiquitous_item(path) };
             if let Ok(()) = native_res {
                 return Ok(());
@@ -97,6 +89,7 @@ impl StorageBackend for MacOSCloudStorageBackend {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(unsafe_code)]
 unsafe fn macos_evict_ubiquitous_item(path: &Path) -> std::io::Result<()> {
     use std::ffi::CString;
 
@@ -104,8 +97,18 @@ unsafe fn macos_evict_ubiquitous_item(path: &Path) -> std::io::Result<()> {
     extern "C" {
         fn objc_getClass(name: *const libc::c_char) -> *mut libc::c_void;
         fn sel_registerName(name: *const libc::c_char) -> *mut libc::c_void;
+        fn objc_autoreleasePoolPush() -> *mut libc::c_void;
+        fn objc_autoreleasePoolPop(pool: *mut libc::c_void);
     }
 
+    struct AutoreleasePool(*mut libc::c_void);
+    impl Drop for AutoreleasePool {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { objc_autoreleasePoolPop(self.0) };
+            }
+        }
+    }
     type MsgSendFn =
         unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> *mut libc::c_void;
     type MsgSend1Fn = unsafe extern "C" fn(
@@ -120,6 +123,8 @@ unsafe fn macos_evict_ubiquitous_item(path: &Path) -> std::io::Result<()> {
         *mut *mut libc::c_void,
     ) -> bool;
     type Utf8Fn = unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_void) -> *const libc::c_char;
+
+    let _pool = AutoreleasePool(objc_autoreleasePoolPush());
 
     let objc_msgsend_sym = libc::dlsym(libc::RTLD_DEFAULT, c"objc_msgSend".as_ptr().cast());
     if objc_msgsend_sym.is_null() {
@@ -141,14 +146,30 @@ unsafe fn macos_evict_ubiquitous_item(path: &Path) -> std::io::Result<()> {
     }
 
     let ns_string_class = objc_getClass(c"NSString".as_ptr().cast());
+    if ns_string_class.is_null() {
+        return Err(std::io::Error::other("NSString class not found"));
+    }
     let string_sel = sel_registerName(c"stringWithUTF8String:".as_ptr().cast());
     let c_path = CString::new(path.to_string_lossy().as_bytes())
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
     let ns_path = objc_msg_send1(ns_string_class, string_sel, c_path.as_ptr() as *mut _);
+    if ns_path.is_null() {
+        return Err(std::io::Error::other(
+            "NSString stringWithUTF8String: returned null",
+        ));
+    }
 
     let ns_url_class = objc_getClass(c"NSURL".as_ptr().cast());
+    if ns_url_class.is_null() {
+        return Err(std::io::Error::other("NSURL class not found"));
+    }
     let url_sel = sel_registerName(c"fileURLWithPath:".as_ptr().cast());
     let ns_url = objc_msg_send1(ns_url_class, url_sel, ns_path);
+    if ns_url.is_null() {
+        return Err(std::io::Error::other(
+            "NSURL fileURLWithPath: returned null",
+        ));
+    }
 
     let evict_sel = sel_registerName(c"evictUbiquitousItemAtURL:error:".as_ptr().cast());
     let mut error: *mut libc::c_void = std::ptr::null_mut();

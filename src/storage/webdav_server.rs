@@ -23,6 +23,9 @@ use dav_server::fs::{
 
 use super::opendal_backend::RemoteObjectBackend;
 
+const VIRTUAL_CATALOG_HTML: &[u8] =
+    b"<!DOCTYPE html><html><body><h1>Avicull Virtual Catalog</h1></body></html>";
+
 /// Metadata information for a classified leaf asset.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VirtualAssetEntry<'a> {
@@ -91,7 +94,7 @@ impl TaxonomicTree {
             TaxonomicNode::File {
                 common_name: "Avicull Web Catalog".to_string(),
                 source_uri: "virtual://catalog.html".to_string(),
-                size_bytes: 1024,
+                size_bytes: VIRTUAL_CATALOG_HTML.len() as u64,
             },
         );
 
@@ -224,6 +227,7 @@ impl DavDirEntry for VirtualDirEntry {
 pub struct VirtualDavFile<B: RemoteObjectBackend> {
     source_uri: String,
     size_bytes: u64,
+    cursor: u64,
     backend: Arc<B>,
 }
 
@@ -243,7 +247,7 @@ impl<B: RemoteObjectBackend> DavFile for VirtualDavFile<B> {
             Ok(Box::new(VirtualMetaData {
                 is_directory: false,
                 len,
-                modified: SystemTime::now(),
+                modified: std::time::UNIX_EPOCH,
             }) as Box<dyn DavMetaData>)
         })
     }
@@ -259,23 +263,42 @@ impl<B: RemoteObjectBackend> DavFile for VirtualDavFile<B> {
     fn read_bytes(&mut self, count: usize) -> FsFuture<'_, Bytes> {
         let uri = self.source_uri.clone();
         let backend = Arc::clone(&self.backend);
+        let offset = self.cursor;
+        let size = self.size_bytes;
         Box::pin(async move {
+            if offset >= size {
+                return Ok(Bytes::new());
+            }
             if uri == "virtual://catalog.html" {
-                let html =
-                    b"<!DOCTYPE html><html><body><h1>Avicull Virtual Catalog</h1></body></html>";
-                let len = count.min(html.len());
-                return Ok(Bytes::copy_from_slice(&html[..len]));
+                let start = (offset as usize).min(VIRTUAL_CATALOG_HTML.len());
+                let end = start.saturating_add(count).min(VIRTUAL_CATALOG_HTML.len());
+                let slice = Bytes::copy_from_slice(&VIRTUAL_CATALOG_HTML[start..end]);
+                return Ok(slice);
             }
             let data = backend
-                .read_range(&uri, 0, count as u64)
+                .read_range(&uri, offset, count as u64)
                 .await
                 .map_err(|_| FsError::NotFound)?;
             Ok(Bytes::from(data))
         })
     }
 
-    fn seek(&mut self, _pos: std::io::SeekFrom) -> FsFuture<'_, u64> {
-        Box::pin(async move { Ok(0) })
+    fn seek(&mut self, pos: std::io::SeekFrom) -> FsFuture<'_, u64> {
+        let next = match pos {
+            std::io::SeekFrom::Start(n) => Some(n),
+            std::io::SeekFrom::Current(delta) => self.cursor.checked_add_signed(delta),
+            std::io::SeekFrom::End(delta) => self.size_bytes.checked_add_signed(delta),
+        };
+        if let Some(new_pos) = next {
+            self.cursor = new_pos.min(self.size_bytes);
+        }
+        let cursor = self.cursor;
+        Box::pin(async move {
+            if next.is_none() {
+                return Err(FsError::GeneralFailure);
+            }
+            Ok(cursor)
+        })
     }
 
     fn flush(&mut self) -> FsFuture<'_, ()> {
@@ -325,6 +348,7 @@ impl<B: RemoteObjectBackend + 'static> DavFileSystem for AvicullDavFs<B> {
                 let file = VirtualDavFile {
                     source_uri: source_uri.clone(),
                     size_bytes: *size_bytes,
+                    cursor: 0,
                     backend,
                 };
                 Ok(Box::new(file) as Box<dyn DavFile>)

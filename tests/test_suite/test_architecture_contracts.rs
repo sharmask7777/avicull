@@ -547,3 +547,57 @@ fn test_parse_crate_imports_handles_multiline_and_inline_paths() {
         ]
     );
 }
+
+#[test]
+fn test_every_walkdir_in_src_filters_with_should_skip_dir() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for entry in walkdir::WalkDir::new(&root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "rs"))
+    {
+        let content = fs::read_to_string(entry.path()).unwrap();
+        if content.contains("WalkDir::new(") && !content.contains("should_skip_dir") {
+            violations.push(entry.path().display().to_string());
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "every WalkDir::new in src/ must filter with should_skip_dir; violations: {violations:?}"
+    );
+}
+
+#[test]
+fn test_unsafe_code_allow_attribute_strictly_scoped() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut violations = Vec::new();
+    for entry in walkdir::WalkDir::new(&root)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "rs"))
+    {
+        let content = fs::read_to_string(entry.path()).unwrap();
+        if content.contains("#![allow(unsafe_code)]") {
+            violations.push(format!(
+                "{} uses crate/module-wide #![allow(unsafe_code)]",
+                entry.path().display()
+            ));
+        }
+        if content.contains("#[allow(unsafe_code)]") {
+            let rel = entry
+                .path()
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            if rel != "storage/cloud.rs" && rel != "storage/mod.rs" {
+                violations.push(format!("{rel} uses #[allow(unsafe_code)]"));
+            }
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "unsafe_code allow attributes must be strictly scoped to audited macOS FFI in storage/cloud.rs; violations: {violations:?}"
+    );
+}

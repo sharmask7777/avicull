@@ -503,6 +503,8 @@ pub fn render_correction_summary(corrections: &[(BundleDecision, AssetBundle)]) 
 fn run_location(args: LocationArgs) -> Result<()> {
     println!("== avicull location ==");
 
+    let reclassify = args.reclassify;
+    let io = args.io.clone();
     let (db_path, db) = open_existing_manifest(
         args.io.db.as_deref(),
         args.io.output.as_deref(),
@@ -511,6 +513,18 @@ fn run_location(args: LocationArgs) -> Result<()> {
     )?;
     let _ = confirm_location(&db, &db_path, args)?;
     println!("✓ Location updated");
+
+    if reclassify {
+        let input = io.input.clone().unwrap_or_else(|| PathBuf::from("."));
+        let organize_args = crate::cli::OrganizeArgs {
+            input,
+            output: io.output,
+            reclassify: true,
+            ..Default::default()
+        };
+        crate::organizer::run_organize(&organize_args)?;
+    }
+
     Ok(())
 }
 
@@ -630,7 +644,21 @@ pub fn apply_location(
 
 /// Regenerates the catalog inside the bundle's project directory, if that directory exists.
 fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Option<PathBuf>> {
-    let Some(root) = bundle.primary_image.parent().and_then(Path::parent) else {
+    let root_buf: Option<PathBuf> = if let Some(rel) = &bundle.relative_path {
+        let depth = rel.components().count();
+        let mut cur = Some(bundle.primary_image.as_path());
+        for _ in 0..depth {
+            cur = cur.and_then(Path::parent);
+        }
+        cur.map(Path::to_path_buf)
+    } else {
+        bundle
+            .primary_image
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    };
+    let Some(root) = root_buf.as_deref() else {
         return Ok(None);
     };
     if !root.exists() {

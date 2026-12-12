@@ -86,17 +86,25 @@ impl OpenDalBackend {
     pub fn sanitize_uri(uri: &str) -> String {
         let mut sanitized = uri.to_string();
 
-        // 1. Redact user:password@host -> user:***@host
-        if let Some(at_idx) = sanitized.find('@') {
-            if let Some(scheme_idx) = sanitized.find("://") {
-                let pre_scheme = sanitized[..scheme_idx + 3].to_string();
-                let user_info = &sanitized[scheme_idx + 3..at_idx];
-                let post_at = sanitized[at_idx..].to_string();
-                if let Some(colon_idx) = user_info.find(':') {
-                    let user = &user_info[..colon_idx];
-                    sanitized = format!("{pre_scheme}{user}:***{post_at}");
-                } else {
-                    sanitized = format!("{pre_scheme}***{post_at}");
+        // 1. Redact user:password@host -> user:***@host (only when `@` is in authority, not a path segment)
+        if let Some(scheme_idx) = sanitized.find("://") {
+            let auth_start = scheme_idx + 3;
+            let before_query = sanitized[auth_start..]
+                .split(['?', '#'])
+                .next()
+                .unwrap_or("");
+            if let Some(rel_at) = before_query.find('@') {
+                let user_info = &before_query[..rel_at];
+                if user_info.contains(':') || !user_info.contains('/') {
+                    let at_idx = auth_start + rel_at;
+                    let pre_scheme = sanitized[..auth_start].to_string();
+                    let post_at = sanitized[at_idx..].to_string();
+                    if let Some(colon_idx) = user_info.find(':') {
+                        let user = &user_info[..colon_idx];
+                        sanitized = format!("{pre_scheme}{user}:***{post_at}");
+                    } else {
+                        sanitized = format!("{pre_scheme}***{post_at}");
+                    }
                 }
             }
         }

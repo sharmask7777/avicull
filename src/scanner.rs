@@ -79,17 +79,28 @@ pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<(
         ));
     }
 
-    if !output.exists() {
-        fs::create_dir_all(output)
-            .with_context(|| format!("Failed to create output directory: {}", output.display()))?;
-    }
-
     let can_input = input
         .canonicalize()
         .with_context(|| format!("Failed to canonicalize input path: {}", input.display()))?;
-    let can_output = output
-        .canonicalize()
-        .with_context(|| format!("Failed to canonicalize output path: {}", output.display()))?;
+    let can_output = if output.exists() {
+        output
+            .canonicalize()
+            .with_context(|| format!("Failed to canonicalize output path: {}", output.display()))?
+    } else if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if parent.exists() {
+            let can_parent = parent.canonicalize().with_context(|| {
+                format!("Failed to canonicalize output parent: {}", parent.display())
+            })?;
+            match output.file_name() {
+                Some(name) => can_parent.join(name),
+                None => can_parent,
+            }
+        } else {
+            output.to_path_buf()
+        }
+    } else {
+        output.to_path_buf()
+    };
 
     // Disjointness check:
     // Output cannot be identical to input, and input cannot be nested inside output
@@ -111,7 +122,10 @@ pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<(
     // Volume (st_dev) check
     let in_meta = fs::metadata(&can_input)
         .with_context(|| format!("Failed to stat input directory: {}", can_input.display()))?;
-    let out_meta = fs::metadata(&can_output)
+    let stat_target = std::iter::successors(Some(can_output.as_path()), |p| p.parent())
+        .find(|p| p.exists())
+        .unwrap_or(can_output.as_path());
+    let out_meta = fs::metadata(stat_target)
         .with_context(|| format!("Failed to stat output directory: {}", can_output.display()))?;
 
     if in_meta.dev() != out_meta.dev() {
@@ -209,6 +223,7 @@ pub fn scan_input_tree(input_dir: &Path) -> Result<Vec<AssetBundle>> {
 /// - `@eaDir` (Synology NAS indexing metadata)
 /// - Directories ending with `.photoslibrary` (Apple Photos packages)
 /// - `avicull_catalog_files` (unhidden catalog assets directory)
+/// - `.avicull` (legacy hidden catalog assets directory)
 #[must_use]
 pub fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.')
@@ -216,6 +231,7 @@ pub fn should_skip_dir(name: &str) -> bool {
         || name == "birds_hierarchy"
         || name.ends_with(".photoslibrary")
         || name == crate::types::CATALOG_FILES_DIR
+        || name == crate::types::LEGACY_CATALOG_FILES_DIR
 }
 
 /// Recursively traverses input directory, skipping hidden directories, `avicull_catalog_files`, legacy `.avicull`,
@@ -366,9 +382,10 @@ pub fn scan_input_tree_with_skip(
     Ok(bundles)
 }
 
-/// Scans raw bytes for embedded JPEG preview markers `0xFFD8`..`0xFFD9`
 /// Extracts embedded full-size JPEG preview bytes from a RAW file.
-/// Parses JPEG segment markers and lengths (skipping APP1 EXIF thumbnails)
+///
+/// Scans raw bytes for embedded JPEG preview markers `0xFFD8`..`0xFFD9`,
+/// parses JPEG segment markers and lengths (skipping APP1 EXIF thumbnails),
 /// and returns the largest complete preview stream found.
 pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
     let len = raw_bytes.len();
@@ -551,8 +568,13 @@ pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBu
         .max_depth(8)
         .into_iter()
         .filter_entry(|e| {
+            if !e.file_type().is_dir() {
+                return true;
+            }
             let name = e.file_name().to_string_lossy();
-            !(name == "@eaDir" || name.ends_with(".photoslibrary"))
+            name == crate::types::CATALOG_FILES_DIR
+                || name == crate::types::LEGACY_CATALOG_FILES_DIR
+                || !should_skip_dir(&name)
         })
         .filter_map(std::result::Result::ok)
     {

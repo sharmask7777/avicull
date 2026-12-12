@@ -276,7 +276,14 @@ pub fn unpack_release_archive(tarball_path: &Path, target_dir: &Path) -> Result<
 
     // Locate the newly unpacked binary in the target directory
     let mut candidate_bin = None;
-    for entry in walkdir::WalkDir::new(target_dir).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(target_dir)
+        .into_iter()
+        .filter_entry(|e| {
+            !e.file_type().is_dir()
+                || !crate::scanner::should_skip_dir(&e.file_name().to_string_lossy())
+        })
+        .flatten()
+    {
         if entry.file_type().is_file() && entry.file_name() == "avicull" {
             candidate_bin = Some(entry.into_path());
             break;
@@ -411,7 +418,7 @@ pub fn perform_self_update(check_only: bool) -> Result<()> {
             Ok(())
         }
         Err(e) => {
-            if let Some(io_err) = e.downcast_ref::<std::io::Error>() {
+            if let Some(io_err) = e.root_cause().downcast_ref::<std::io::Error>() {
                 if io_err.kind() == std::io::ErrorKind::PermissionDenied {
                     eprintln!(
                         "\n[avicull] Error: Permission denied writing to {}.",

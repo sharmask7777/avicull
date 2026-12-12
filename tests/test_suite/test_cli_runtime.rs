@@ -720,3 +720,125 @@ fn test_refresh_catalog_after_location_skips_missing_project_root() {
         None
     );
 }
+
+#[test]
+fn test_scan_command_with_no_output_does_not_create_birds_hierarchy() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("photos");
+    fs::create_dir_all(input.join("TripA")).unwrap();
+    fs::write(input.join("TripA/IMG_001.JPG"), b"fake jpeg").unwrap();
+
+    let cmd = avicull::cli::Commands::Scan(avicull::cli::ScanArgs {
+        input: input.clone(),
+        output: None,
+        locations_file: None,
+        default_lat: None,
+        default_lon: None,
+        verbose: false,
+    });
+    avicull::cli_runtime::run_command(cmd).expect("scan should succeed");
+
+    assert!(
+        !input.join("birds_hierarchy").exists(),
+        "read-only scan with output=None must not create <input>/birds_hierarchy"
+    );
+}
+
+#[test]
+fn test_location_command_reclassify_flag_triggers_reclassification() {
+    let dir = tempdir().unwrap();
+    let project_root = dir.path().join("photos");
+    let trip_dir = project_root.join("TripA");
+    fs::create_dir_all(&trip_dir).unwrap();
+    let photo = trip_dir.join("IMG_001.JPG");
+    fs::write(&photo, b"fake jpeg").unwrap();
+
+    let db_path = project_root.join(".avicull/manifest.db");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let bundle_b1 = AssetBundle {
+        bundle_id: "b1".to_string(),
+        source_inode: 1,
+        trip_folder_name: "TripA".to_string(),
+        original_stem: "IMG_001".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("TripA/IMG_001.JPG")),
+    };
+    let decision_b1 = decision_for("b1");
+    db.record_run("run-1", &project_root, &project_root, false, "{}")
+        .unwrap();
+    db.record_bundle("run-1", &bundle_b1, &decision_b1).unwrap();
+    drop(db);
+
+    let cmd = avicull::cli::Commands::Location(avicull::cli::LocationArgs {
+        io: avicull::cli::ArchiveIoArgs {
+            input: Some(project_root.clone()),
+            output: None,
+            db: Some(db_path),
+        },
+        dir: None,
+        file: Some("b1".to_string()),
+        location: "Keoladeo".to_string(),
+        reclassify: true,
+    });
+
+    // With reclassify=true and no python/model in test env, or if wired, it should attempt reclassification
+    // rather than silently ignoring `reclassify: true` and returning Ok(()).
+    let res = avicull::cli_runtime::run_command(cmd);
+    assert!(
+        res.is_err(),
+        "LocationArgs {{ reclassify: true }} must actually invoke reclassification (which fails here without ML models), not silently ignore the flag"
+    );
+}
+
+#[test]
+fn test_write_catalog_for_bundle_resolves_nested_root() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("archive");
+    let nested_dir = root.join("trip/sub1/sub2");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let photo = nested_dir.join("IMG.JPG");
+    fs::write(&photo, b"fake jpeg").unwrap();
+
+    let db_path = root.join("avicull_catalog_files/manifest.db");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let bundle = AssetBundle {
+        bundle_id: "b_nested".to_string(),
+        source_inode: 2,
+        trip_folder_name: "trip".to_string(),
+        original_stem: "IMG".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("trip/sub1/sub2/IMG.JPG")),
+    };
+    let decision = decision_for("b_nested");
+    db.record_run("run-1", &root, &root, false, "{}").unwrap();
+    db.record_bundle("run-1", &bundle, &decision).unwrap();
+    drop(db);
+
+    let cmd = avicull::cli::Commands::Location(avicull::cli::LocationArgs {
+        io: avicull::cli::ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
+        dir: None,
+        file: Some("b_nested".to_string()),
+        location: "Keoladeo".to_string(),
+        reclassify: false,
+    });
+    avicull::cli_runtime::run_command(cmd).expect("location update should succeed");
+
+    assert!(
+        root.join("catalog.html").exists(),
+        "nested bundle <root>/trip/sub1/sub2/IMG.JPG must resolve catalog refresh to <root>/catalog.html"
+    );
+}
