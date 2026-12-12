@@ -106,6 +106,23 @@ else
     echo -e "${YELLOW}  Install via: brew install cargo-deny (or: cargo install --locked cargo-deny)${NC}\n"
 fi
 
+# 7a. Catalog TypeScript strict check (app.ts -> app.js parity)
+echo -e "${BOLD}[7a/8] Checking catalog TypeScript (strict tsc + app.js diff)...${NC}"
+if [ -x "tests/e2e/node_modules/.bin/tsc" ]; then
+    TSC_TMPDIR="$(mktemp -d)"
+    if tests/e2e/node_modules/.bin/tsc -p src/catalog/template/tsconfig.json --outDir "$TSC_TMPDIR" \
+        && diff -q "$TSC_TMPDIR/app.js" src/catalog/template/app.js >/dev/null; then
+        echo -e "${GREEN}✓ Catalog TypeScript strict check passed (app.js in sync with app.ts).${NC}\n"
+    else
+        echo -e "${RED}✗ Catalog TypeScript check failed: app.ts has type errors or app.js is stale. Fix types (no any), then recompile: tests/e2e/node_modules/.bin/tsc -p src/catalog/template/tsconfig.json${NC}\n"
+        rm -rf "$TSC_TMPDIR"
+        exit 1
+    fi
+    rm -rf "$TSC_TMPDIR"
+else
+    echo -e "${YELLOW}⚠ Catalog TypeScript check skipped (tests/e2e/node_modules missing).${NC}\n"
+fi
+
 # 7. Playwright E2E UI Smoke Test (all specs)
 echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then

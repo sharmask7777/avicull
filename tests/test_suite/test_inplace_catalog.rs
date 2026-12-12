@@ -132,7 +132,7 @@ fn test_catalog_hybrid_rendering_and_thumbnail_fallback() {
 
     // 3. Verify onerror fallback handler swaps to dataset.thumbSrc and adds evicted class
     assert!(
-        html_content.contains("dataset.thumbSrc"),
+        html_content.contains("dataset.thumbSrc") || html_content.contains("dataset['thumbSrc']"),
         "HTML onerror fallback must reference dataset.thumbSrc"
     );
     assert!(

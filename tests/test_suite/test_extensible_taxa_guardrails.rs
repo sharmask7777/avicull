@@ -792,7 +792,7 @@ fn read_template_sources() -> String {
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let dir = manifest_dir.join("src/catalog/template");
     let mut out = String::new();
-    for file in ["mod.rs", "markup.rs", "app.js", "styles.css"] {
+    for file in ["mod.rs", "markup.rs", "app.ts", "app.js", "styles.css"] {
         out.push_str(
             &std::fs::read_to_string(dir.join(file))
                 .unwrap_or_else(|e| panic!("read catalog/template/{file}: {e}")),

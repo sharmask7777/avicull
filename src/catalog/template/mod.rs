@@ -61,10 +61,17 @@ pub fn render_catalog_html(payload: &CatalogPayload) -> String {
         &json_data,
     );
 
-    let app_js = APP_JS.replace(
-        "{curated_multi_taxa_json}",
-        CURATED_MULTI_TAXA_JS_OBJ.as_str(),
-    );
+    // Replace both the compact token and tsc's spaced object-literal emit
+    // (`{ curated_multi_taxa_json }`); removing either arm breaks rendering.
+    let app_js = APP_JS
+        .replace(
+            "{curated_multi_taxa_json}",
+            CURATED_MULTI_TAXA_JS_OBJ.as_str(),
+        )
+        .replace(
+            "{ curated_multi_taxa_json }",
+            CURATED_MULTI_TAXA_JS_OBJ.as_str(),
+        );
 
     format!(
         "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\"/>\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\"/>\n  <title>{trip_name_escaped} — Avicull Photo Catalog</title>\n  <style>\n{STYLES_CSS}\n  </style>\n</head>\n{body}\n<script>\n{app_js}\n</script>\n\n</body>\n</html>\n"

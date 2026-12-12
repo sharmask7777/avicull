@@ -281,7 +281,7 @@ fn test_guardrail_source_code_view_rendering_never_imports_image_scanners() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let template_dir = manifest_dir.join("src/catalog/template");
     let mut content = String::new();
-    for file in ["mod.rs", "markup.rs", "app.js", "styles.css"] {
+    for file in ["mod.rs", "markup.rs", "app.ts", "app.js", "styles.css"] {
         content.push_str(
             &fs::read_to_string(template_dir.join(file))
                 .unwrap_or_else(|e| panic!("read catalog/template/{file}: {e}")),
@@ -481,8 +481,8 @@ fn test_guardrail_subdirectory_location_token_resolution() {
 #[test]
 fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let content = fs::read_to_string(manifest_dir.join("src/catalog/template/app.js"))
-        .expect("read catalog/template/app.js");
+    let content = fs::read_to_string(manifest_dir.join("src/catalog/template/app.ts"))
+        .expect("read catalog/template/app.ts");
 
     assert_eq!(
         content.matches("findAvicullCmd().trim()").count(),
@@ -751,4 +751,334 @@ fn pub_fn_names(src: &str) -> std::collections::BTreeSet<String> {
         }
     }
     out
+}
+
+/// TS-parity guardrail (PR #103 follow-up): the shipped catalog client is
+/// compiled from `app.ts` under strict tsc settings (noImplicitAny,
+/// strictNullChecks, noUncheckedIndexedAccess). `any` must never creep back
+/// in — the Rust mirror interfaces in app.ts (CatalogItem/CatalogPayload,
+/// mirroring src/catalog/model.rs serde keys) are the type contract.
+/// The compiled `app.js` is committed alongside app.ts; this test also
+/// asserts the two stay in sync (same named-function surface).
+fn ts_strip_literals_and_comments(src: &str) -> String {
+    // Template/nesting/regex-aware scanner. A naive quote-pairing stripper
+    // desyncs on this file (regex literals like /`/g and nested template
+    // literals in species-deep-dive markup), silently blanking real code.
+    // States: code (with ${} brace-depth stack) and template text.
+    // Templates emit an empty `` pair but keep ${...} code; strings emit
+    // an empty pair; regex literals emit /REGEX/; comments are dropped.
+    let mut stripper = TsStripper {
+        src,
+        bytes: src.as_bytes(),
+        out: String::with_capacity(src.len()),
+        stack: vec![(TsCtx::Code, 0)],
+        last_sig: '\0',
+        last_word: String::new(),
+        i: 0,
+    };
+    stripper.run();
+    stripper.out
+}
+
+struct TsStripper<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    out: String,
+    stack: Vec<(TsCtx, usize)>,
+    last_sig: char,
+    last_word: String,
+    i: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TsCtx {
+    Code,
+    Tmpl,
+}
+
+impl TsStripper<'_> {
+    fn run(&mut self) {
+        while self.i < self.bytes.len() {
+            let (ctx, depth) = *self.stack.last().expect("stack");
+            let c = self.bytes[self.i] as char;
+            if ctx == TsCtx::Tmpl {
+                self.step_template(c);
+            } else if !self.step_code(c, depth) {
+                self.emit_plain(c);
+            }
+        }
+    }
+
+    fn emit_plain(&mut self, c: char) {
+        let ch_len = self.src[self.i..].chars().next().map_or(1, char::len_utf8);
+        self.out.push_str(&self.src[self.i..self.i + ch_len]);
+        if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            self.last_word.push(c);
+        } else if !c.is_whitespace() {
+            self.last_sig = c;
+            self.last_word.clear();
+        }
+        self.i += ch_len;
+    }
+
+    fn reset(&mut self, sig: char) {
+        self.last_sig = sig;
+        self.last_word.clear();
+    }
+
+    fn step_template(&mut self, c: char) {
+        if c == '\\' {
+            self.i += 2;
+            return;
+        }
+        if c == '`' {
+            self.stack.pop();
+            self.out.push_str("``");
+            self.i += 1;
+            self.reset('`');
+            return;
+        }
+        if c == '$' && self.i + 1 < self.bytes.len() && self.bytes[self.i + 1] == b'{' {
+            self.stack.push((TsCtx::Code, 1));
+            self.out.push_str("${");
+            self.i += 2;
+            self.reset('{');
+            return;
+        }
+        if c == '\n' {
+            self.out.push('\n');
+        }
+        self.i += self.src[self.i..].chars().next().map_or(1, char::len_utf8);
+    }
+
+    fn regex_allowed(&self) -> bool {
+        self.last_sig == '\0'
+            || "(,=:[!&|?{};+-*%<>^~/".contains(self.last_sig)
+            || matches!(
+                self.last_word.as_str(),
+                "return"
+                    | "typeof"
+                    | "case"
+                    | "in"
+                    | "of"
+                    | "new"
+                    | "delete"
+                    | "void"
+                    | "instanceof"
+            )
+    }
+
+    fn skip_line_comment(&mut self) {
+        self.i += 2;
+        while self.i < self.bytes.len() && self.bytes[self.i] != b'\n' {
+            self.i += 1;
+        }
+    }
+
+    fn skip_block_comment(&mut self) {
+        self.i += 2;
+        while self.i + 1 < self.bytes.len()
+            && !(self.bytes[self.i] == b'*' && self.bytes[self.i + 1] == b'/')
+        {
+            if self.bytes[self.i] == b'\n' {
+                self.out.push('\n');
+            }
+            self.i += 1;
+        }
+        self.i += 2;
+    }
+
+    fn skip_regex_literal(&mut self) {
+        self.i += 1;
+        let mut in_class = false;
+        let mut prev_backslash = false;
+        while self.i < self.bytes.len() {
+            let ch = self.bytes[self.i];
+            self.i += 1;
+            if prev_backslash {
+                prev_backslash = false;
+                continue;
+            }
+            if ch == b'\\' {
+                prev_backslash = true;
+                continue;
+            }
+            if ch == b'[' {
+                in_class = true;
+                continue;
+            }
+            if ch == b']' {
+                in_class = false;
+                continue;
+            }
+            if ch == b'\n' {
+                break;
+            }
+            if ch == b'/' && !in_class {
+                break;
+            }
+        }
+        while self.i < self.bytes.len() && (self.bytes[self.i] as char).is_ascii_alphabetic() {
+            self.i += 1;
+        }
+        self.out.push_str("/REGEX/");
+        self.reset('/');
+    }
+
+    fn skip_quoted(&mut self, c: char) {
+        let quote = self.bytes[self.i];
+        self.i += 1;
+        let mut prev_backslash = false;
+        while self.i < self.bytes.len() {
+            let ch = self.bytes[self.i];
+            self.i += 1;
+            if ch == b'\n' {
+                self.out.push('\n');
+            }
+            if prev_backslash {
+                prev_backslash = false;
+                continue;
+            }
+            if ch == b'\\' {
+                prev_backslash = true;
+                continue;
+            }
+            if ch == quote {
+                break;
+            }
+        }
+        self.out.push(c);
+        self.out.push(c);
+        self.reset(c);
+    }
+
+    fn step_brace_close(&mut self, depth: usize) -> bool {
+        if self.stack.len() <= 1 {
+            return false;
+        }
+        let new_depth = depth.saturating_sub(1);
+        if new_depth == 0 {
+            self.stack.pop();
+        } else if let Some(top) = self.stack.last_mut() {
+            top.1 = new_depth;
+        }
+        self.out.push('}');
+        self.i += 1;
+        self.reset('}');
+        true
+    }
+
+    fn step_code(&mut self, c: char, depth: usize) -> bool {
+        if c == '/' && self.peek_is(b'/') {
+            self.skip_line_comment();
+            return true;
+        }
+        if c == '/' && self.peek_is(b'*') {
+            self.skip_block_comment();
+            return true;
+        }
+        if c == '/' && self.regex_allowed() {
+            self.skip_regex_literal();
+            return true;
+        }
+        if c == '"' || c == '\'' {
+            self.skip_quoted(c);
+            return true;
+        }
+        if c == '`' {
+            self.stack.push((TsCtx::Tmpl, 0));
+            self.i += 1;
+            return true;
+        }
+        if c == '{' && self.stack.len() > 1 {
+            if let Some(top) = self.stack.last_mut() {
+                top.1 += 1;
+            }
+            self.out.push(c);
+            self.i += 1;
+            self.reset('{');
+            return true;
+        }
+        if c == '}' {
+            return self.step_brace_close(depth);
+        }
+        false
+    }
+
+    fn peek_is(&self, b: u8) -> bool {
+        self.i + 1 < self.bytes.len() && self.bytes[self.i + 1] == b
+    }
+}
+
+#[test]
+fn test_guardrail_catalog_ts_strict_no_any_and_js_parity() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ts = fs::read_to_string(manifest_dir.join("src/catalog/template/app.ts"))
+        .expect("read catalog/template/app.ts");
+    let js = fs::read_to_string(manifest_dir.join("src/catalog/template/app.js"))
+        .expect("read catalog/template/app.js");
+
+    // No explicit `any` in the TS source. tsc noImplicitAny does not ban the
+    // explicit spelling, so this gate is the only enforcement. It strips
+    // line comments and string/template literals first (both can contain
+    // `//` or the word "any" legitimately), then matches `any` as a type
+    // token: after `:`/`as`/`<`/`,`/`(` (with optional space), before
+    // `[]`/`,`/`)`/`;`/`>`/`|`/`}`/`=`/EOL. This catches `Record<string,any>`,
+    // `x:any`, `Array< any >` etc. that spacing-sensitive substrings miss.
+    let stripped = ts_strip_literals_and_comments(&ts);
+    let any_re =
+        regex::Regex::new(r"(?m)(?:^|\s|[:=<,(|&]|\bas\s+)(any)(?:\s*(?:\[\]|[,)\]>;|}]|=)|$)")
+            .expect("any regex");
+    if let Some(cap) = any_re.captures_iter(&stripped).next() {
+        let whole = cap.get(0).expect("match").as_str();
+        // Locate line number from byte offset.
+        let start = cap.get(0).expect("match").start();
+        let line_no = stripped[..start].matches('\n').count() + 1;
+        panic!(
+            "app.ts:{line_no} must not use explicit `any` (matched `{whole}`); use precise types"
+        );
+    }
+    for directive in ["@ts-ignore", "@ts-nocheck", "@ts-expect-error"] {
+        assert!(
+            !stripped.contains(directive),
+            "app.ts must not suppress type errors ({directive})"
+        );
+    }
+
+    // Named-function parity between app.ts source and compiled app.js.
+    let fn_names = |src: &str| -> std::collections::BTreeSet<String> {
+        src.lines()
+            .filter_map(|l| {
+                let t = l.trim_start();
+                t.strip_prefix("function ")
+                    .and_then(|r| r.split('(').next())
+                    .map(str::to_string)
+            })
+            .collect()
+    };
+    let (ts_fns, js_fns) = (fn_names(&ts), fn_names(&js));
+    assert_eq!(
+        ts_fns, js_fns,
+        "app.ts and compiled app.js named-function surfaces diverged; recompile with `tsc -p src/catalog/template/tsconfig.json`"
+    );
+    assert!(!ts_fns.is_empty(), "app.ts must define named functions");
+
+    // The curated-multi-taxa placeholder must survive compilation verbatim
+    // (mod.rs textually replaces it at render time).
+    assert!(
+        ts.contains("curated_multi_taxa_json") && js.contains("curated_multi_taxa_json"),
+        "curated_multi_taxa_json placeholder must exist in both app.ts and app.js"
+    );
+
+    // Strict mirror interfaces must stay present.
+    for iface in [
+        "interface CatalogItem",
+        "interface CatalogPayload",
+        "interface PayloadPrediction",
+    ] {
+        assert!(
+            ts.contains(iface),
+            "app.ts must define `{iface}` mirroring src/catalog/model.rs"
+        );
+    }
 }
