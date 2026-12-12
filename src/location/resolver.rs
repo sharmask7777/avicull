@@ -485,38 +485,28 @@ pub fn resolve_trip_locations<R: BufRead, W: Write>(
                             longitude: entry.longitude,
                             source: "interactive_gazetteer".to_string(),
                         };
-                        writeln!(
+                        persist_and_log_location(
                             writer,
-                            "   ✔ Selected: \"{}\" ({}) [Region: {}]",
-                            loc.name,
-                            format_coord(loc.latitude, loc.longitude),
-                            if loc.region_code.is_empty() {
-                                "None"
-                            } else {
-                                &loc.region_code
-                            }
+                            manifest,
+                            &mut resolved_map,
+                            trip_key,
+                            loc,
+                            "Selected",
                         )?;
-                        manifest.set_directory_location(trip_key, &loc)?;
-                        resolved_map.insert(trip_key.clone(), loc);
                         continue;
                     }
                 }
 
                 // If user entered custom text, coords, or Google Maps URL:
                 if let Some(custom_loc) = resolve_from_override(trimmed, engine) {
-                    writeln!(
+                    persist_and_log_location(
                         writer,
-                        "   ✔ Resolved: \"{}\" ({}) [Region: {}]",
-                        custom_loc.name,
-                        format_coord(custom_loc.latitude, custom_loc.longitude),
-                        if custom_loc.region_code.is_empty() {
-                            "None"
-                        } else {
-                            &custom_loc.region_code
-                        }
+                        manifest,
+                        &mut resolved_map,
+                        trip_key,
+                        custom_loc,
+                        "Resolved",
                     )?;
-                    manifest.set_directory_location(trip_key, &custom_loc)?;
-                    resolved_map.insert(trip_key.clone(), custom_loc);
                 } else {
                     writeln!(
                         writer,
@@ -543,4 +533,28 @@ pub fn resolve_trip_locations<R: BufRead, W: Write>(
     }
 
     Ok(resolved_map)
+}
+
+fn persist_and_log_location<W: Write>(
+    writer: &mut W,
+    manifest: &ManifestDb,
+    resolved_map: &mut HashMap<String, ResolvedLocation>,
+    trip_key: &str,
+    loc: ResolvedLocation,
+    label: &str,
+) -> Result<()> {
+    let region_display = if loc.region_code.is_empty() {
+        "None"
+    } else {
+        &loc.region_code
+    };
+    writeln!(
+        writer,
+        "   ✔ {label}: \"{}\" ({}) [Region: {region_display}]",
+        loc.name,
+        format_coord(loc.latitude, loc.longitude),
+    )?;
+    manifest.set_directory_location(trip_key, &loc)?;
+    resolved_map.insert(trip_key.to_string(), loc);
+    Ok(())
 }

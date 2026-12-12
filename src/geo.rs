@@ -221,13 +221,6 @@ fn parse_kamadak_dms(val: &exif::Value, ref_str: &str, max_abs: f64) -> Option<f
 }
 
 /// Tokenizes a folder name for gazetteer lookup.
-fn tokenize_folder_name(name: &str) -> Vec<String> {
-    name.split(|c: char| !c.is_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
 /// Loads a `locations.toml` file mapping keyword tables to `(latitude, longitude)` pairs.
 ///
 /// # Arguments
@@ -348,7 +341,7 @@ fn extract_safe_directory_tokens(path: &Path) -> Vec<String> {
     let mut tokens = Vec::new();
     for comp in raw_components.iter().skip(skip_prefix_count) {
         if !crate::location::path_parser::is_structural_noise_token(comp) {
-            tokens.extend(tokenize_folder_name(comp));
+            tokens.extend(crate::location::path_parser::tokenize_location_phrase(comp));
         }
     }
     tokens
@@ -375,7 +368,9 @@ fn resolve_bundle_gazetteer_coords(
     if !trip_lower.is_empty() {
         tokens.push(trip_lower);
     }
-    tokens.extend(tokenize_folder_name(&bundle.trip_folder_name));
+    tokens.extend(crate::location::path_parser::tokenize_location_phrase(
+        &bundle.trip_folder_name,
+    ));
     tokens.extend(extract_safe_directory_tokens(&bundle.primary_image));
 
     // Check toml mapping
