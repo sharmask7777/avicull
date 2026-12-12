@@ -1,0 +1,408 @@
+//! Hierarchical child-manifest import and pruning.
+
+//! # Manifest Database & Atomic SQLite Operations
+//!
+//! Organizes state persistence across avicull runs:
+//! - **Schema Versioning**: Embedded SQL migrations for bundle classifications, hardlink journals, and directory locations.
+//! - **Two-Phase Journaling**: Hard link creations and in-place file renames are logged with status `"planned"`
+//!   before executing disk writes, guaranteeing atomic crash recovery.
+//! - **Sub-Second Delta Re-runs**: In-memory [`ExistingBundleMap`] caches previously processed bundles by
+//!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
+//!   on subsequent runs.
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use rusqlite::params;
+use std::path::Path;
+
+use super::embeddings::insert_bundle_decision;
+use super::{ChildSyncRecord, ManifestDb};
+
+impl ManifestDb {
+    pub fn import_child_manifest(&self, child_db_path: &Path, rel_subdir: &Path) -> Result<usize> {
+        if !child_db_path.exists() {
+            anyhow::bail!(
+                "Child manifest database does not exist: {}",
+                child_db_path.display()
+            );
+        }
+        let child_db = Self::open(child_db_path)?;
+        let child_key = rel_subdir.to_string_lossy().to_string();
+
+        let child_bundles = child_db.get_all_bundles(None)?;
+        let latest_run_id = child_db.get_latest_run_id()?.unwrap_or_default();
+        let deep_mtime = child_db
+            .get_directory_sync_state(".")
+            .ok()
+            .flatten()
+            .map_or(0, |s| s.max_mtime_secs);
+
+        // Cleanse prior child records if re-importing (only after child_db is verified & read)
+        self.prune_child_records(&child_key)?;
+
+        if child_bundles.is_empty() {
+            let sync_record = ChildSyncRecord {
+                child_rel_path: child_key,
+                manifest_path: child_db_path.to_string_lossy().to_string(),
+                child_last_run_id: latest_run_id,
+                imported_at: Utc::now().to_rfc3339(),
+                bundle_count: 0,
+                deep_mtime_secs: deep_mtime,
+            };
+            self.record_child_sync(&sync_record)?;
+            return Ok(0);
+        }
+
+        let import_run_id = format!("import_{}", Utc::now().timestamp_millis());
+        self.record_run(
+            &import_run_id,
+            rel_subdir,
+            rel_subdir,
+            false,
+            r#"{"source":"child_manifest_import"}"#,
+        )?;
+
+        let mut decisions = Vec::with_capacity(child_bundles.len());
+        let mut bundles = Vec::with_capacity(child_bundles.len());
+
+        for (dec, mut bundle) in child_bundles {
+            // Adjust relative_path if present to include the child subdir relative to the parent
+            if let Some(ref rel) = bundle.relative_path {
+                if !rel.starts_with(rel_subdir) {
+                    bundle.relative_path = Some(rel_subdir.join(rel));
+                }
+            } else {
+                bundle.relative_path = Some(rel_subdir.join(&bundle.original_stem));
+            }
+
+            decisions.push(dec);
+            bundles.push(bundle);
+        }
+
+        self.record_bundles(&import_run_id, &decisions, &bundles)?;
+        self.complete_run(&import_run_id)?;
+
+        // Import child directory locations
+        {
+            let dir_locs = {
+                let conn = child_db.lock_conn()?;
+                let mut stmt = conn.prepare(
+                    "SELECT path_key, resolved_name, region_code, latitude, longitude, source, updated_at FROM directory_locations",
+                )?;
+                let mut rows = stmt.query([])?;
+                let mut locs = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let key: String = row.get(0)?;
+                    let name: String = row.get(1)?;
+                    let region: String = row.get(2)?;
+                    let lat: f64 = row.get(3)?;
+                    let lon: f64 = row.get(4)?;
+                    let src: String = row.get(5)?;
+                    let full_key = if key == "." || key.is_empty() {
+                        rel_subdir.to_string_lossy().to_string()
+                    } else if !Path::new(&key).starts_with(rel_subdir) {
+                        rel_subdir.join(&key).to_string_lossy().to_string()
+                    } else {
+                        key
+                    };
+                    locs.push((full_key, name, region, lat, lon, src));
+                }
+                locs
+            };
+
+            for (k, name, region, lat, lon, src) in dir_locs {
+                let loc = crate::location::resolver::ResolvedLocation {
+                    name,
+                    region_code: region,
+                    latitude: lat,
+                    longitude: lon,
+                    source: src,
+                };
+                let _ = self.set_directory_location(&k, &loc);
+            }
+        }
+
+        // Import child skipped directory locations
+        if let Ok(child_skipped) = child_db.get_all_skipped_directory_locations() {
+            for key in child_skipped {
+                let full_key = if key == "." || key.is_empty() {
+                    rel_subdir.to_string_lossy().to_string()
+                } else if !Path::new(&key).starts_with(rel_subdir) {
+                    rel_subdir.join(&key).to_string_lossy().to_string()
+                } else {
+                    key
+                };
+                let _ = self.mark_directory_location_skipped(&full_key);
+            }
+        }
+
+        // Import child thumbnails
+        if let Ok(child_thumbs) = child_db.get_all_thumbnails() {
+            if !child_thumbs.is_empty() {
+                let thumb_slice: Vec<(&str, &str)> = child_thumbs
+                    .iter()
+                    .map(|(b, u)| (b.as_str(), u.as_str()))
+                    .collect();
+                let _ = self.store_thumbnails_bulk(&thumb_slice);
+            }
+        }
+
+        // Import child bundle decisions and visual embeddings
+        if let Ok(child_decisions) = child_db.query_decisions() {
+            if let Ok(conn) = self.lock_conn() {
+                for (dec, cat, emb) in child_decisions {
+                    let _ = insert_bundle_decision(&conn, &dec, &cat, emb.as_deref());
+                }
+            }
+        }
+
+        // Record child sync entry in parent_child_sync
+        let sync_record = ChildSyncRecord {
+            child_rel_path: child_key,
+            manifest_path: child_db_path.to_string_lossy().to_string(),
+            child_last_run_id: latest_run_id,
+            imported_at: Utc::now().to_rfc3339(),
+            bundle_count: bundles.len(),
+            deep_mtime_secs: deep_mtime,
+        };
+        self.record_child_sync(&sync_record)?;
+
+        Ok(bundles.len())
+    }
+
+    /// Prunes all imported records, bundles, locations, and sync state for a child directory.
+    ///
+    /// # Arguments
+    /// * `child_rel_path` - Relative path key of the child directory.
+    ///
+    /// # Returns
+    /// The number of bundles removed.
+    ///
+    /// # Errors
+    /// Returns error if SQLite execution fails.
+    pub fn prune_child_records(&self, child_rel_path: &str) -> Result<usize> {
+        const CHILD_BUNDLE_PREDICATE: &str = "
+            trip_folder = ?1
+            OR relative_path = ?1
+            OR relative_path LIKE ?2 ESCAPE '\\'
+            OR run_id IN (SELECT run_id FROM runs WHERE input_root = ?1)";
+
+        let escaped_prefix = format!("{}/%", super::escape_like_pattern(child_rel_path));
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+
+        for table in [
+            "hardlink_operations",
+            "bundle_decisions",
+            "bundle_locations",
+            "bundle_thumbnails",
+        ] {
+            let sql = format!(
+                "DELETE FROM {table} WHERE bundle_id IN (SELECT bundle_id FROM bundles WHERE {CHILD_BUNDLE_PREDICATE})"
+            );
+            tx.execute(&sql, params![child_rel_path, escaped_prefix])?;
+        }
+
+        tx.execute(
+            "DELETE FROM pending_failures WHERE run_id IN (SELECT run_id FROM runs WHERE input_root = ?1)",
+            params![child_rel_path],
+        )?;
+
+        let removed_bundles = tx.execute(
+            &format!("DELETE FROM bundles WHERE {CHILD_BUNDLE_PREDICATE}"),
+            params![child_rel_path, escaped_prefix],
+        )?;
+
+        tx.execute(
+            "DELETE FROM runs WHERE input_root = ?1",
+            params![child_rel_path],
+        )?;
+
+        tx.execute(
+            "DELETE FROM directory_locations WHERE path_key = ?1 OR path_key LIKE ?2 ESCAPE '\\'",
+            params![child_rel_path, escaped_prefix],
+        )?;
+        tx.execute(
+            "DELETE FROM skipped_directory_locations WHERE path_key = ?1 OR path_key LIKE ?2 ESCAPE '\\'",
+            params![child_rel_path, escaped_prefix],
+        )?;
+
+        tx.execute(
+            "DELETE FROM parent_child_sync WHERE child_rel_path = ?1",
+            params![child_rel_path],
+        )?;
+
+        tx.commit()?;
+        Ok(removed_bundles)
+    }
+
+    /// Prunes any child records whose directory key is not present in `valid_child_rel_paths`.
+    /// Prunes child directories recorded in parent_child_sync or imported runs that are no longer in `valid_child_rel_paths`.
+    ///
+    /// # Arguments
+    /// * `valid_child_rel_paths` - Slice of relative path keys for currently existing child directories.
+    ///
+    /// # Returns
+    /// Number of child directories pruned.
+    ///
+    /// # Errors
+    /// Returns error if SQLite execution fails.
+    pub fn prune_missing_children(&self, valid_child_rel_paths: &[String]) -> Result<usize> {
+        let tracked_children = {
+            let conn = self.lock_conn()?;
+            let mut stmt = conn.prepare("SELECT child_rel_path FROM parent_child_sync")?;
+            let mut tracked: Vec<String> = stmt
+                .query_map([], |row| row.get(0))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+
+            // Also check runs table for any legacy imported child runs not yet in parent_child_sync
+            let mut run_stmt = conn.prepare(
+                "SELECT DISTINCT input_root FROM runs WHERE input_root != '' AND input_root != '.'",
+            )?;
+            let run_inputs: Vec<String> = run_stmt
+                .query_map([], |row| row.get(0))?
+                .filter_map(std::result::Result::ok)
+                .collect();
+
+            for input in run_inputs {
+                if !input.is_empty() && !tracked.contains(&input) {
+                    tracked.push(input);
+                }
+            }
+            tracked
+        };
+
+        let mut pruned_count = 0;
+        for child in tracked_children {
+            if !valid_child_rel_paths.iter().any(|v| v == &child) {
+                self.prune_child_records(&child)?;
+                pruned_count += 1;
+            }
+        }
+
+        Ok(pruned_count)
+    }
+
+    /// Counts the number of bundles currently in the database belonging to a given child directory.
+    ///
+    /// # Arguments
+    /// * `child_rel_path` - Relative path key of the child directory.
+    ///
+    /// # Returns
+    /// The number of matching bundles.
+    ///
+    /// # Errors
+    /// Returns error if SQLite query fails.
+    pub fn count_child_bundles(&self, child_rel_path: &str) -> Result<usize> {
+        let escaped_prefix = format!("{}/%", super::escape_like_pattern(child_rel_path));
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT COUNT(*) FROM bundles 
+             WHERE trip_folder = ?1
+                OR relative_path = ?1 
+                OR relative_path LIKE ?2 ESCAPE '\\'
+                OR run_id IN (SELECT run_id FROM runs WHERE input_root = ?1)",
+        )?;
+        let count: i64 =
+            stmt.query_row(params![child_rel_path, escaped_prefix], |row| row.get(0))?;
+        usize::try_from(count).context("Failed to convert bundle count to usize")
+    }
+
+    /// Retrieves the synchronization record for a child directory, if present.
+    ///
+    /// # Arguments
+    /// * `child_rel_path` - Relative path key of the child directory.
+    ///
+    /// # Returns
+    /// `Ok(Some(ChildSyncRecord))` if previously synchronized, `Ok(None)` otherwise.
+    ///
+    /// # Errors
+    /// Returns error if SQLite query fails.
+    pub fn get_child_sync(&self, child_rel_path: &str) -> Result<Option<ChildSyncRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT child_rel_path, manifest_path, child_last_run_id, imported_at, bundle_count, deep_mtime_secs
+             FROM parent_child_sync WHERE child_rel_path = ?1",
+        )?;
+        let mut rows = stmt.query(params![child_rel_path])?;
+        if let Some(row) = rows.next()? {
+            let bundle_count: i64 = row.get(4)?;
+            Ok(Some(ChildSyncRecord {
+                child_rel_path: row.get(0)?,
+                manifest_path: row.get(1)?,
+                child_last_run_id: row.get(2)?,
+                imported_at: row.get(3)?,
+                bundle_count: bundle_count as usize,
+                deep_mtime_secs: row.get(5)?,
+            }))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Records or updates synchronization metadata for a child directory.
+    ///
+    /// # Arguments
+    /// * `sync` - Synchronization metadata record.
+    ///
+    /// # Errors
+    /// Returns error if SQLite execution fails.
+    pub fn record_child_sync(&self, sync: &ChildSyncRecord) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            r#"
+            INSERT INTO parent_child_sync (
+                child_rel_path, manifest_path, child_last_run_id, imported_at, bundle_count, deep_mtime_secs
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(child_rel_path) DO UPDATE SET
+                manifest_path = excluded.manifest_path,
+                child_last_run_id = excluded.child_last_run_id,
+                imported_at = excluded.imported_at,
+                bundle_count = excluded.bundle_count,
+                deep_mtime_secs = excluded.deep_mtime_secs
+            "#,
+            params![
+                sync.child_rel_path,
+                sync.manifest_path,
+                sync.child_last_run_id,
+                sync.imported_at,
+                sync.bundle_count as i64,
+                sync.deep_mtime_secs,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieves all child synchronization records.
+    ///
+    /// # Returns
+    /// A vector of [`ChildSyncRecord`] entries.
+    ///
+    /// # Errors
+    /// Returns error if SQLite query fails.
+    pub fn get_all_child_syncs(&self) -> Result<Vec<ChildSyncRecord>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT child_rel_path, manifest_path, child_last_run_id, imported_at, bundle_count, deep_mtime_secs
+             FROM parent_child_sync ORDER BY child_rel_path ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let bundle_count: i64 = row.get(4)?;
+            Ok(ChildSyncRecord {
+                child_rel_path: row.get(0)?,
+                manifest_path: row.get(1)?,
+                child_last_run_id: row.get(2)?,
+                imported_at: row.get(3)?,
+                bundle_count: bundle_count as usize,
+                deep_mtime_secs: row.get(5)?,
+            })
+        })?;
+
+        let mut syncs = Vec::new();
+        for r in rows {
+            syncs.push(r?);
+        }
+        Ok(syncs)
+    }
+}
