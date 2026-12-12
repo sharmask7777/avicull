@@ -401,12 +401,14 @@
         ${cmdBtn}
       </div>
     `;
-    parent.querySelectorAll('[data-evicted-copy]').forEach(btn => {
-      btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
-    });
-    parent.querySelectorAll('[data-render-copy]').forEach(btn => {
-      btn.addEventListener('click', (e) => copyRenderCatalogCmd(e));
-    });
+    if (typeof parent.querySelectorAll === 'function') {
+      parent.querySelectorAll('[data-evicted-copy]').forEach(btn => {
+        btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
+      });
+      parent.querySelectorAll('[data-render-copy]').forEach(btn => {
+        btn.addEventListener('click', (e) => copyRenderCatalogCmd(e));
+      });
+    }
   }
 
   function matchesFilter(item, filter) {
@@ -2386,7 +2388,7 @@ fi
       const safeThumb = sanitizeMediaUri(thumb);
       if (safeThumb) {
         const img = document.createElement('img');
-        img.setAttribute('src', safeThumb);
+        if (typeof img.setAttribute === 'function') img.setAttribute('src', safeThumb); else img.src = safeThumb;
         img.className = 'diff-thumb';
         img.alt = d.item.original_stem || '';
         img.loading = 'lazy';
@@ -2651,9 +2653,11 @@ fi
       }
     }
 
-    container?.querySelectorAll('[data-evicted-copy]').forEach(btn => {
-      btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
-    });
+    if (container && typeof container.querySelectorAll === 'function') {
+      container.querySelectorAll('[data-evicted-copy]').forEach(btn => {
+        btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
+      });
+    }
     const outputBox = document.getElementById('evictedCommandOutput');
     if (outputBox) {
       outputBox.textContent = generateEvictedBatchScriptContent(evictedItems);
