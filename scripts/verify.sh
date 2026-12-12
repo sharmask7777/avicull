@@ -123,12 +123,25 @@ else
     echo -e "${YELLOW}⚠ Catalog TypeScript check skipped (tests/e2e/node_modules missing).${NC}\n"
 fi
 
+# 7b. Deterministic fixtures + catalog ↔ manifest parity
+echo -e "${BOLD}[7b/8] Generating fixtures and checking catalog/manifest parity...${NC}"
+# Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
+cargo run --quiet --example generate_fixture_catalog >/dev/null
+cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
+if command -v uv >/dev/null 2>&1; then
+    if uv run python scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive; then
+        echo -e "${GREEN}✓ Catalog/manifest parity passed.${NC}\n"
+    else
+        echo -e "${RED}✗ Catalog/manifest parity failed (rendered payload diverged from manifest.sqlite).${NC}\n"
+        exit 1
+    fi
+else
+    echo -e "${YELLOW}⚠ Catalog parity check skipped ('uv' not installed).${NC}\n"
+fi
+
 # 7. Playwright E2E UI Smoke Test (all specs)
 echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
-    # Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
-    cargo run --quiet --example generate_fixture_catalog >/dev/null
-    cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
     # shellcheck disable=SC2086
     if AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
         echo -e "${GREEN}✓ Playwright E2E UI smoke test passed.${NC}\n"
