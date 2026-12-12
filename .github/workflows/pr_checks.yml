@@ -116,6 +116,9 @@ jobs:
           cargo run --quiet --example generate_fixture_catalog
           cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored
 
+      - name: Validate catalog/manifest parity
+        run: python3 scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive
+
       - name: Run Playwright E2E suite
         env:
           AVICULL_NO_UPDATE_CHECK: "1"

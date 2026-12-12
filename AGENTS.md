@@ -21,7 +21,7 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 - **Opt-in `--mode in-place-rename` & `--mode hierarchy`**: Rename primary+sidecar pairs atomically with SQLite journaling (`avicull clean` rollback); in `hierarchy`, use zero-byte `std::fs::hard_link` (`dst_meta.ino() == src_ino`) supporting parent/child coexistence.
 - **Traversal & Dataless Guards**: Always skip `birds_hierarchy`, `avicull_catalog_files`, `.avicull`, `*.photoslibrary`, `@eaDir`, and `.*`; never eagerly open Darwin `SF_DATALESS` (`0x40000000`) files during pre-scans.
 - **Decoupled View & Performance Modes**: Keep `render-catalog` / `organize-all --view-only` pure SQLite->HTML with zero image I/O, honoring `DualThumbnailStrategy` (`CONCEPTS.md`), depth-8 directory-only NAS probes, incremental bundle caching, and `--reclassify-mode fast` as default.
-- **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by `test_architecture_contracts.rs`). UI modal/overlay changes in `src/catalog/template.rs` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
+- **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by `test_architecture_contracts.rs`). UI modal/overlay changes in `src/catalog/template/markup.rs` + `src/catalog/template/styles.css` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
 - **Clean & Generic Code**: No hardcoded personal paths, trip names, or regional heuristics; no procedural AI meta-comments (`// Step 1: ...`).
 
 ## 3. Workflow & Verification Commands
@@ -43,3 +43,48 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 
 - **Concurrent Review Crew**: Before concluding any feature, refactor, or optimization, dispatch `correctness-safety-reviewer`, `rust-readability-reviewer`, and `spec-conformance-reviewer` as concurrent review subagents (governed by [`REVIEW.md`](REVIEW.md)) and remediate all findings.
 - **Compounding**: Offer once at completion to invoke `ce-compound` only when non-obvious, durable project reasoning emerged that is absent from code, tests, or docs.
+
+## 5. Refactor & Archive Validation Playbook
+
+Large refactors can pass every unit test and still diverge from the SQLite manifest they render from (PR #103: `NoBirdDetected` rows were rewritten to `category='Bird'` by a slug-based migration). Validate in layers; stop at the first layer that fails.
+
+| Layer | Command | What it proves |
+|---|---|---|
+| Artifact sync | `./scripts/verify.sh` stage 7a | Committed `app.js` is byte-identical to a fresh `tsc` compile of `app.ts`. |
+| Static contracts | `cargo test --test test_suite -- test_guardrail_` | Tier↔category↔payload invariants (`test_catalog_db_parity.rs`), including `NoBirdDetected` + bird-slug demotions. |
+| Fixture parity | `./scripts/verify.sh` stage 7b | Rendered `catalog-data` matches `manifest.sqlite` per bundle on deterministic fixtures. |
+| Archive parity | `uv run python scripts/validate_archive_parity.py --input <archive>` | Same check on a real archive (read-only). |
+| Shadow classification | see recipe below | A fresh reclassification reproduces the manifest for machine-derived rows. |
+| Visual snapshots | Playwright (stage 7) | Layout/UI did not drift; `maxDiffPixels` absorbs cross-machine rasterization only. |
+| Pre-push coverage/E2E | `./.githooks/pre-push` | llvm-cov thresholds, gazetteer integrity, and real/mock binary E2E on top of the above. |
+
+### Shadow classification recipe
+
+Never point `reclassify` at the archive manifest itself:
+
+```bash
+TRIP="/path/to/archive"
+TREE="$(mktemp -d)"
+mkdir -p "$TREE/avicull_catalog_files"
+cp "$TRIP/avicull_catalog_files/manifest.sqlite" "$TREE/avicull_catalog_files/manifest.sqlite"
+AVICULL_NO_UPDATE_CHECK=1 ./target/debug/avicull reclassify \
+  --input "$TRIP" --output "$TREE" --mode hierarchy \
+  --reclassify-mode fast --no-prompt           # forced re-runs ML; forced-all also overwrites humans
+uv run python scripts/validate_archive_parity.py --input "$TRIP" --shadow-db "$TREE/avicull_catalog_files/manifest.sqlite"
+```
+
+**Gotchas:**
+- `reclassify` resolves its manifest from `<output>/avicull_catalog_files/manifest.sqlite` in hierarchy mode; the `--db` flag on `reclassify` is silently dropped by the CLI today, so stage the copy as shown and always pass `--mode hierarchy --output`.
+- Run from a cwd where the manifest's `primary_image` paths resolve (some fixtures store bare filenames). Otherwise the run aborts with `Failed to stat source file`.
+- **Hierarchy archives:** `reclassify` syncs disk state and unlinks files recorded in the copied archive's `hardlink_operations` table. Run the shadow inside a throwaway *copy* of the archive (same volume), or on an in-place trip with no recorded hardlinks.
+- `fast` preserves human-reviewed decisions 1:1; only machine rows are regression candidates.
+- `forced` re-runs ML inference while preserving human decisions; `forced-all` overwrites them too. Human overrides then legitimately differ, and float32/thread jitter in confidence is normal (≤ 0.001).
+- Rows without a stored 512-d embedding cannot be re-scored by `fast`; treat them as machine-row changes only after confirming the embedding was absent in the source manifest.
+
+### Interpretation rules
+
+- **Split by `is_user_override`.** Human corrections are expected to diverge from a fresh model pass; never count them as drift.
+- **Species:** compare slugs modulo taxonomy canonicalization (lowercase, apostrophes dropped, any punctuation/whitespace run collapsed to one space), e.g. `Stellers_Eider` ≡ `Steller's Eider`. A `NoBirdDetected` bundle may render the `_No_Bird_Detected`/`_No_Subject_Detected` sentinel while the manifest keeps the model top-1 slug for provenance — both are correct.
+- **Category/tier:** tier is authoritative (`resolve_category_for_decision`). The harness compares the tier-derived category (`NoBirdDetected` ⇒ `No_Subject_Detected`), so pre-migration manifests pass while a renderer that emits the stale stored category fails. The Rust guardrail reloads the manifest after rendering to assert the reconciled value.
+- **Confidence:** `fast` re-applies the current geographic prior and burst smoothing, so allow ≤ 0.02 absolute delta; species/category/tier must be exact. `forced-all` adds float/thread jitter ≤ 0.001.
+- **Aggregates lie.** Always compare per `bundle_id`; equal totals can hide swapped assignments.
