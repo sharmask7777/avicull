@@ -298,7 +298,7 @@
     const batchCountCopyEl = document.getElementById('batchCountCopy');
     if (batchCountCopyEl) batchCountCopyEl.textContent = count;
     const copyBtn = document.getElementById('btnCopyBatchScript');
-    if (copyBtn) {
+    if (copyBtn && copyBtn.childNodes) {
       const firstText = Array.from(copyBtn.childNodes).find(n => n.nodeType === 3);
       if (firstText) firstText.textContent = 'Copy Batch Script (';
     }
@@ -1365,7 +1365,7 @@ fi
         // Preserve child nodes (e.g. #batchCountCopy span): only swap the
         // leading text node if present, else fall back to textContent. The
         // restore callback rebuilds the full label (incl. live count).
-        const firstText = Array.from(btn.childNodes).find(n => n.nodeType === 3);
+        const firstText = btn.childNodes ? Array.from(btn.childNodes).find(n => n.nodeType === 3) : null;
         if (firstText) firstText.textContent = options.copiedLabel || "Copied!";
         else btn.textContent = options.copiedLabel || "Copied!";
         setTimeout(() => {
@@ -1378,7 +1378,7 @@ fi
         showToast(options.toastMessage);
       }
     }).catch(() => {
-      alert(`${fallbackTitle}: \n\n` + cleanText);
+      if (typeof alert === 'function') alert(`${fallbackTitle}: \n\n` + cleanText);
     });
   }
 
