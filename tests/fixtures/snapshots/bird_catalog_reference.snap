@@ -2147,6 +2147,11 @@
     if (batchCountEl) batchCountEl.textContent = count;
     const batchCountCopyEl = document.getElementById('batchCountCopy');
     if (batchCountCopyEl) batchCountCopyEl.textContent = count;
+    const copyBtn = document.getElementById('btnCopyBatchScript');
+    if (copyBtn) {
+      const firstText = Array.from(copyBtn.childNodes).find(n => n.nodeType === 3);
+      if (firstText) firstText.textContent = 'Copy Batch Script (';
+    }
   }
 
   function sanitizeMediaUri(uri) {
@@ -3207,12 +3212,17 @@ fi
     navigator.clipboard.writeText(cleanText).then(() => {
       const btn = btnId ? document.getElementById(btnId) : null;
       if (btn) {
-        const useHtml = Boolean(options.preserveHtml);
-        const orig = btn.textContent;
-        btn.textContent = options.copiedLabel || "Copied!";
+        // Preserve child nodes (e.g. #batchCountCopy span): only swap the
+        // leading text node if present, else fall back to textContent. The
+        // restore callback rebuilds the full label (incl. live count).
+        const firstText = Array.from(btn.childNodes).find(n => n.nodeType === 3);
+        if (firstText) firstText.textContent = options.copiedLabel || "Copied!";
+        else btn.textContent = options.copiedLabel || "Copied!";
         setTimeout(() => {
-          btn.textContent = orig;
           if (typeof options.onRestore === 'function') options.onRestore();
+          else if (btnId === 'btnCopyBatchScript') {
+            btn.innerHTML = `Copy Batch Script (<span id="batchCountCopy">${batchCommands.length}</span>)`;
+          }
         }, 1500);
       } else if (options.toastMessage) {
         showToast(options.toastMessage);
