@@ -153,9 +153,9 @@ pub fn compute_directory_signature(root: &Path) -> Result<DirectorySignature> {
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
                         if let Ok(dur) = mtime.duration_since(UNIX_EPOCH) {
-                            let secs = dur.as_secs() as i64;
-                            if secs > max_mtime_secs {
-                                max_mtime_secs = secs;
+                            let millis = dur.as_millis() as i64;
+                            if millis > max_mtime_secs {
+                                max_mtime_secs = millis;
                             }
                         }
                     }
@@ -179,9 +179,9 @@ pub fn compute_directory_signature(root: &Path) -> Result<DirectorySignature> {
                 if let Ok(meta) = entry.metadata() {
                     if let Ok(mtime) = meta.modified() {
                         if let Ok(dur) = mtime.duration_since(UNIX_EPOCH) {
-                            let secs = dur.as_secs() as i64;
-                            if secs > max_mtime_secs {
-                                max_mtime_secs = secs;
+                            let millis = dur.as_millis() as i64;
+                            if millis > max_mtime_secs {
+                                max_mtime_secs = millis;
                             }
                         }
                     }

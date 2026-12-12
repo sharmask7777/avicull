@@ -397,7 +397,7 @@ pub fn render_help(topic: Option<HelpTopic>) -> String {
     if chosen != HelpTopic::All {
         out.push_str("-----------------------------------------------------------------------\n");
         out.push_str(
-            "Available topics: quickstart, organize, scan, invariants, models, update, mount, catalog, all\n",
+            "Available topics: quickstart, organize, reclassify, scan, invariants, models, update, mount, unmount, create-mock-dataset, catalog, all\n",
         );
         out.push_str("Run 'avicull help <TOPIC>' to view a specific guide.\n\n");
     }
