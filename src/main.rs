@@ -150,7 +150,10 @@ fn execute_mount(args: &avicull::cli::MountArgs) {
                 eprintln!("WebDAV server error: {e}");
             }
         });
-        let _ = server_task.await;
+        tokio::select! {
+            _ = server_task => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
         println!("\nReceived shutdown signal. Cleaning up mount point...");
 
         #[cfg(target_os = "macos")]

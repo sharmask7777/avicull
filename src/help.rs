@@ -335,7 +335,7 @@ impl HelpTopic {
                    --min-detect <FLOAT>     YOLO11 bird detection floor (default: 0.25)\n\
                    --burst-window-ms <MS>   Time window for burst clustering in milliseconds (default: 3000)\n\
                    --force                  Re-run neural network inference even if photos were previously classified\n\
-                   --reclassify             Force full neural re-detection and re-classification from scratch across the entire archive\n\
+                   --reclassify             Re-evaluate cached bundles (preserves human-reviewed user overrides)\n\
                    --no-prompt              Run non-interactively without prompting\n\n\
                  Run 'avicull help <TOPIC>' for deep dives on:\n\
                    quickstart, organize, scan, invariants, models, update, mount, catalog\n"

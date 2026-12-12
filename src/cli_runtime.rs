@@ -515,7 +515,7 @@ fn run_location(args: LocationArgs) -> Result<()> {
     println!("✓ Location updated");
 
     if reclassify {
-        let input = io.input.clone().unwrap_or_else(|| PathBuf::from("."));
+        let input = io.input.unwrap_or_else(|| PathBuf::from("."));
         let organize_args = crate::cli::OrganizeArgs {
             input,
             output: io.output,

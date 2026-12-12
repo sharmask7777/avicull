@@ -82,13 +82,12 @@ impl StorageBackend for NetworkShareBackend {
 
         std::fs::create_dir_all(&self.staging_dir)?;
         let staged_path = self.staging_path_for(path);
-        let tmp_path = staged_path.with_extension("tmp");
 
         super::retry_io_twice(|| {
             let mut remote_file = File::open(path)?;
-            let mut dest_file = File::create(&tmp_path)?;
-            std::io::copy(&mut remote_file, &mut dest_file)?;
-            std::fs::rename(&tmp_path, &staged_path)?;
+            let mut tmp_file = tempfile::NamedTempFile::new_in(&self.staging_dir)?;
+            std::io::copy(&mut remote_file, tmp_file.as_file_mut())?;
+            tmp_file.persist(&staged_path).map_err(|e| e.error)?;
             Ok(())
         })?;
 

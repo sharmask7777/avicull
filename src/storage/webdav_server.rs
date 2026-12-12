@@ -273,12 +273,14 @@ impl<B: RemoteObjectBackend> DavFile for VirtualDavFile<B> {
                 let start = (offset as usize).min(VIRTUAL_CATALOG_HTML.len());
                 let end = start.saturating_add(count).min(VIRTUAL_CATALOG_HTML.len());
                 let slice = Bytes::copy_from_slice(&VIRTUAL_CATALOG_HTML[start..end]);
+                self.cursor = self.cursor.saturating_add(slice.len() as u64);
                 return Ok(slice);
             }
             let data = backend
                 .read_range(&uri, offset, count as u64)
                 .await
                 .map_err(|_| FsError::NotFound)?;
+            self.cursor = self.cursor.saturating_add(data.len() as u64);
             Ok(Bytes::from(data))
         })
     }
