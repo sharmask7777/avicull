@@ -229,6 +229,8 @@
     }
     .species-dd-controls { display: flex; gap: 6px; align-items: center; }
     .species-dd-controls input { flex: 1; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-primary); color: var(--text-primary); font-size: 0.85rem; }
+.species-dd-pills { display: flex; flex-wrap: wrap; gap: 5px; }
+.species-dd-pills .pill { font-size: 0.72rem; padding: 3px 8px; }
     .species-dd-list { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; flex: 1; min-height: 0; }
     .species-dd-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 6px; border: 1px solid transparent; background: transparent; color: var(--text-primary); cursor: pointer; text-align: left; width: 100%; }
     .species-dd-item:hover { background: rgba(56, 189, 248, 0.08); }

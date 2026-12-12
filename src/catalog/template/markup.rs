@@ -399,6 +399,7 @@ pub(super) fn render_body_markup(
           <input type="text" id="speciesDdSearchInput" placeholder="Filter species..." oninput="renderSpeciesDeepDiveList()" />
           <button class="btn btn-secondary" id="speciesDdSortBtn" onclick="toggleSpeciesDeepDiveSort()" title="Toggle sort order" style="padding: 6px 10px; font-size: 0.78rem; white-space: nowrap;">Count ↓</button>
         </div>
+        <div class="species-dd-pills" id="speciesDdCategoryPills"></div>
         <div class="species-dd-list" id="speciesDdList"></div>
       </div>
       <div class="species-dd-detail" id="speciesDdDetail">

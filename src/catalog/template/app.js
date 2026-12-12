@@ -2661,6 +2661,7 @@ fi
 
   let speciesDeepDiveIndex = [];
   let speciesDeepDiveSort = 'count';
+  let speciesDeepDiveCategory = 'all';
   let selectedDeepDiveSpecies = null;
 
   function parentFolderPath(filePath) {
@@ -2687,9 +2688,13 @@ fi
           minDate: null,
           maxDate: null,
           locations: new Map(),
-          folders: new Map()
+          folders: new Map(),
+          categories: new Set()
         };
         map.set(sp, entry);
+      }
+      if (item.category) {
+        entry.categories.add(item.category);
       }
       if (!entry.scientificName && item.scientific_name) {
         entry.scientificName = item.scientific_name;
@@ -2719,6 +2724,7 @@ fi
     const modal = document.getElementById('speciesDeepDiveModal');
     if (!modal) return;
     speciesDeepDiveIndex = buildSpeciesDeepDiveIndex();
+    speciesDeepDiveCategory = 'all';
     const totalEl = document.getElementById('speciesDdTotalCount');
     if (totalEl) totalEl.textContent = speciesDeepDiveIndex.length;
     const searchEl = document.getElementById('speciesDdSearchInput');
@@ -2726,8 +2732,52 @@ fi
     if (!selectedDeepDiveSpecies || !speciesDeepDiveIndex.some(e => e.species === selectedDeepDiveSpecies)) {
       selectedDeepDiveSpecies = speciesDeepDiveIndex.length > 0 ? speciesDeepDiveIndex[0].species : null;
     }
+    renderSpeciesDeepDiveCategoryPills();
     renderSpeciesDeepDiveList();
     modal.classList.add('open');
+  }
+
+  function renderSpeciesDeepDiveCategoryPills() {
+    const container = document.getElementById('speciesDdCategoryPills');
+    if (!container) return;
+    const counts = new Map();
+    for (const entry of speciesDeepDiveIndex) {
+      for (const cat of entry.categories) {
+        counts.set(cat, (counts.get(cat) || 0) + 1);
+      }
+    }
+    const order = ['Bird', 'Mammalia', 'Insecta', 'Reptilia', 'Amphibia'];
+    const cats = Array.from(counts.keys()).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+
+    container.innerHTML = '';
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'pill' + (speciesDeepDiveCategory === 'all' ? ' active' : '');
+    allBtn.textContent = `All (${speciesDeepDiveIndex.length})`;
+    allBtn.addEventListener('click', () => setSpeciesDeepDiveCategory('all'));
+    container.appendChild(allBtn);
+
+    for (const cat of cats) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill' + (speciesDeepDiveCategory === cat ? ' active' : '');
+      btn.textContent = `${cat} (${counts.get(cat)})`;
+      btn.addEventListener('click', () => setSpeciesDeepDiveCategory(cat));
+      container.appendChild(btn);
+    }
+  }
+
+  function setSpeciesDeepDiveCategory(cat) {
+    speciesDeepDiveCategory = cat;
+    renderSpeciesDeepDiveCategoryPills();
+    renderSpeciesDeepDiveList();
   }
 
   function closeSpeciesDeepDiveModal() {
@@ -2747,7 +2797,7 @@ fi
     if (!listEl) return;
     const q = (document.getElementById('speciesDdSearchInput')?.value || '').trim().toLowerCase();
     const filtered = speciesDeepDiveIndex
-      .filter(e => !q || e.species.toLowerCase().includes(q) || (e.scientificName && e.scientificName.toLowerCase().includes(q)))
+      .filter(e => (speciesDeepDiveCategory === 'all' || e.categories.has(speciesDeepDiveCategory)) && (!q || e.species.toLowerCase().includes(q) || (e.scientificName && e.scientificName.toLowerCase().includes(q))))
       .sort((a, b) => {
         if (speciesDeepDiveSort === 'name') return a.species.localeCompare(b.species);
         return (b.total - a.total) || a.species.localeCompare(b.species);

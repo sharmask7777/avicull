@@ -219,4 +219,25 @@ mod tests {
         assert!(html.contains("function openSpeciesDeepDiveModal()"));
         assert!(html.contains("function searchSpeciesInGallery("));
     }
+
+    #[test]
+    fn test_render_catalog_html_includes_species_deep_dive_category_pills() {
+        let payload = CatalogPayload {
+            trip_name: "Test".to_string(),
+            mode: "in-place".to_string(),
+            catalog_dir: "/Photos/Test".to_string(),
+            trip_location_name: None,
+            directories: vec![],
+            generated_at: "2026-10-31T12:00:00Z".to_string(),
+            stats: CatalogStats::default(),
+            items: vec![],
+            species_list: vec![],
+            multi_taxa: vec![],
+        };
+
+        let html = render_catalog_html(&payload);
+        assert!(html.contains("id=\"speciesDdCategoryPills\""));
+        assert!(html.contains("function setSpeciesDeepDiveCategory("));
+        assert!(html.contains("function renderSpeciesDeepDiveCategoryPills("));
+    }
 }
