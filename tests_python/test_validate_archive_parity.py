@@ -97,6 +97,23 @@ def test_normalize_species_unifies_slug_and_display_forms() -> None:
     assert normalize_species(None) == ""
 
 
+def test_normalize_species_matches_taxonomy_folder_slugs() -> None:
+    taxonomy_path = Path(__file__).resolve().parent.parent / "data" / "taxonomy.json"
+    taxonomy = json.loads(taxonomy_path.read_text(encoding="utf-8"))
+    checked = 0
+    for entry in taxonomy:
+        if not isinstance(entry, dict):
+            continue
+        common = entry.get("common_name")
+        slug = entry.get("folder_slug")
+        if common and slug:
+            assert normalize_species(str(common)) == normalize_species(str(slug)), (
+                f"taxonomy canonicalization drift: {common!r} vs {slug!r}"
+            )
+            checked += 1
+    assert checked > 10_000, f"expected the full taxonomy sweep, checked {checked}"
+
+
 def test_clean_catalog_passes(tmp_path: Path) -> None:
     db, html = _archive_paths(tmp_path)
     _write_manifest(
@@ -128,17 +145,16 @@ def test_catalog_mismatch_is_a_parity_failure(
     assert "PARITY FAILED" in capsys.readouterr().out
 
 
-def test_catalog_tolerates_no_bird_sentinel_projection(tmp_path: Path) -> None:
+@pytest.mark.parametrize("sentinel", ["_No_Bird_Detected", "_No_Subject_Detected"])
+def test_catalog_tolerates_no_bird_sentinel_projection(tmp_path: Path, sentinel: str) -> None:
     db, html = _archive_paths(tmp_path)
     # DB keeps the model top-1 slug for provenance; the renderer projects the
-    # NoBirdDetected tier onto the sentinel label.
+    # NoBirdDetected tier onto one of the two documented sentinel labels.
     _write_manifest(
         db,
         [_row("b1", "IMG_1", "Spotted_Owlet", "No_Subject_Detected", "NoBirdDetected", conf=0.999)],
     )
-    _write_catalog(
-        html, [_item("b1", "_No_Bird_Detected", "No_Subject_Detected", "NoBirdDetected", 0.999)]
-    )
+    _write_catalog(html, [_item("b1", sentinel, "No_Subject_Detected", "NoBirdDetected", 0.999)])
     assert compare_catalog(load_manifest(db), load_catalog_payload(html)) == []
 
 
@@ -158,13 +174,15 @@ def test_catalog_flags_missing_and_extra_items(tmp_path: Path) -> None:
 
 
 def test_shadow_machine_drift_fails(tmp_path: Path) -> None:
-    base = {"b1": _structured_row("b1", "IMG_1", "House_Sparrow", "Bird", "ConfirmedSpecies")}
-    shadow = {"b1": _structured_row("b1", "IMG_1", "House_Crow", "Bird", "ConfirmedSpecies")}
-    findings = compare_shadow(base, shadow)
-    assert [f.dimension for f in findings] == ["species"]
+    db, html = _archive_paths(tmp_path)
+    shadow = tmp_path / "shadow.sqlite"
+    _write_manifest(db, [_row("b1", "IMG_1", "House_Sparrow", "Bird", "ConfirmedSpecies")])
+    _write_manifest(shadow, [_row("b1", "IMG_1", "House_Crow", "Bird", "ConfirmedSpecies")])
+    _write_catalog(html, [_item("b1", "House Sparrow", "Bird", "ConfirmedSpecies", 0.9)])
+    assert main(["--input", str(tmp_path), "--shadow-db", str(shadow)]) == 2
 
 
-def test_shadow_human_override_divergence_is_tolerated(tmp_path: Path) -> None:
+def test_shadow_human_override_divergence_is_tolerated() -> None:
     base = {
         "b1": _structured_row(
             "b1",
@@ -180,7 +198,7 @@ def test_shadow_human_override_divergence_is_tolerated(tmp_path: Path) -> None:
     assert compare_shadow(base, shadow) == []
 
 
-def test_shadow_confidence_tolerance(tmp_path: Path) -> None:
+def test_shadow_confidence_tolerance() -> None:
     base = {
         "b1": _structured_row(
             "b1", "IMG_1", "House_Sparrow", "Bird", "ConfirmedSpecies", conf=0.999
@@ -233,6 +251,26 @@ def test_shadow_reports_human_vs_machine_summary(tmp_path: Path) -> None:
 def test_missing_inputs_exit_one(tmp_path: Path) -> None:
     assert main(["--input", str(tmp_path)]) == 1
     assert main(["--input", "/nonexistent/archive"]) == 1
+
+
+def test_non_list_payload_exits_one_without_traceback(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db, html = _archive_paths(tmp_path)
+    _write_manifest(db, [_row("b1", "IMG_1", "House_Sparrow", "Bird", "ConfirmedSpecies")])
+    html.write_text(
+        '<script id="catalog-data" type="application/json">{"items": {}}</script>',
+        encoding="utf-8",
+    )
+    assert main(["--input", str(tmp_path)]) == 1
+    assert "ERROR:" in capsys.readouterr().err
+
+
+def test_missing_catalog_html_exits_one(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    db, _ = _archive_paths(tmp_path)
+    _write_manifest(db, [_row("b1", "IMG_1", "House_Sparrow", "Bird", "ConfirmedSpecies")])
+    assert main(["--input", str(tmp_path)]) == 1
+    assert "catalog not found" in capsys.readouterr().err
 
 
 def test_catalog_payload_missing_script_tag_errors(tmp_path: Path) -> None:

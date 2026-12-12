@@ -66,8 +66,10 @@ New section 5, "Refactor & Archive Validation Playbook", with:
     `From<ReclassifyArgs> for OrganizeArgs`, so the copy must be staged under
     the output root and `--mode hierarchy` is mandatory.
   - hierarchy archives: `reclassify` unlinks files recorded in the copied
-    manifest's `hardlink_operations`; run the shadow inside a throwaway copy of
-    the archive on the same volume.
+    manifest's `hardlink_operations` (absolute `dest_path`s into the real
+    archive). The recipe clears that table in the shadow copy before running;
+    keep the `DELETE` or run the shadow inside a full archive copy on the same
+    volume.
 - **Interpretation rules** — sentinel projection (`NoBirdDetected` renders
   `_No_Bird_Detected`, or `_No_Subject_Detected` when the stored slug mentions
   "Subject"; both are accepted) and display vs stored slug normalization are
@@ -125,8 +127,8 @@ which renders a hand-built payload with no manifest) to publish a dedicated
 its `avicull_catalog_files/manifest.sqlite` (after `ManifestDb::checkpoint()`),
 because one directory cannot pair four independently generated catalogs with a
 single manifest. Stage 7b then runs
-stage 7b (which also owns fixture generation, moved out of the Playwright step)
-then runs `uv run python scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive`
+stage 7b first generates the deterministic fixtures (moved out of the Playwright
+step), then runs `uv run python scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive`
 before Playwright. Synthetic data only; no user archive.
 
 ## Risks

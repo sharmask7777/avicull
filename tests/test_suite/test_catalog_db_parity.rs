@@ -119,32 +119,34 @@ fn test_guardrail_confirmed_and_review_tiers_preserve_explicit_category() {
 
 #[test]
 fn test_guardrail_no_subject_category_infers_from_slug_then_falls_back() {
-    let known_bird = decision(
-        "b",
-        "House_Sparrow",
-        AssetCategory::NoSubjectDetected,
-        RoutingTier::ConfirmedSpecies,
-        0.9,
-        ReviewState::None,
-        false,
-    );
-    assert_eq!(
-        resolve_category_for_decision(&known_bird),
-        AssetCategory::Bird
-    );
-    let unknown = decision(
-        "b",
-        "Unclassified_Thing",
-        AssetCategory::NoSubjectDetected,
-        RoutingTier::ConfirmedSpecies,
-        0.9,
-        ReviewState::None,
-        false,
-    );
-    assert_eq!(
-        resolve_category_for_decision(&unknown),
-        AssetCategory::NoSubjectDetected
-    );
+    for tier in [RoutingTier::ConfirmedSpecies, RoutingTier::NeedsReview] {
+        let known_bird = decision(
+            "b",
+            "House_Sparrow",
+            AssetCategory::NoSubjectDetected,
+            tier,
+            0.9,
+            ReviewState::None,
+            false,
+        );
+        assert_eq!(
+            resolve_category_for_decision(&known_bird),
+            AssetCategory::Bird
+        );
+        let unknown = decision(
+            "b",
+            "Unclassified_Thing",
+            AssetCategory::NoSubjectDetected,
+            tier,
+            0.9,
+            ReviewState::None,
+            false,
+        );
+        assert_eq!(
+            resolve_category_for_decision(&unknown),
+            AssetCategory::NoSubjectDetected
+        );
+    }
 }
 
 #[test]
@@ -357,8 +359,11 @@ fn test_guardrail_render_payload_matches_manifest_for_all_tiers() {
         let rendered_species = item["assigned_species"].as_str().expect("species");
         if tier == "NoBirdDetected" {
             assert!(
-                rendered_species.starts_with("_No_"),
-                "{id}: NoBirdDetected must project a sentinel label, got {rendered_species}"
+                matches!(
+                    rendered_species,
+                    "_No_Bird_Detected" | "_No_Subject_Detected"
+                ),
+                "{id}: NoBirdDetected must project a documented sentinel, got {rendered_species}"
             );
         } else {
             assert_eq!(

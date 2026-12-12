@@ -53,7 +53,7 @@ Large refactors can pass every unit test and still diverge from the SQLite manif
 | Artifact sync | `./scripts/verify.sh` stage 7a | Committed `app.js` is byte-identical to a fresh `tsc` compile of `app.ts`. |
 | Static contracts | `cargo test --test test_suite -- test_guardrail_` | Tier↔category↔payload invariants (`test_catalog_db_parity.rs`), including `NoBirdDetected` + bird-slug demotions. |
 | Fixture parity | `./scripts/verify.sh` stage 7b | Rendered `catalog-data` matches `manifest.sqlite` per bundle on deterministic fixtures. |
-| Archive parity | `uv run python scripts/validate_archive_parity.py --input <archive>` | Same check on a real archive (read-only). |
+| Archive parity | `uv run python scripts/validate_archive_parity.py --input <archive>` | Same check on a real archive (read-only). See `--help` for `--shadow-db`, `--json`, `--conf-tolerance`, and exit codes (0 pass / 1 input error / 2 parity failure). |
 | Shadow classification | see recipe below | A fresh reclassification reproduces the manifest for machine-derived rows. |
 | Visual snapshots | Playwright (stage 7) | Layout/UI did not drift; `maxDiffPixels` absorbs cross-machine rasterization only. |
 | Pre-push coverage/E2E | `./.githooks/pre-push` | llvm-cov thresholds, gazetteer integrity, and real/mock binary E2E on top of the above. |
@@ -67,6 +67,8 @@ TRIP="/path/to/archive"
 TREE="$(mktemp -d)"
 mkdir -p "$TREE/avicull_catalog_files"
 cp "$TRIP/avicull_catalog_files/manifest.sqlite" "$TREE/avicull_catalog_files/manifest.sqlite"
+# Clear recorded hardlinks so the shadow run cannot unlink the real hierarchy.
+sqlite3 "$TREE/avicull_catalog_files/manifest.sqlite" "DELETE FROM hardlink_operations;"
 AVICULL_NO_UPDATE_CHECK=1 ./target/debug/avicull reclassify \
   --input "$TRIP" --output "$TREE" --mode hierarchy \
   --reclassify-mode fast --no-prompt           # forced re-runs ML; forced-all also overwrites humans
@@ -76,7 +78,7 @@ uv run python scripts/validate_archive_parity.py --input "$TRIP" --shadow-db "$T
 **Gotchas:**
 - `reclassify` resolves its manifest from `<output>/avicull_catalog_files/manifest.sqlite` in hierarchy mode; the `--db` flag on `reclassify` is silently dropped by the CLI today, so stage the copy as shown and always pass `--mode hierarchy --output`.
 - Run from a cwd where the manifest's `primary_image` paths resolve (some fixtures store bare filenames). Otherwise the run aborts with `Failed to stat source file`.
-- **Hierarchy archives:** `reclassify` syncs disk state and unlinks files recorded in the copied archive's `hardlink_operations` table. Run the shadow inside a throwaway *copy* of the archive (same volume), or on an in-place trip with no recorded hardlinks.
+- **Hierarchy archives:** `reclassify` syncs disk state and unlinks files recorded in the copied manifest's `hardlink_operations` table (absolute `dest_path`s into the real archive). The recipe clears that table first; do not remove the `DELETE` unless the shadow runs inside a full archive copy on the same volume.
 - `fast` preserves human-reviewed decisions 1:1; only machine rows are regression candidates.
 - `forced` re-runs ML inference while preserving human decisions; `forced-all` overwrites them too. Human overrides then legitimately differ, and float32/thread jitter in confidence is normal (≤ 0.001).
 - Rows without a stored 512-d embedding cannot be re-scored by `fast`; treat them as machine-row changes only after confirming the embedding was absent in the source manifest.

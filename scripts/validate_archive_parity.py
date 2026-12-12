@@ -161,7 +161,8 @@ def _fmt_conf(value: float) -> str:
     return f"{value:.6f}"
 
 
-def _catalog_findings(rows: dict[str, BundleRow], items: list[dict[str, object]]) -> list[Finding]:
+def compare_catalog(rows: dict[str, BundleRow], items: list[dict[str, object]]) -> list[Finding]:
+    """Return all catalog-vs-manifest parity findings."""
     by_id = {str(item.get("id")): item for item in items}
     findings: list[Finding] = []
     for bundle_id, count in Counter(str(item.get("id")) for item in items).items():
@@ -261,21 +262,6 @@ def _species_matches(row: BundleRow, rendered: str) -> bool:
     return row.routing_tier == NO_BIRD_TIER and rendered in NO_SUBJECT_LABELS
 
 
-def compare_catalog(rows: dict[str, BundleRow], items: list[dict[str, object]]) -> list[Finding]:
-    """Return all catalog-vs-manifest parity findings."""
-    return _catalog_findings(rows, items)
-
-
-def _machine_differs(base: BundleRow, shadow: BundleRow, tolerance: float) -> bool:
-    return (
-        normalize_species(base.species) != normalize_species(shadow.species)
-        or category_for_parity(base) != category_for_parity(shadow)
-        or base.routing_tier != shadow.routing_tier
-        or base.review_state != shadow.review_state
-        or abs(base.final_conf - shadow.final_conf) > tolerance
-    )
-
-
 def _shadow_item_findings(base: BundleRow, shadow: BundleRow, tolerance: float) -> list[Finding]:
     findings: list[Finding] = []
     for dimension, expected, actual in (
@@ -329,12 +315,13 @@ def compare_shadow(
 def _human_difference_count(
     rows: dict[str, BundleRow], shadow: dict[str, BundleRow], tolerance: float
 ) -> int:
+    """Count human-reviewed rows that a machine pass would disagree with."""
     return sum(
         1
         for bundle_id, row in rows.items()
         if row.is_user_override
         and bundle_id in shadow
-        and _machine_differs(row, shadow[bundle_id], tolerance)
+        and _shadow_item_findings(row, shadow[bundle_id], tolerance)
     )
 
 
@@ -469,7 +456,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         rows = load_manifest(manifest)
         items = load_catalog_payload(catalog_html)
         shadow = load_manifest(shadow_path) if shadow_path is not None else None
-    except (FileNotFoundError, ValueError, sqlite3.Error, json.JSONDecodeError) as exc:
+    except (FileNotFoundError, ValueError, TypeError, sqlite3.Error) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
