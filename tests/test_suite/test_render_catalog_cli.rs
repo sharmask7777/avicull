@@ -8,63 +8,17 @@
 //! - `organize --view-only` updates single directory catalog without scanning or ML inference.
 //! - `organize-all --view-only` updates all child and parent catalogs in seconds.
 
+use crate::common::make_test_organize_args;
 use avicull::catalog::{CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME};
-use avicull::cli::{Cli, Commands, OrganizeAllArgs, OrganizeArgs, RenderCatalogArgs};
+use avicull::cli::{Cli, Commands, OrganizeAllArgs, RenderCatalogArgs};
 use avicull::organizer::{render_catalog_standalone, run_organize, run_organize_all};
-use avicull::types::OrganizationMode;
 use clap::Parser;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
-fn make_test_organize_args(input: PathBuf) -> OrganizeArgs {
-    OrganizeArgs {
-        input,
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
-    }
-}
-
 fn make_test_organize_all_args(input: PathBuf) -> OrganizeAllArgs {
-    OrganizeAllArgs {
-        input,
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    }
+    crate::common::make_test_organize_all_args(input, None)
 }
 
 #[test]
@@ -142,7 +96,7 @@ fn test_render_catalog_standalone_generates_html() {
     fs::write(&raw_file, b"fake_cr2_image_payload").expect("write raw file");
 
     // 1. Initial organize to create manifest
-    let org_args = make_test_organize_args(trip_dir.clone());
+    let org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     run_organize(&org_args).expect("initial organize");
 
     let manifest_path = trip_dir.join(CATALOG_FILES_DIR).join("manifest.sqlite");
@@ -182,7 +136,7 @@ fn test_render_catalog_custom_title_and_output() {
     let raw_file = trip_dir.join("IMG_0002.CR2");
     fs::write(&raw_file, b"fake_cr2_image_payload_2").expect("write raw file");
 
-    let org_args = make_test_organize_args(trip_dir.clone());
+    let org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     run_organize(&org_args).expect("initial organize");
 
     let custom_output = temp.path().join("exports").join("custom_view.html");
@@ -215,7 +169,7 @@ fn test_render_catalog_no_thumbnails() {
     let raw_file = trip_dir.join("IMG_0003.CR2");
     fs::write(&raw_file, b"fake_cr2_payload_3").expect("write raw file");
 
-    let org_args = make_test_organize_args(trip_dir.clone());
+    let org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     run_organize(&org_args).expect("initial organize");
 
     let render_args = RenderCatalogArgs {
@@ -245,7 +199,7 @@ fn test_organize_view_only_flag() {
     let raw_file = trip_dir.join("IMG_0004.CR2");
     fs::write(&raw_file, b"fake_cr2_payload_4").expect("write raw file");
 
-    let org_args = make_test_organize_args(trip_dir.clone());
+    let org_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     run_organize(&org_args).expect("initial organize");
 
     let catalog_path = trip_dir.join(DEFAULT_CATALOG_FILENAME);
@@ -256,7 +210,7 @@ fn test_organize_view_only_flag() {
     fs::remove_file(&raw_file).expect("remove raw image");
 
     // Re-run organize with view_only = true
-    let mut view_only_args = make_test_organize_args(trip_dir.clone());
+    let mut view_only_args = make_test_organize_args(trip_dir.clone(), None, PathBuf::new());
     view_only_args.view_only = true;
 
     run_organize(&view_only_args).expect("run organize --view-only");

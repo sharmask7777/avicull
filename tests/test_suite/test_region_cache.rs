@@ -1,3 +1,9 @@
+//! # Dynamic Regional Checklist Cache & iNaturalist Gateway Tests
+//!
+//! Validates scientific name normalization, dynamic region cache freshness/TTL,
+//! gateway outage latching, representative GPS selection, and `--update-region-cache`.
+
+use crate::common::{copy_models_fixture_to_temp, make_test_bundle, make_test_organize_args};
 use avicull::classifier::*;
 use avicull::classifier::{inat_gateway_open, inat_gateway_open_with, reset_inat_gateway};
 use std::path::{Path, PathBuf};
@@ -43,7 +49,7 @@ fn test_impala_not_returned_for_rajasthan_names() {
 #[test]
 fn test_cache_fresh_within_ttl_and_stale_after() {
     let dir = tempfile::tempdir().unwrap();
-    let path = region_cache_path(dir.path(), "IN-RJ");
+    let path = region_cache_path(dir.path(), "IN-RJ").unwrap();
     let entry = RegionCacheEntry {
         region_code: "IN-RJ".into(),
         taxon_ids: vec!["crseag1".into()],
@@ -64,7 +70,7 @@ fn test_cache_fresh_within_ttl_and_stale_after() {
 #[test]
 fn test_corrupt_cache_is_missing_not_panic() {
     let dir = tempfile::tempdir().unwrap();
-    let path = region_cache_path(dir.path(), "IN-RJ");
+    let path = region_cache_path(dir.path(), "IN-RJ").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{not json").unwrap();
     assert!(load_cached_region(&path).is_none());
@@ -151,7 +157,7 @@ fn test_update_region_cache_flag_parses() {
     let avicull::cli::Commands::Organize(args) = cli.command else {
         panic!("expected Organize subcommand");
     };
-    assert!(args.update_region_cache);
+    assert!(args.shared.update_region_cache);
 }
 
 #[test]
@@ -162,27 +168,11 @@ fn test_update_region_cache_flag_defaults_false_and_propagates() {
     let avicull::cli::Commands::Organize(args) = cli.command else {
         panic!("expected Organize subcommand");
     };
-    assert!(!args.update_region_cache);
+    assert!(!args.shared.update_region_cache);
 
-    let batch = avicull::cli::OrganizeAllArgs {
-        input: std::path::PathBuf::from("."),
-        output: None,
-        no_parent_catalog: false,
-        mode: avicull::types::OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: None,
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: true,
-    };
+    let mut batch = crate::common::make_test_organize_all_args(std::path::PathBuf::from("."), None);
+    batch.shared.threads = None;
+    batch.shared.update_region_cache = true;
     let child = avicull::organizer::batch::build_child_organize_args(Path::new("trip"), &batch);
     assert!(child.update_region_cache);
     let parent = avicull::organizer::batch::build_parent_organize_args(&batch);
@@ -194,7 +184,7 @@ fn write_region_entry(models_dir: &Path, region: &str, source: &str, age_secs: u
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     write_region_cache(
-        &region_cache_path(models_dir, region),
+        &region_cache_path(models_dir, region).unwrap(),
         &RegionCacheEntry {
             region_code: region.into(),
             taxon_ids: vec!["crseag1".into()],
@@ -277,40 +267,18 @@ fn test_forced_refresh_returns_all_regions_from_cached_bundles() {
     assert_eq!(capped.len(), avicull::classifier::REGION_FETCH_MAX_PER_RUN);
 }
 
-fn default_args() -> avicull::cli::OrganizeArgs {
+fn default_args() -> avicull::types::OrganizeConfig {
     forced_args_with(false)
 }
 
-fn forced_args() -> avicull::cli::OrganizeArgs {
+fn forced_args() -> avicull::types::OrganizeConfig {
     forced_args_with(true)
 }
 
-fn forced_args_with(update_region_cache: bool) -> avicull::cli::OrganizeArgs {
-    avicull::cli::OrganizeArgs {
-        input: PathBuf::from("."),
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: avicull::types::OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache,
-    }
+fn forced_args_with(update_region_cache: bool) -> avicull::types::OrganizeConfig {
+    let mut args = make_test_organize_args(PathBuf::from("."), None, PathBuf::new());
+    args.shared.update_region_cache = update_region_cache;
+    (&args).into()
 }
 
 #[test]
@@ -379,51 +347,19 @@ fn test_ensure_offline_returns_static_without_panicking() {
     assert!(!entry.taxon_ids.is_empty());
 }
 
-fn copy_models_fixture_to_temp(temp: &Path) -> PathBuf {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
-    let dst = temp.join("models");
-    std::fs::create_dir_all(&dst).unwrap();
-    let mut stack = vec![src];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let from = entry.path();
-            let rel = from
-                .strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models"))
-                .unwrap()
-                .to_path_buf();
-            let to = dst.join(&rel);
-            if from.is_dir() {
-                std::fs::create_dir_all(&to).unwrap();
-                stack.push(from);
-            } else {
-                std::fs::copy(&from, &to).unwrap();
-            }
-        }
-    }
-    dst
-}
-
 #[test]
 fn test_representative_prefers_first_nonzero_gps() {
     use avicull::organizer::engine::{RegionCollection, TripRegionMap};
 
-    let mk = |id: &str, gps: Option<(f64, f64)>| avicull::types::AssetBundle {
-        bundle_id: id.into(),
-        source_inode: 1,
-        trip_folder_name: "Trip".into(),
-        original_stem: id.into(),
-        primary_image: PathBuf::from(format!("/in/Trip/{id}.jpg")),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        capture_timestamp_ms: None,
-        gps_coords: gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
+    let mk = |id: &str, gps: Option<(f64, f64)>| {
+        let mut bundle = make_test_bundle(id, PathBuf::from(format!("/in/Trip/{id}.jpg")));
+        bundle.gps_coords = gps.map(|(latitude, longitude)| avicull::types::GpsCoordinate {
             latitude,
             longitude,
             source: avicull::types::LocationSource::ExifGps,
-        }),
-        resolved_location_name: None,
-        relative_path: Some(PathBuf::from(format!("Trip/{id}.jpg"))),
+        });
+        bundle.relative_path = Some(PathBuf::from(format!("Trip/{id}.jpg")));
+        bundle
     };
     let all = [
         mk("a", None),
@@ -610,4 +546,78 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
             "a successful refresh must stamp a fresh fetched_at, got: {after_bytes}"
         );
     }
+}
+
+#[test]
+fn test_sibling_regions_and_plan_use_region_codes_not_bundle_ids() {
+    use avicull::organizer::RegionCollection;
+    use avicull::types::OrganizeConfig;
+    use std::collections::{BTreeMap, HashMap};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let models_dir = tmp.path().join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+
+    // Create >15 unrelated fresh regions plus 2 regions in the same trip: IN-RJ (due) and IN-UT (fresh).
+    let mut regions_for = HashMap::new();
+    let mut representatives = BTreeMap::new();
+    regions_for.insert("b_rj_1".to_string(), "IN-RJ".to_string());
+    representatives.insert("IN-RJ".to_string(), (26.9, 75.8));
+    regions_for.insert("b_ut_1".to_string(), "IN-UT".to_string());
+    representatives.insert("IN-UT".to_string(), (29.5, 79.6));
+
+    // Write fresh cache for IN-UT and 16 unrelated regions.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let write_fresh = |code: &str| {
+        let p = avicull::classifier::region_cache_path(&models_dir, code).unwrap();
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let entry = serde_json::json!({
+            "region_code": code,
+            "source": "inat",
+            "fetched_at_unix_secs": now,
+            "species": ["Coppersmith Barbet"]
+        });
+        std::fs::write(p, entry.to_string()).unwrap();
+    };
+    write_fresh("IN-UT");
+    for i in 0..16 {
+        let code = format!("US-S{:02}", i);
+        regions_for.insert(format!("b_us_{i}"), code.clone());
+        representatives.insert(code.clone(), (37.0 + i as f64 * 0.1, -122.0));
+        write_fresh(&code);
+    }
+
+    let collection = RegionCollection {
+        regions_for: &regions_for,
+        representatives,
+    };
+
+    let siblings = collection.sibling_regions(&["IN-RJ".to_string()]);
+    assert!(
+        !siblings.iter().any(|r| r.starts_with("b_")),
+        "sibling_regions must never return bundle_ids as region codes, got: {siblings:?}"
+    );
+    assert!(
+        siblings.contains(&"IN-RJ".to_string()),
+        "seed region IN-RJ must be in sibling_regions: {siblings:?}"
+    );
+
+    let cfg = OrganizeConfig {
+        update_region_cache: false,
+        ..Default::default()
+    };
+    let planned = collection.plan(&models_dir, &cfg);
+    assert!(
+        !planned.iter().any(|r| r.starts_with("b_")),
+        "plan must never contain bundle_ids, got: {planned:?}"
+    );
+    assert!(
+        planned.contains(&"IN-RJ".to_string()),
+        "due region IN-RJ must be planned: {planned:?}"
+    );
 }

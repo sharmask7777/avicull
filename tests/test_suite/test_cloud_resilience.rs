@@ -1,3 +1,7 @@
+//! # Integration Test: Test Cloud Resilience
+//!
+//! Cloud/network storage resilience and retry paths.
+
 use avicull::db::*;
 use avicull::storage::{FileLocality, StorageBackend, StorageKind};
 use avicull::types::*;

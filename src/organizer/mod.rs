@@ -10,15 +10,25 @@ pub mod batch;
 pub mod chunk;
 pub mod correct;
 pub mod engine;
+pub mod hardlinks;
+pub mod inference_runner;
 pub mod inplace;
+pub mod naming;
+pub mod reclassify;
 pub mod reconcile;
+pub mod region_sync;
 pub use crate::catalog::DEFAULT_CATALOG_FILENAME;
 pub use batch::*;
 pub use chunk::*;
 pub use correct::*;
 pub use engine::*;
+pub use hardlinks::*;
+pub use inference_runner::*;
 pub use inplace::*;
+pub use naming::*;
+pub use reclassify::*;
 pub use reconcile::*;
+pub use region_sync::*;
 
 use crate::catalog::CatalogItem;
 use crate::db::{HardlinkOperation, ManifestDb};
@@ -28,13 +38,15 @@ use crate::types::{
     AssetBundle, AssetCategory, AvicullError, BundleDecision, OrganizationMode, RoutingTier,
 };
 use anyhow::{Context, Result};
-use chrono::Utc;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Validates that the requested organization mode is supported by the storage backend.
 /// Rejects `--mode hierarchy` on non-local storage backends (CloudStorage / NetworkShare).
+///
+/// # Errors
+/// Returns an error if the underlying I/O, database, or filesystem operation fails.
 pub fn validate_organization_mode_for_backend(
     backend: &dyn StorageBackend,
     mode: OrganizationMode,
@@ -272,213 +284,11 @@ pub fn compute_target_dir_with_category(
     )
 }
 
-/// Materializes POSIX hard links for an AssetBundle and its companion and sidecar files.
-/// Resolves collisions deterministically and handles re-run idempotency.
-///
-/// # Arguments
-/// * `bundle` - Source asset bundle.
-/// * `decision` - Classification decision.
-/// * `output_root` - Root hierarchy directory.
-/// * `run_id` - Current run identifier.
-/// * `dry_run` - If true, plans hardlinks without modifying disk.
-///
-/// # Returns
-/// A vector of [`HardlinkOperation`] records.
-///
-/// # Errors
-/// Returns an error if filesystem directory creation or linking fails.
-pub fn materialize_bundle_hardlinks(
-    bundle: &AssetBundle,
-    decision: &BundleDecision,
-    output_root: &Path,
-    run_id: &str,
-    dry_run: bool,
-) -> Result<Vec<HardlinkOperation>> {
-    let category = resolve_category_for_decision(decision);
-    materialize_bundle_hardlinks_with_category(
-        bundle,
-        decision,
-        category.as_str(),
-        output_root,
-        run_id,
-        dry_run,
-    )
-}
-
-/// Materializes POSIX hard links for an AssetBundle with an explicit taxonomic category.
-///
-/// # Arguments
-/// * `bundle` - Source asset bundle.
-/// * `decision` - Classification decision.
-/// * `category` - Singular taxonomic or genre category.
-/// * `output_root` - Root hierarchy directory.
-/// * `run_id` - Current run identifier.
-/// * `dry_run` - If true, plans hardlinks without modifying disk.
-///
-/// # Returns
-/// A vector of [`HardlinkOperation`] records.
-///
-/// # Errors
-/// Returns an error if filesystem directory creation or linking fails.
-pub fn materialize_bundle_hardlinks_with_category(
-    bundle: &AssetBundle,
-    decision: &BundleDecision,
-    category: &str,
-    output_root: &Path,
-    run_id: &str,
-    dry_run: bool,
-) -> Result<Vec<HardlinkOperation>> {
-    let target_dir = compute_target_dir_with_category(output_root, category, decision);
-
-    if !dry_run {
-        if !target_dir.exists() {
-            fs::create_dir_all(&target_dir)
-                .with_context(|| format!("Failed to create directory: {}", target_dir.display()))?;
-        }
-        // Backward compatibility: symlink _No_Bird_Detected -> _No_Subject_Detected
-        if decision.routing_tier == RoutingTier::NoBirdDetected {
-            let legacy_symlink = output_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
-            if !legacy_symlink.exists() && fs::symlink_metadata(&legacy_symlink).is_err() {
-                let _ = std::os::unix::fs::symlink(
-                    RoutingTier::DIR_NO_SUBJECT_DETECTED,
-                    &legacy_symlink,
-                );
-            }
-        }
-    }
-
-    // Collect all files in bundle (primary + companions + sidecars)
-    let mut files_to_link = Vec::new();
-    files_to_link.push(bundle.primary_image.clone());
-    for comp in &bundle.companion_images {
-        files_to_link.push(comp.clone());
-    }
-    for sidecar in &bundle.sidecar_files {
-        files_to_link.push(sidecar.clone());
-    }
-
-    let capture_date = bundle.capture_timestamp_ms.and_then(|ms| {
-        chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.format("%Y-%m-%d").to_string())
-    });
-
-    let inferred_location = bundle
-        .resolved_location_name
-        .as_deref()
-        .map(sanitize_species_slug);
-
-    // First check if primary file has a collision requiring trip prefix
-    let primary_filename = bundle.primary_image.file_name().map_or_else(
-        || "image.jpg".to_string(),
-        |f| f.to_string_lossy().to_string(),
-    );
-
-    let normal_dst_filename = format_destination_filename(
-        &primary_filename,
-        decision.final_confidence,
-        None,
-        capture_date.as_deref(),
-        inferred_location.as_deref(),
-    );
-    let normal_dst_path = target_dir.join(&normal_dst_filename);
-
-    let needs_trip_prefix = if normal_dst_path.exists() {
-        if let Ok(meta) = fs::metadata(&normal_dst_path) {
-            meta.ino() != bundle.source_inode
-        } else {
-            false
-        }
-    } else {
-        false
-    };
-
-    let trip_slug = if needs_trip_prefix {
-        Some(sanitize_species_slug(&bundle.trip_folder_name))
-    } else {
-        None
-    };
-
-    let mut operations = Vec::new();
-    let now = Utc::now().to_rfc3339();
-
-    for src_path in files_to_link {
-        let src_filename = src_path
-            .file_name()
-            .map_or_else(|| "file".to_string(), |f| f.to_string_lossy().to_string());
-
-        let dst_filename = format_destination_filename(
-            &src_filename,
-            decision.final_confidence,
-            trip_slug.as_deref(),
-            capture_date.as_deref(),
-            inferred_location.as_deref(),
-        );
-
-        let mut dst_path = target_dir.join(dst_filename);
-        let src_meta = fs::metadata(&src_path)
-            .with_context(|| format!("Failed to stat source file: {}", src_path.display()))?;
-        let src_ino = src_meta.ino();
-
-        let mut status = "planned".to_string();
-        let mut counter = 1;
-
-        let base_stem = dst_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file")
-            .to_string();
-        let base_ext = dst_path
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(std::string::ToString::to_string);
-
-        while dst_path.exists() {
-            if let Ok(dst_meta) = fs::metadata(&dst_path) {
-                if dst_meta.ino() == src_ino {
-                    status = "already_linked".to_string();
-                    break;
-                }
-                // Different file with same name: append clean numbered counter from base
-                let new_name = match &base_ext {
-                    Some(e) => format!("{base_stem}_{counter}.{e}"),
-                    None => format!("{base_stem}_{counter}"),
-                };
-                dst_path = target_dir.join(new_name);
-                counter += 1;
-            } else {
-                break;
-            }
-        }
-
-        if !dry_run && status != "already_linked" {
-            // Create hard link
-            fs::hard_link(&src_path, &dst_path).with_context(|| {
-                format!(
-                    "Failed to create hard link from '{}' to '{}'",
-                    src_path.display(),
-                    dst_path.display()
-                )
-            })?;
-            status = "linked".to_string();
-        }
-
-        operations.push(HardlinkOperation {
-            op_id: None,
-            run_id: run_id.to_string(),
-            bundle_id: bundle.bundle_id.clone(),
-            source_path: src_path,
-            dest_path: dst_path,
-            source_inode: src_ino,
-            status,
-            operation_type: "hardlink".to_string(),
-            executed_at: Some(now.clone()),
-        });
-    }
-
-    Ok(operations)
-}
-
 /// Unlinks generated hard links or rolls back in-place renames for a given run ID,
 /// leaving input files completely untouched and restoring original filenames.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_operations(db: &ManifestDb, run_id: &str) -> Result<usize> {
     let ops = db.get_run_operations(run_id)?;
     let mut cleaned_count = 0usize;
@@ -558,6 +368,9 @@ pub fn clean_run_operations(db: &ManifestDb, run_id: &str) -> Result<usize> {
 
 /// Unlinks all generated hard links in output directory for a given run ID,
 /// leaving input files completely untouched. Also safely rolls back any in-place renames.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_hardlinks(db: &ManifestDb, run_id: &str) -> Result<usize> {
     clean_run_operations(db, run_id)
 }
@@ -636,6 +449,9 @@ pub fn materialize_chunk_with_retry(
 }
 
 /// Reverts all in-place renames for a given run ID.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn clean_run_inplace(db: &ManifestDb, run_id: &str) -> Result<usize> {
     db.rollback_inplace_renames(run_id)
 }
@@ -1187,7 +1003,11 @@ pub fn project_legacy_catalog(
 ///
 /// # Errors
 /// Returns an error if the manifest database cannot be located or catalog emission fails.
-pub fn render_catalog_standalone(args: &crate::types::RenderCatalogArgs) -> Result<PathBuf> {
+pub fn render_catalog_standalone<'a>(
+    args: impl Into<std::borrow::Cow<'a, crate::types::RenderCatalogConfig>>,
+) -> Result<PathBuf> {
+    let args = args.into();
+    let args = args.as_ref();
     let db_path = if args.input.is_file() {
         args.input.clone()
     } else {

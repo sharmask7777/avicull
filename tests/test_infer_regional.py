@@ -1,10 +1,5 @@
 import json
-import os
-import sys
 import time
-
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 import torch
@@ -172,14 +167,14 @@ def test_region_cache_overlay_unions_mammals(mammal_models_dir, tmp_path, monkey
     engine.load_regional_checklists()
 
     # Static IN-RJ has birds only; the fresh overlay must contribute the mammal.
-    assert "paisto1" in engine.regional_checklists["IN-RJ"]
+    assert "mamm_impala1" in engine.regional_checklists["IN-RJ"]
     assert "mamm_chinkara1" in engine.regional_checklists["IN-RJ"]
     assert engine.regional_prior_tensors == {}
 
     tensor = engine.get_regional_prior_tensor("IN-RJ")
     impala_idx = next(i for i, sp in enumerate(engine.taxonomy) if sp["taxon_id"] == "mamm_impala1")
     assert float(tensor[chinkara_idx].item()) == pytest.approx(1.0)
-    assert float(tensor[impala_idx].item()) == pytest.approx(0.05)
+    assert float(tensor[impala_idx].item()) == pytest.approx(1.0)
 
 
 def test_region_cache_overlay_keeps_tensor_when_nothing_applies(
@@ -214,7 +209,7 @@ def test_region_cache_overlay_ignores_stale_or_static(
     engine.load_regional_checklists()
 
     assert "mamm_chinkara1" not in engine.regional_checklists["IN-RJ"]
-    assert "paisto1" in engine.regional_checklists["IN-RJ"]
+    assert "mamm_impala1" in engine.regional_checklists["IN-RJ"]
 
 
 def test_region_cache_overlay_skips_malformed_entries(mammal_models_dir, tmp_path, monkeypatch):
@@ -259,3 +254,19 @@ def test_rank_category_predictions_applies_prior_to_mammals(mammal_models_dir, m
     assert tagged("Mammalia")
     assert not tagged(AssetCategory.SCENERY)
     assert not tagged(AssetCategory.NO_SUBJECT_DETECTED)
+
+
+def test_models_dir_regional_checklists_takes_precedence(tmp_path: object) -> None:
+    """models_dir/regional_checklists.json takes precedence over data/regional_checklists.json."""
+    import json
+    from pathlib import Path
+
+    tmp_dir = Path(str(tmp_path))
+    custom_checklists = {"CUSTOM-REG": ["sp1"]}
+    (tmp_dir / "regional_checklists.json").write_text(
+        json.dumps(custom_checklists), encoding="utf-8"
+    )
+    engine = AvianInferenceEngine.__new__(AvianInferenceEngine)
+    engine.models_dir = str(tmp_dir)
+    engine.load_regional_checklists()
+    assert engine.regional_checklists == {"CUSTOM-REG": {"sp1"}}

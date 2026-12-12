@@ -5,8 +5,8 @@
 //! measured as library code.
 
 use avicull::cli::{
-    CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, LocationArgs, ModelsArgs, RelinkArgs,
-    RenderCatalogArgs, ReportArgs, ScanArgs,
+    ArchiveIoArgs, CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, LocationArgs,
+    ModelsArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
 };
 use avicull::manifest::ManifestDb;
 use avicull::types::{AssetBundle, BundleDecision, OrganizationMode, RoutingTier};
@@ -196,9 +196,11 @@ fn test_report_command_accepts_json_csv_and_table_formats() {
 
     for format in ["json", "csv", "table", "yaml"] {
         avicull::cli_runtime::run_command(Commands::Report(ReportArgs {
-            input: None,
-            output: None,
-            db: Some(db_path.clone()),
+            io: ArchiveIoArgs {
+                input: None,
+                output: None,
+                db: Some(db_path.clone()),
+            },
             run_id: Some(RUN_ID.to_string()),
             format: format.to_string(),
         }))
@@ -211,9 +213,11 @@ fn test_report_command_without_any_run_lists_empty_dataset() {
     let (_dir, db_path) = empty_manifest();
 
     avicull::cli_runtime::run_command(Commands::Report(ReportArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: None,
         format: "table".to_string(),
     }))
@@ -231,9 +235,11 @@ fn test_relink_command_rematerializes_hardlinks() {
     let source_inode = fs::metadata(&source).unwrap().ino();
 
     avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: Some(input),
-        output: Some(output.clone()),
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: Some(input),
+            output: Some(output.clone()),
+            db: Some(db_path),
+        },
         min_confidence: 0.65,
         run_id: None,
         verbose: true,
@@ -262,9 +268,11 @@ fn test_relink_and_clean_reject_manifest_without_runs() {
     );
 
     let relink = avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         min_confidence: 0.65,
         run_id: None,
         verbose: false,
@@ -273,9 +281,11 @@ fn test_relink_and_clean_reject_manifest_without_runs() {
     assert_eq!(relink_error.to_string(), expected);
 
     let clean = avicull::cli_runtime::run_command(Commands::Clean(CleanArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: None,
         verbose: false,
     }));
@@ -291,9 +301,11 @@ fn test_clean_command_removes_materialized_links() {
     let db_path = seed_manifest(&input, &output);
 
     avicull::cli_runtime::run_command(Commands::Relink(RelinkArgs {
-        input: Some(input),
-        output: Some(output.clone()),
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: Some(input),
+            output: Some(output.clone()),
+            db: Some(db_path.clone()),
+        },
         min_confidence: 0.65,
         run_id: Some(RUN_ID.to_string()),
         verbose: false,
@@ -309,9 +321,11 @@ fn test_clean_command_removes_materialized_links() {
     );
 
     avicull::cli_runtime::run_command(Commands::Clean(CleanArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         run_id: Some(RUN_ID.to_string()),
         verbose: false,
     }))
@@ -329,9 +343,11 @@ fn test_correct_command_requires_an_existing_manifest() {
     let missing_db = dir.path().join("absent").join("manifest.sqlite");
 
     let result = avicull::cli_runtime::run_command(Commands::Correct(CorrectArgs {
-        input: None,
-        output: None,
-        db: Some(missing_db),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(missing_db),
+        },
         file: "DSC_0001".to_string(),
         species: "Painted_Stork".to_string(),
         category: "Bird".to_string(),
@@ -353,9 +369,11 @@ fn test_location_command_requires_an_existing_manifest() {
     let missing_db = dir.path().join("absent").join("manifest.sqlite");
 
     let result = avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(missing_db),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(missing_db),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "34.1526, 77.5771".to_string(),
@@ -376,9 +394,11 @@ fn test_location_command_assigns_coordinates_and_rejects_unknown_bundle() {
     let (_dir, db_path) = empty_manifest();
 
     avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "34.1526, 77.5771".to_string(),
@@ -395,9 +415,11 @@ fn test_location_command_assigns_coordinates_and_rejects_unknown_bundle() {
     assert!((stored.longitude - 77.5771).abs() < 1e-4);
 
     let missing_bundle = avicull::cli_runtime::run_command(Commands::Location(LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
         dir: None,
         file: Some("no_such_bundle".to_string()),
         location: "34.1526, 77.5771".to_string(),
@@ -606,9 +628,11 @@ fn test_confirm_location_reports_the_applied_override() {
     let db_path = project_root.join("manifest.sqlite");
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     let args = LocationArgs {
-        input: None,
-        output: None,
-        db: Some(db_path.clone()),
+        io: ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path.clone()),
+        },
         dir: Some("Trip_A".to_string()),
         file: None,
         location: "27.16, 77.52".to_string(),
@@ -694,5 +718,127 @@ fn test_refresh_catalog_after_location_skips_missing_project_root() {
     assert_eq!(
         avicull::cli_runtime::refresh_catalog_after_location(&db, &absent),
         None
+    );
+}
+
+#[test]
+fn test_scan_command_with_no_output_does_not_create_birds_hierarchy() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("photos");
+    fs::create_dir_all(input.join("TripA")).unwrap();
+    fs::write(input.join("TripA/IMG_001.JPG"), b"fake jpeg").unwrap();
+
+    let cmd = avicull::cli::Commands::Scan(avicull::cli::ScanArgs {
+        input: input.clone(),
+        output: None,
+        locations_file: None,
+        default_lat: None,
+        default_lon: None,
+        verbose: false,
+    });
+    avicull::cli_runtime::run_command(cmd).expect("scan should succeed");
+
+    assert!(
+        !input.join("birds_hierarchy").exists(),
+        "read-only scan with output=None must not create <input>/birds_hierarchy"
+    );
+}
+
+#[test]
+fn test_location_command_reclassify_flag_triggers_reclassification() {
+    let dir = tempdir().unwrap();
+    let project_root = dir.path().join("photos");
+    let trip_dir = project_root.join("TripA");
+    fs::create_dir_all(&trip_dir).unwrap();
+    let photo = trip_dir.join("IMG_001.JPG");
+    fs::write(&photo, b"fake jpeg").unwrap();
+
+    let db_path = project_root.join(".avicull/manifest.db");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let bundle_b1 = AssetBundle {
+        bundle_id: "b1".to_string(),
+        source_inode: 1,
+        trip_folder_name: "TripA".to_string(),
+        original_stem: "IMG_001".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("TripA/IMG_001.JPG")),
+    };
+    let decision_b1 = decision_for("b1");
+    db.record_run("run-1", &project_root, &project_root, false, "{}")
+        .unwrap();
+    db.record_bundle("run-1", &bundle_b1, &decision_b1).unwrap();
+    drop(db);
+
+    let cmd = avicull::cli::Commands::Location(avicull::cli::LocationArgs {
+        io: avicull::cli::ArchiveIoArgs {
+            input: Some(project_root.clone()),
+            output: None,
+            db: Some(db_path),
+        },
+        dir: None,
+        file: Some("b1".to_string()),
+        location: "Keoladeo".to_string(),
+        reclassify: true,
+    });
+
+    // With reclassify=true and no python/model in test env, or if wired, it should attempt reclassification
+    // rather than silently ignoring `reclassify: true` and returning Ok(()).
+    let res = avicull::cli_runtime::run_command(cmd);
+    assert!(
+        res.is_err(),
+        "LocationArgs {{ reclassify: true }} must actually invoke reclassification (which fails here without ML models), not silently ignore the flag"
+    );
+}
+
+#[test]
+fn test_write_catalog_for_bundle_resolves_nested_root() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("archive");
+    let nested_dir = root.join("trip/sub1/sub2");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let photo = nested_dir.join("IMG.JPG");
+    fs::write(&photo, b"fake jpeg").unwrap();
+
+    let db_path = root.join("avicull_catalog_files/manifest.db");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let bundle = AssetBundle {
+        bundle_id: "b_nested".to_string(),
+        source_inode: 2,
+        trip_folder_name: "trip".to_string(),
+        original_stem: "IMG".to_string(),
+        primary_image: photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(std::path::PathBuf::from("trip/sub1/sub2/IMG.JPG")),
+    };
+    let decision = decision_for("b_nested");
+    db.record_run("run-1", &root, &root, false, "{}").unwrap();
+    db.record_bundle("run-1", &bundle, &decision).unwrap();
+    drop(db);
+
+    let cmd = avicull::cli::Commands::Location(avicull::cli::LocationArgs {
+        io: avicull::cli::ArchiveIoArgs {
+            input: None,
+            output: None,
+            db: Some(db_path),
+        },
+        dir: None,
+        file: Some("b_nested".to_string()),
+        location: "Keoladeo".to_string(),
+        reclassify: false,
+    });
+    avicull::cli_runtime::run_command(cmd).expect("location update should succeed");
+
+    assert!(
+        root.join("catalog.html").exists(),
+        "nested bundle <root>/trip/sub1/sub2/IMG.JPG must resolve catalog refresh to <root>/catalog.html"
     );
 }

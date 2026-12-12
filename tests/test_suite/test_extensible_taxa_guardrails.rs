@@ -772,18 +772,46 @@ fn test_guardrail_never_fallback_to_bird_on_unknown_or_botanical_slugs() {
     );
 }
 
+/// Concatenates all db submodule sources (post-modularization replacement for `src/db.rs`).
+fn read_db_sources() -> String {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let db_dir = manifest_dir.join("src/db");
+    let mut out = String::new();
+    for entry in std::fs::read_dir(&db_dir).expect("src/db dir").flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            out.push_str(&std::fs::read_to_string(&path).expect("read db submodule"));
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Concatenates all catalog/template sources (post-modularization replacement for `src/catalog/template.rs`).
+fn read_template_sources() -> String {
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = manifest_dir.join("src/catalog/template");
+    let mut out = String::new();
+    for file in ["mod.rs", "markup.rs", "app.ts", "app.js", "styles.css"] {
+        out.push_str(
+            &std::fs::read_to_string(dir.join(file))
+                .unwrap_or_else(|e| panic!("read catalog/template/{file}: {e}")),
+        );
+        out.push('\n');
+    }
+    out
+}
+
 #[test]
 fn test_guardrail_sqlite_schema_no_default_bird() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let db_src =
-        std::fs::read_to_string(manifest_dir.join("src/db.rs")).expect("src/db.rs must exist");
+    let db_src = read_db_sources();
 
     // Guardrail: No SQLite table definition or ALTER TABLE in src/db.rs should default category to 'Bird'
     for (line_idx, line) in db_src.lines().enumerate() {
         let upper = line.to_uppercase();
         if upper.contains("DEFAULT 'BIRD'") || upper.contains("DEFAULT \"BIRD\"") {
             panic!(
-                "src/db.rs line {} violates architectural invariant by specifying DEFAULT 'Bird' in SQL:\n{}",
+                "src/db/ line {} violates architectural invariant by specifying DEFAULT 'Bird' in SQL:\n{}",
                 line_idx + 1,
                 line.trim()
             );
@@ -835,15 +863,13 @@ fn test_guardrail_sqlite_schema_no_default_bird() {
 
 #[test]
 fn test_guardrail_catalog_template_no_bird_fallback() {
-    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let template_src = std::fs::read_to_string(manifest_dir.join("src/catalog/template.rs"))
-        .expect("src/catalog/template.rs must exist");
+    let template_src = read_template_sources();
 
     // Guardrail: Client-side JS templates must never fall back to 'Bird'
     for (line_idx, line) in template_src.lines().enumerate() {
         if line.contains("|| 'Bird'") || line.contains("|| \"Bird\"") {
             panic!(
-                "src/catalog/template.rs line {} violates architectural invariant by falling back to 'Bird':\n{}",
+                "src/catalog/template/ line {} violates architectural invariant by falling back to 'Bird':\n{}",
                 line_idx + 1,
                 line.trim()
             );
@@ -1008,9 +1034,7 @@ fn test_ebird_taxonomy_comprehensive_global_coverage() {
 
 #[test]
 fn test_guardrail_catalog_template_defines_frozen_enums() {
-    let template_src = std::fs::read_to_string("src/catalog/template.rs")
-        .or_else(|_| std::fs::read_to_string("../src/catalog/template.rs"))
-        .expect("Must read src/catalog/template.rs");
+    let template_src = read_template_sources();
 
     assert!(
         template_src.contains("const AssetCategory = Object.freeze"),
@@ -1028,9 +1052,7 @@ fn test_guardrail_catalog_template_defines_frozen_enums() {
 
 #[test]
 fn test_guardrail_catalog_template_resolve_target_category_never_defaults_to_bird() {
-    let template_src = std::fs::read_to_string("src/catalog/template.rs")
-        .or_else(|_| std::fs::read_to_string("../src/catalog/template.rs"))
-        .expect("Must read src/catalog/template.rs");
+    let template_src = read_template_sources();
 
     assert!(
         !template_src.contains("if (fallbackCategory === AssetCategory.NO_SUBJECT_DETECTED || !fallbackCategory) return AssetCategory.BIRD;"),

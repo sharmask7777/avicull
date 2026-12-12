@@ -88,6 +88,22 @@ def parse_inat_dwca(dwca_path: Path) -> list[dict[str, object]]:
     return records
 
 
+def download_file(url: str, dest: Path, timeout: float = 30.0) -> None:
+    """Download ``url`` atomically to ``dest`` with a timeout and User-Agent header."""
+    import os
+    import shutil
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "avicull/1.0"})
+    with (
+        urllib.request.urlopen(req, timeout=timeout) as resp,
+        tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as tmp,
+    ):
+        tmp_path = Path(tmp.name)
+        shutil.copyfileobj(resp, tmp)
+    os.replace(tmp_path, dest)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build iNaturalist vertebrate taxonomy JSON.")
     parser.add_argument(
@@ -103,7 +119,7 @@ def main() -> None:
         dwca_path = Path(tempfile.gettempdir()) / "inaturalist-taxonomy.dwca.zip"
         if not dwca_path.exists():
             logging.info("Downloading %s...", INAT_DWCA_URL)
-            urllib.request.urlretrieve(INAT_DWCA_URL, dwca_path)
+            download_file(INAT_DWCA_URL, dwca_path)
 
     logging.info("Parsing %s...", dwca_path)
     records = parse_inat_dwca(dwca_path)

@@ -148,3 +148,56 @@ async fn test_dav_fs_metadata_and_read_dir() {
         FsError::Forbidden
     );
 }
+
+#[tokio::test]
+async fn test_virtual_dav_file_seek_and_read_bytes_slice() {
+    let tmp = tempdir().unwrap();
+    std::fs::write(tmp.path().join("photo.jpg"), b"0123456789ABCDEF").unwrap();
+    let backend = Arc::new(OpenDalBackend::from_fs_path(tmp.path()).unwrap());
+
+    let mut tree = TaxonomicTree::new();
+    let entry = VirtualAssetEntry {
+        order: "Passeriformes",
+        family: "Turdidae",
+        species_slug: "Turdus_migratorius",
+        common_name: "American Robin",
+        filename: "photo.jpg",
+        source_uri: "photo.jpg",
+        size_bytes: 16,
+    };
+    tree.insert(&entry);
+    let fs = AvicullDavFs::new(Arc::new(tree), backend);
+
+    let file_path =
+        DavPath::new("/Aves/Passeriformes/Turdidae/Turdus_migratorius/photo.jpg").unwrap();
+    let mut file = fs
+        .open(&file_path, dav_server::fs::OpenOptions::default())
+        .await
+        .unwrap();
+
+    let pos = file.seek(std::io::SeekFrom::Start(4)).await.unwrap();
+    assert_eq!(pos, 4);
+    let chunk = file.read_bytes(4).await.unwrap();
+    assert_eq!(chunk.as_ref(), b"4567");
+}
+
+#[tokio::test]
+async fn test_catalog_html_metadata_len_matches_read_bytes() {
+    let tmp = tempdir().unwrap();
+    let backend = Arc::new(OpenDalBackend::from_fs_path(tmp.path()).unwrap());
+    let tree = Arc::new(TaxonomicTree::new());
+    let fs = AvicullDavFs::new(tree, backend);
+
+    let cat_path = DavPath::new("/catalog.html").unwrap();
+    let meta = fs.metadata(&cat_path).await.unwrap();
+    let mut file = fs
+        .open(&cat_path, dav_server::fs::OpenOptions::default())
+        .await
+        .unwrap();
+    let read_back = file.read_bytes(1024).await.unwrap();
+    assert_eq!(
+        meta.len(),
+        read_back.len() as u64,
+        "/catalog.html metadata().len() must equal read_bytes().len()"
+    );
+}

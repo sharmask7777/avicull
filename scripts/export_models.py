@@ -12,7 +12,6 @@ Managed via `uv`. Exports:
 """
 
 import argparse
-import hashlib
 import json
 import os
 import struct
@@ -108,64 +107,74 @@ DEFAULT_TAXONOMY = [
         "common_name": "Painted Stork",
         "folder_slug": "Painted_Stork",
         "scientific_name": "Mycteria leucocephala",
+        "category": "Bird",
     },
     {
-        "taxon_id": "sttswa1",
+        "taxon_id": "sttswa2",
         "common_name": "Streak-throated Swallow",
         "folder_slug": "Streak-throated_Swallow",
         "scientific_name": "Petrochelidon fluvicola",
+        "category": "Bird",
     },
     {
         "taxon_id": "blrwar1",
         "common_name": "Blyth's Reed Warbler",
         "folder_slug": "Blyths_Reed_Warbler",
         "scientific_name": "Acrocephalus dumetorum",
+        "category": "Bird",
     },
     {
-        "taxon_id": "whbkin1",
+        "taxon_id": "whtkin2",
         "common_name": "White-throated Kingfisher",
         "folder_slug": "White-throated_Kingfisher",
         "scientific_name": "Halcyon smyrnensis",
+        "category": "Bird",
     },
     {
         "taxon_id": "colkin1",
         "common_name": "Collared Kingfisher",
         "folder_slug": "Collared_Kingfisher",
         "scientific_name": "Todiramphus chloris",
+        "category": "Bird",
     },
     {
-        "taxon_id": "blhgul1",
+        "taxon_id": "bkhgul",
         "common_name": "Black-headed Gull",
         "folder_slug": "Black-headed_Gull",
         "scientific_name": "Chroicocephalus ridibundus",
+        "category": "Bird",
     },
     {
-        "taxon_id": "barheg1",
+        "taxon_id": "bahgoo",
         "common_name": "Bar-headed Goose",
         "folder_slug": "Bar-headed_Goose",
         "scientific_name": "Anser indicus",
+        "category": "Bird",
     },
     {
-        "taxon_id": "bkncra1",
+        "taxon_id": "blncra1",
         "common_name": "Black-necked Crane",
         "folder_slug": "Black-necked_Crane",
         "scientific_name": "Grus nigricollis",
+        "category": "Bird",
     },
     {
-        "taxon_id": "tibsnow1",
+        "taxon_id": "tibsno1",
         "common_name": "Tibetan Snowcock",
         "folder_slug": "Tibetan_Snowcock",
         "scientific_name": "Tetraogallus tibetanus",
+        "category": "Bird",
     },
 ]
 
 
 def compute_sha256(filepath: str) -> str:
-    h = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest()
+    """SHA-256 of a file; delegates to ``scripts._shared.compute_sha256``."""
+    from pathlib import Path as _Path
+
+    from scripts._shared import compute_sha256 as _shared_compute_sha256
+
+    return _shared_compute_sha256(_Path(filepath))
 
 
 def write_safetensors(

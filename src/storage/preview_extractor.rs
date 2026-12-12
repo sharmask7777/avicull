@@ -215,3 +215,201 @@ impl<B: RemoteObjectBackend> PreviewExtractor<B> {
         Ok((preview_offset, preview_length, subifd_offset))
     }
 }
+
+/// Extracts embedded full-size JPEG preview bytes from a RAW byte slice.
+///
+/// Uses checked arithmetic to parse TIFF/CR2 IFD0 `StripOffsets`/`StripByteCounts`
+/// and falls back to scanning for embedded `0xFFD8..0xFFD9` JPEG streams.
+#[must_use]
+pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
+    let len = raw_bytes.len();
+    if len < 4 {
+        return None;
+    }
+
+    if len >= 32 && (raw_bytes.starts_with(b"II\x2a\x00") || raw_bytes.starts_with(b"MM\x00\x2a")) {
+        let is_le = raw_bytes[0] == b'I';
+        let read_u16 = |buf: &[u8]| -> u16 {
+            if is_le {
+                u16::from_le_bytes([buf[0], buf[1]])
+            } else {
+                u16::from_be_bytes([buf[0], buf[1]])
+            }
+        };
+        let read_u32 = |buf: &[u8]| -> u32 {
+            if is_le {
+                u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
+            } else {
+                u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]])
+            }
+        };
+
+        let ifd0_offset = read_u32(&raw_bytes[4..8]) as usize;
+        if let Some(end_count) = ifd0_offset.checked_add(2) {
+            if end_count <= len {
+                let entry_count = read_u16(&raw_bytes[ifd0_offset..end_count]) as usize;
+                let mut strip_offset: Option<usize> = None;
+                let mut strip_len: Option<usize> = None;
+                for idx in 0..entry_count {
+                    let Some(entry_off) = end_count.checked_add(idx.saturating_mul(12)) else {
+                        break;
+                    };
+                    let Some(entry_end) = entry_off.checked_add(12) else {
+                        break;
+                    };
+                    if entry_end > len {
+                        break;
+                    }
+                    let tag = read_u16(&raw_bytes[entry_off..entry_off + 2]);
+                    let val = read_u32(&raw_bytes[entry_off + 8..entry_off + 12]) as usize;
+                    if tag == 0x0111 {
+                        strip_offset = Some(val);
+                    } else if tag == 0x0117 {
+                        strip_len = Some(val);
+                    }
+                }
+                if let (Some(off), Some(slen)) = (strip_offset, strip_len) {
+                    if let Some(end) = off.checked_add(slen) {
+                        if end <= len
+                            && slen >= 4
+                            && raw_bytes[off] == 0xFF
+                            && raw_bytes[off + 1] == 0xD8
+                        {
+                            return Some(raw_bytes[off..end].to_vec());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut largest: Option<Vec<u8>> = None;
+    let mut max_len = 0usize;
+    let parse_jpeg_end = |start: usize| -> Option<usize> {
+        let mut pos = start.checked_add(2)?;
+        let mut has_standard_sof = false;
+        while pos.checked_add(1)? < len {
+            if raw_bytes[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            let marker = raw_bytes[pos + 1];
+            if marker == 0xD9 {
+                return if has_standard_sof {
+                    pos.checked_add(2)
+                } else {
+                    None
+                };
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                pos += 2;
+                continue;
+            }
+            if matches!(marker, 0xC0..=0xC2) {
+                has_standard_sof = true;
+            }
+            if marker == 0xDA {
+                let mut scan = pos.checked_add(2)?;
+                while scan.checked_add(1)? < len {
+                    if raw_bytes[scan] == 0xFF && raw_bytes[scan + 1] == 0xD9 {
+                        return if has_standard_sof {
+                            scan.checked_add(2)
+                        } else {
+                            None
+                        };
+                    }
+                    scan += 1;
+                }
+                return None;
+            }
+            if pos.checked_add(3)? >= len {
+                return None;
+            }
+            let seg_len = u16::from_be_bytes([raw_bytes[pos + 2], raw_bytes[pos + 3]]) as usize;
+            if seg_len < 2 {
+                return None;
+            }
+            pos = pos.checked_add(2)?.checked_add(seg_len)?;
+        }
+        None
+    };
+
+    // Lenient variant: identical walk, but EOI accepted without SOF.
+    let parse_jpeg_end_lenient = |start: usize| -> Option<usize> {
+        let mut pos = start.checked_add(2)?;
+        while pos.checked_add(1)? < len {
+            if raw_bytes[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            let marker = raw_bytes[pos + 1];
+            if marker == 0xD9 {
+                return pos.checked_add(2);
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                pos += 2;
+                continue;
+            }
+            if marker == 0xDA {
+                let mut scan = pos.checked_add(2)?;
+                while scan.checked_add(1)? < len {
+                    if raw_bytes[scan] == 0xFF && raw_bytes[scan + 1] == 0xD9 {
+                        return scan.checked_add(2);
+                    }
+                    scan += 1;
+                }
+                return None;
+            }
+            if pos.checked_add(3)? >= len {
+                return None;
+            }
+            let seg_len = u16::from_be_bytes([raw_bytes[pos + 2], raw_bytes[pos + 3]]) as usize;
+            if seg_len < 2 {
+                return None;
+            }
+            pos = pos.checked_add(2)?.checked_add(seg_len)?;
+        }
+        None
+    };
+
+    let mut i = 0;
+    while i + 3 < len {
+        if raw_bytes[i] == 0xFF && raw_bytes[i + 1] == 0xD8 {
+            if let Some(end) = parse_jpeg_end(i) {
+                let stream_len = end - i;
+                if stream_len > max_len {
+                    max_len = stream_len;
+                    largest = Some(raw_bytes[i..end].to_vec());
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    if largest.is_some() {
+        return largest;
+    }
+    // Fallback: no SOF-bearing preview found (synthetic/truncated embeds and
+    // the catalog RAW-extraction tests). Accept the largest SOI..EOI span
+    // whose segment lengths parse cleanly.
+    let mut fallback: Option<Vec<u8>> = None;
+    let mut fallback_len = 0usize;
+    let mut i = 0;
+    while i + 3 < len {
+        if raw_bytes[i] == 0xFF && raw_bytes[i + 1] == 0xD8 {
+            if let Some(end) = parse_jpeg_end_lenient(i) {
+                let stream_len = end - i;
+                if stream_len > fallback_len {
+                    fallback_len = stream_len;
+                    fallback = Some(raw_bytes[i..end].to_vec());
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    fallback
+}

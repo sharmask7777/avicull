@@ -1,3 +1,7 @@
+//! # Integration Test: Test Classification Db
+//!
+//! Classification persistence in the SQLite manifest.
+
 use avicull::db::ManifestDb;
 use avicull::types::{AssetBundle, AssetCategory, BundleDecision, Classification, RoutingTier};
 use std::path::{Path, PathBuf};

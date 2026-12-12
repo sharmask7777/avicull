@@ -335,7 +335,7 @@ impl HelpTopic {
                    --min-detect <FLOAT>     YOLO11 bird detection floor (default: 0.25)\n\
                    --burst-window-ms <MS>   Time window for burst clustering in milliseconds (default: 3000)\n\
                    --force                  Re-run neural network inference even if photos were previously classified\n\
-                   --reclassify             Force full neural re-detection and re-classification from scratch across the entire archive\n\
+                   --reclassify             Re-evaluate cached bundles (preserves human-reviewed user overrides)\n\
                    --no-prompt              Run non-interactively without prompting\n\n\
                  Run 'avicull help <TOPIC>' for deep dives on:\n\
                    quickstart, organize, scan, invariants, models, update, mount, catalog\n"
@@ -397,7 +397,7 @@ pub fn render_help(topic: Option<HelpTopic>) -> String {
     if chosen != HelpTopic::All {
         out.push_str("-----------------------------------------------------------------------\n");
         out.push_str(
-            "Available topics: quickstart, organize, scan, invariants, models, update, mount, catalog, all\n",
+            "Available topics: quickstart, organize, reclassify, scan, invariants, models, update, mount, unmount, create-mock-dataset, catalog, all\n",
         );
         out.push_str("Run 'avicull help <TOPIC>' to view a specific guide.\n\n");
     }

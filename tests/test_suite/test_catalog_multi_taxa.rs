@@ -1,3 +1,7 @@
+//! # Integration Test: Test Catalog Multi Taxa
+//!
+//! Multi-taxa catalog categories, badges, and correction commands.
+
 use avicull::catalog::{generate_html_catalog, CatalogItem};
 use avicull::types::{AssetCategory, OrganizationMode, RoutingTier};
 use std::fs;

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Cli Create Mock Dataset
+//!
+//! `create-mini-dataset` CLI command end-to-end.
+
 use clap::Parser;
 
 #[test]

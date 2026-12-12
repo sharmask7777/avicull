@@ -16,7 +16,7 @@ use crate::catalog::{
 use crate::db::ManifestDb;
 use crate::organizer::run_organize;
 use crate::types::OrganizationMode;
-use crate::types::{OrganizeAllArgs, OrganizeArgs};
+use crate::types::{OrganizeAllConfig, OrganizeConfig};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,7 +70,7 @@ pub fn discover_child_directories(input_dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(dirs)
 }
 
-/// Constructs child [`OrganizeArgs`] for an immediate subdirectory.
+/// Constructs child [`OrganizeConfig`] for an immediate subdirectory.
 ///
 /// Forwards options from the parent batch invocation while targeting `child_dir` as input.
 ///
@@ -79,15 +79,19 @@ pub fn discover_child_directories(input_dir: &Path) -> Result<Vec<PathBuf>> {
 /// * `args` - Batch runner configuration arguments.
 ///
 /// # Returns
-/// An [`OrganizeArgs`] instance customized for the child directory.
+/// An [`OrganizeConfig`] instance customized for the child directory.
 #[must_use]
-pub fn build_child_organize_args(child_dir: &Path, args: &OrganizeAllArgs) -> OrganizeArgs {
+pub fn build_child_organize_args<'a>(
+    child_dir: &Path,
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+) -> OrganizeConfig {
+    let args = args.into();
     let child_output = args
         .output
         .as_ref()
         .map(|out_root| out_root.join(child_dir.file_name().unwrap_or_default()));
 
-    OrganizeArgs {
+    OrganizeConfig {
         input: child_dir.to_path_buf(),
         output: child_output,
         dry_run: false,
@@ -114,16 +118,19 @@ pub fn build_child_organize_args(child_dir: &Path, args: &OrganizeAllArgs) -> Or
     }
 }
 
-/// Constructs parent rollup [`OrganizeArgs`] for the root directory.
+/// Constructs parent rollup [`OrganizeConfig`] for the root directory.
 ///
 /// # Arguments
 /// * `args` - Batch runner configuration arguments.
 ///
 /// # Returns
-/// An [`OrganizeArgs`] instance targeting the root directory for rollup catalog generation.
+/// An [`OrganizeConfig`] instance targeting the root directory for rollup catalog generation.
 #[must_use]
-pub fn build_parent_organize_args(args: &OrganizeAllArgs) -> OrganizeArgs {
-    OrganizeArgs {
+pub fn build_parent_organize_args<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+) -> OrganizeConfig {
+    let args = args.into();
+    OrganizeConfig {
         input: args.input.clone(),
         output: args.output.clone(),
         dry_run: false,
@@ -167,7 +174,11 @@ pub fn build_parent_organize_args(args: &OrganizeAllArgs) -> OrganizeArgs {
 ///
 /// # Errors
 /// Returns error if directory traversal fails or all child directories fail to organize.
-pub fn run_organize_all(args: &OrganizeAllArgs) -> Result<()> {
+pub fn run_organize_all<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+) -> Result<()> {
+    let args = args.into();
+    let args = args.as_ref();
     println!("== avicull organize-all ==");
     if let Some(t) = args.threads {
         rayon::ThreadPoolBuilder::new()
@@ -208,7 +219,12 @@ pub fn run_organize_all(args: &OrganizeAllArgs) -> Result<()> {
             );
         }
 
-        if !args.force && !args.view_only {
+        if !args.force
+            && !args.view_only
+            && !args.update_region_cache
+            && args.mode == crate::types::OrganizationMode::InPlace
+            && args.output.is_none()
+        {
             match crate::scanner::probe::probe_directory_change_status(child_dir) {
                 Ok(crate::scanner::probe::DirectoryProbeResult::UpToDate) => {
                     println!(
@@ -303,7 +319,12 @@ pub fn run_organize_all(args: &OrganizeAllArgs) -> Result<()> {
 ///
 /// # Errors
 /// Returns an error if filesystem operations or database queries fail.
-pub fn run_parent_rollup(args: &OrganizeAllArgs, child_dirs: &[PathBuf]) -> Result<()> {
+pub fn run_parent_rollup<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+    child_dirs: &[PathBuf],
+) -> Result<()> {
+    let args = args.into();
+    let args = args.as_ref();
     let operating_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
         args.output
             .clone()

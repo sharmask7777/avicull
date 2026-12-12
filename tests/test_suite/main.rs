@@ -20,6 +20,8 @@
     clippy::redundant_clone
 )]
 
+pub mod common;
+
 mod test_architecture_contracts;
 mod test_burst;
 mod test_catalog;
@@ -49,6 +51,7 @@ mod test_delta_catalog_thumbnail_cache;
 mod test_detector;
 mod test_diversity_classification;
 mod test_dual_thumbnails;
+mod test_e2e_fixture_generation;
 mod test_e2e_location_workflow;
 mod test_e2e_mock_pipeline;
 mod test_extensible_taxa_guardrails;
@@ -79,6 +82,7 @@ mod test_regional_prior;
 mod test_remote_cache;
 mod test_remote_opendal;
 mod test_render_catalog_cli;
+mod test_rust_python_contracts;
 mod test_scanner;
 mod test_spec_conformance;
 mod test_standalone_inference_resolution;

@@ -13,6 +13,9 @@ pub struct LocalVolumeBackend;
 
 impl LocalVolumeBackend {
     /// Creates a new local volume storage backend.
+    ///
+    /// # Returns
+    /// A stateless [`LocalVolumeBackend`] instance.
     pub fn new() -> Self {
         Self
     }
@@ -30,8 +33,7 @@ impl StorageBackend for LocalVolumeBackend {
         #[cfg(target_os = "macos")]
         {
             use std::os::darwin::fs::MetadataExt;
-            const SF_DATALESS: u32 = 0x4000_0000;
-            let is_dataless = (meta.st_flags() & SF_DATALESS) != 0;
+            let is_dataless = (meta.st_flags() & crate::types::SF_DATALESS) != 0;
             Ok(FileLocality {
                 is_dataless,
                 pre_existing_local: !is_dataless,

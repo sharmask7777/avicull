@@ -65,7 +65,7 @@ impl DiskPreviewCache {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&path, &bytes);
+        let _ = crate::types::write_file_atomically(&path, &bytes);
 
         Ok(bytes)
     }

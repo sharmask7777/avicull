@@ -1,15 +1,11 @@
 import json
 import os
-import sys
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.export_models import (
     ExportConfig,
@@ -161,6 +157,28 @@ class TestExportModels(unittest.TestCase):
                 finally:
                     if os.path.exists("yolo11m.onnx"):
                         os.remove("yolo11m.onnx")
+
+    def test_default_taxonomy_matches_canonical_taxonomy(self) -> None:
+        """DEFAULT_TAXONOMY IDs and categories must match data/taxonomy.json."""
+        import json
+        from pathlib import Path
+
+        from scripts.export_models import DEFAULT_TAXONOMY
+
+        root = Path(__file__).resolve().parent.parent
+        canonical = json.loads((root / "data" / "taxonomy.json").read_text(encoding="utf-8"))
+        by_id = {entry["taxon_id"]: entry for entry in canonical}
+
+        for item in DEFAULT_TAXONOMY:
+            self.assertIn("category", item, f"Missing 'category' in DEFAULT_TAXONOMY item: {item}")
+            tid = item["taxon_id"]
+            self.assertIn(tid, by_id, f"Stale/unknown taxon id {tid!r} in DEFAULT_TAXONOMY")
+            self.assertEqual(item["category"], by_id[tid].get("category"))
+            self.assertEqual(item["scientific_name"], by_id[tid].get("scientific_name"))
+
+        models_tax = root / "models" / "taxonomy.json"
+        if models_tax.exists():
+            self.assertEqual(canonical, json.loads(models_tax.read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":

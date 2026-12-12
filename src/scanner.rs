@@ -48,6 +48,9 @@ const SIDECAR_EXTS: &[&str] = &["xmp", "dop", "pp3", "acr", "on1"];
 
 /// Validates that input and output directories are on the same filesystem volume
 /// and neither path is an ancestor/nested within the other.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<()> {
     if !input.exists() {
         return Err(anyhow!(
@@ -79,17 +82,28 @@ pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<(
         ));
     }
 
-    if !output.exists() {
-        fs::create_dir_all(output)
-            .with_context(|| format!("Failed to create output directory: {}", output.display()))?;
-    }
-
     let can_input = input
         .canonicalize()
         .with_context(|| format!("Failed to canonicalize input path: {}", input.display()))?;
-    let can_output = output
-        .canonicalize()
-        .with_context(|| format!("Failed to canonicalize output path: {}", output.display()))?;
+    let can_output = if output.exists() {
+        output
+            .canonicalize()
+            .with_context(|| format!("Failed to canonicalize output path: {}", output.display()))?
+    } else if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if parent.exists() {
+            let can_parent = parent.canonicalize().with_context(|| {
+                format!("Failed to canonicalize output parent: {}", parent.display())
+            })?;
+            match output.file_name() {
+                Some(name) => can_parent.join(name),
+                None => can_parent,
+            }
+        } else {
+            output.to_path_buf()
+        }
+    } else {
+        output.to_path_buf()
+    };
 
     // Disjointness check:
     // Output cannot be identical to input, and input cannot be nested inside output
@@ -111,7 +125,10 @@ pub fn validate_volume_and_disjointness(input: &Path, output: &Path) -> Result<(
     // Volume (st_dev) check
     let in_meta = fs::metadata(&can_input)
         .with_context(|| format!("Failed to stat input directory: {}", can_input.display()))?;
-    let out_meta = fs::metadata(&can_output)
+    let stat_target = std::iter::successors(Some(can_output.as_path()), |p| p.parent())
+        .find(|p| p.exists())
+        .unwrap_or(can_output.as_path());
+    let out_meta = fs::metadata(stat_target)
         .with_context(|| format!("Failed to stat output directory: {}", can_output.display()))?;
 
     if in_meta.dev() != out_meta.dev() {
@@ -197,6 +214,9 @@ struct GroupAcc {
 }
 
 /// Scans the input tree recursively and groups related photo and sidecar files into `AssetBundle`s.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn scan_input_tree(input_dir: &Path) -> Result<Vec<AssetBundle>> {
     scan_input_tree_with_skip(input_dir, None)
 }
@@ -209,6 +229,7 @@ pub fn scan_input_tree(input_dir: &Path) -> Result<Vec<AssetBundle>> {
 /// - `@eaDir` (Synology NAS indexing metadata)
 /// - Directories ending with `.photoslibrary` (Apple Photos packages)
 /// - `avicull_catalog_files` (unhidden catalog assets directory)
+/// - `.avicull` (legacy hidden catalog assets directory)
 #[must_use]
 pub fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.')
@@ -216,10 +237,14 @@ pub fn should_skip_dir(name: &str) -> bool {
         || name == "birds_hierarchy"
         || name.ends_with(".photoslibrary")
         || name == crate::types::CATALOG_FILES_DIR
+        || name == crate::types::LEGACY_CATALOG_FILES_DIR
 }
 
 /// Recursively traverses input directory, skipping hidden directories, `avicull_catalog_files`, legacy `.avicull`,
 /// `birds_hierarchy`, `*.photoslibrary`, and any designated output skip directory.
+///
+/// # Errors
+/// Returns an error if the input tree cannot be traversed or does not exist.
 pub fn scan_input_tree_with_skip(
     input_dir: &Path,
     skip_dir: Option<&Path>,
@@ -366,176 +391,22 @@ pub fn scan_input_tree_with_skip(
     Ok(bundles)
 }
 
-/// Scans raw bytes for embedded JPEG preview markers `0xFFD8`..`0xFFD9`
 /// Extracts embedded full-size JPEG preview bytes from a RAW file.
-/// Parses JPEG segment markers and lengths (skipping APP1 EXIF thumbnails)
+///
+/// Scans raw bytes for embedded JPEG preview markers `0xFFD8`..`0xFFD9`,
+/// parses JPEG segment markers and lengths (skipping APP1 EXIF thumbnails),
 /// and returns the largest complete preview stream found.
 pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
-    let len = raw_bytes.len();
-    if len < 4 {
-        return None;
-    }
-
-    // Fast-path: Check Canon CR2 / TIFF container header (II or MM)
-    // In Canon RAW files, IFD0 contains the exact offset and byte count of the full-resolution
-    // embedded JPEG preview via StripOffsets (0x0111) and StripByteCounts (0x0117).
-    if len >= 32 && (raw_bytes.starts_with(b"II\x2a\x00") || raw_bytes.starts_with(b"MM\x00\x2a")) {
-        let is_le = raw_bytes[0] == b'I';
-        let read_u16 = |buf: &[u8]| -> u16 {
-            if is_le {
-                u16::from_le_bytes([buf[0], buf[1]])
-            } else {
-                u16::from_be_bytes([buf[0], buf[1]])
-            }
-        };
-        let read_u32 = |buf: &[u8]| -> u32 {
-            if is_le {
-                u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]])
-            } else {
-                u32::from_be_bytes([buf[0], buf[1], buf[2], buf[3]])
-            }
-        };
-
-        let ifd0_offset = read_u32(&raw_bytes[4..8]) as usize;
-        if ifd0_offset + 2 <= len {
-            let num_entries = read_u16(&raw_bytes[ifd0_offset..ifd0_offset + 2]) as usize;
-            let mut strip_offset: Option<usize> = None;
-            let mut strip_byte_counts: Option<usize> = None;
-
-            let mut entry_pos = ifd0_offset + 2;
-            for _ in 0..num_entries {
-                if entry_pos + 12 > len {
-                    break;
-                }
-                let tag = read_u16(&raw_bytes[entry_pos..entry_pos + 2]);
-                let val_slice = &raw_bytes[entry_pos + 8..entry_pos + 12];
-                if tag == 0x0111 {
-                    strip_offset = Some(read_u32(val_slice) as usize);
-                } else if tag == 0x0117 {
-                    strip_byte_counts = Some(read_u32(val_slice) as usize);
-                }
-                entry_pos += 12;
-            }
-
-            if let (Some(off), Some(count)) = (strip_offset, strip_byte_counts) {
-                if off + count <= len && count > 4 {
-                    let candidate = &raw_bytes[off..off + count];
-                    if candidate.starts_with(&[0xFF, 0xD8]) && candidate.ends_with(&[0xFF, 0xD9]) {
-                        return Some(candidate.to_vec());
-                    }
-                }
-            }
-        }
-    }
-
-    let mut largest: Option<Vec<u8>> = None;
-    let mut max_len = 0;
-
-    // Helper to find the end of a valid JPEG starting at an SOI offset
-    let parse_jpeg_end = |start: usize| -> Option<usize> {
-        if start + 2 >= len || raw_bytes[start] != 0xFF || raw_bytes[start + 1] != 0xD8 {
-            return None;
-        }
-
-        let mut pos = start + 2;
-        while pos + 1 < len {
-            // Find next marker prefix 0xFF
-            if raw_bytes[pos] != 0xFF {
-                pos += 1;
-                continue;
-            }
-
-            // Skip consecutive 0xFF fill bytes
-            while pos + 1 < len && raw_bytes[pos + 1] == 0xFF {
-                pos += 1;
-            }
-            if pos + 1 >= len {
-                break;
-            }
-
-            let marker = raw_bytes[pos + 1];
-
-            // EOI: End of Image
-            if marker == 0xD9 {
-                return Some(pos + 2);
-            }
-
-            // Standalone markers without payload
-            if marker == 0xD8 || (0xD0..=0xD7).contains(&marker) || marker == 0x00 {
-                pos += 2;
-                continue;
-            }
-
-            // Reject lossless / RAW sensor JPEG streams with lossless frame markers (SOF3 / 0xC3)
-            if marker == 0xC3 {
-                return None;
-            }
-
-            // Start of Scan (SOS): scan data follows until EOI
-            if marker == 0xDA {
-                if pos + 3 >= len {
-                    break;
-                }
-                let sos_len = ((raw_bytes[pos + 2] as usize) << 8) | (raw_bytes[pos + 3] as usize);
-                if sos_len < 2 || pos + 2 + sos_len > len {
-                    break;
-                }
-                pos += 2 + sos_len;
-
-                // Scan entropy-coded data until EOI (0xFF, 0xD9)
-                while pos + 1 < len {
-                    if raw_bytes[pos] == 0xFF {
-                        let m = raw_bytes[pos + 1];
-                        if m == 0xD9 {
-                            return Some(pos + 2);
-                        } else if m != 0x00 && !(0xD0..=0xD7).contains(&m) {
-                            // Marker in scan data
-                            break;
-                        }
-                    }
-                    pos += 1;
-                }
-                continue;
-            }
-
-            // Segment with 16-bit big-endian length
-            if pos + 3 >= len {
-                break;
-            }
-            let seg_len = ((raw_bytes[pos + 2] as usize) << 8) | (raw_bytes[pos + 3] as usize);
-            if seg_len < 2 || pos + 2 + seg_len > len {
-                break;
-            }
-            pos += 2 + seg_len;
-        }
-
-        None
-    };
-
-    // Scan for SOI markers (0xFF, 0xD8) and parse their extent
-    let mut i = 0;
-    while i + 3 < len {
-        if raw_bytes[i] == 0xFF && raw_bytes[i + 1] == 0xD8 {
-            if let Some(end) = parse_jpeg_end(i) {
-                let stream_len = end - i;
-                if stream_len > max_len {
-                    max_len = stream_len;
-                    largest = Some(raw_bytes[i..end].to_vec());
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-
-    largest
+    crate::storage::preview_extractor::extract_embedded_jpeg_preview(raw_bytes)
 }
 
 /// Recursively discovers manifest database files (`manifest.sqlite`) in subdirectories
 /// beneath `input_dir`, checking `avicull_catalog_files` first with fallback to `.avicull`,
 /// excluding the root's own direct catalog files or `birds_hierarchy` catalog files.
 /// Returns a list of `(manifest_path, relative_subdir)`.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     let mut results = Vec::new();
     let can_input = input_dir.canonicalize().with_context(|| {
@@ -551,8 +422,17 @@ pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBu
         .max_depth(8)
         .into_iter()
         .filter_entry(|e| {
+            if !e.file_type().is_dir() {
+                return true;
+            }
             let name = e.file_name().to_string_lossy();
-            !(name == "@eaDir" || name.ends_with(".photoslibrary"))
+            // Descend into catalog dirs (to find manifest.sqlite) and into
+            // `birds_hierarchy` trip outputs (child manifests live there);
+            // skip the ROOT's own birds_hierarchy via the can_gp check below.
+            name == crate::types::CATALOG_FILES_DIR
+                || name == crate::types::LEGACY_CATALOG_FILES_DIR
+                || name == "birds_hierarchy"
+                || !should_skip_dir(&name)
         })
         .filter_map(std::result::Result::ok)
     {

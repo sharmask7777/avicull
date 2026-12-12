@@ -1,3 +1,7 @@
+//! # Integration Test: Test Spec Conformance
+//!
+//! Spec conformance: REQ IDs, invariants, and acceptance criteria.
+
 use avicull::db::*;
 use avicull::organizer::*;
 use avicull::scanner::*;

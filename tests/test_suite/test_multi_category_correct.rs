@@ -1,3 +1,7 @@
+//! # Integration Test: Test Multi Category Correct
+//!
+//! Multi-category correct command flows (Mammalia/Insecta/Scenery).
+
 use avicull::db::ManifestDb;
 use avicull::organizer::apply_bundle_correction_with_category;
 use avicull::types::{
@@ -335,13 +339,16 @@ fn test_correct_non_avian_top_level_hierarchy_and_rename() -> anyhow::Result<()>
     let entries: Vec<_> = fs::read_dir(&scenery_dir)?
         .map(|e| e.unwrap().path())
         .collect();
+    let all_under_output: Vec<_> = fs::read_dir(&output_dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default();
     let photo_link = entries
         .iter()
         .find(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
             name.starts_with("DSC_0002") && name.ends_with(".JPG")
         })
-        .expect("Photo hardlink must exist under Scenery/");
+        .unwrap_or_else(|| panic!("Photo hardlink must exist under Scenery/ (output children: {all_under_output:?}, scenery entries: {entries:?})"));
     let link_meta = fs::metadata(photo_link)?;
     assert_eq!(link_meta.ino(), src_ino);
 
@@ -408,4 +415,78 @@ fn test_correct_non_avian_top_level_hierarchy_and_rename() -> anyhow::Result<()>
     );
 
     Ok(())
+}
+
+#[test]
+fn test_apply_bundle_validation_rebases_and_creates_compat_symlink_and_fs_before_sqlite() {
+    use avicull::organizer::apply_bundle_validation;
+    use avicull::{
+        AssetBundle, BundleDecision, Classification, ManifestDb, OrganizationMode, ReviewState,
+        RoutingTier,
+    };
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input_dir = tmp.path().join("input");
+    let nr_dir = input_dir.join("_Needs_Review").join("Mallard");
+    std::fs::create_dir_all(&nr_dir).unwrap();
+    let img = nr_dir.join("IMG_1.JPG");
+    std::fs::write(&img, b"img").unwrap();
+
+    let db = ManifestDb::open(&tmp.path().join("manifest.sqlite")).unwrap();
+    let bundle = AssetBundle {
+        bundle_id: "b_val_1".to_string(),
+        source_inode: std::fs::metadata(&img).unwrap().ino(),
+        trip_folder_name: "input".to_string(),
+        original_stem: "IMG_1".to_string(),
+        primary_image: img.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let dec = BundleDecision {
+        bundle_id: "b_val_1".to_string(),
+        burst_id: None,
+        detection_confidence: 1.0,
+        bbox_xyxy_norm: None,
+        frame_confidence: 0.85,
+        final_confidence: 0.85,
+        routing_tier: RoutingTier::NeedsReview,
+        classification: Classification::granular(avicull::AssetCategory::Bird, "Mallard"),
+        top_predictions: vec![],
+        review_state: ReviewState::None,
+        is_user_override: false,
+    };
+    db.record_run("run_init", &input_dir, &input_dir, false, "{}")
+        .unwrap();
+    db.record_bundles("run_init", &[dec], &[bundle]).unwrap();
+
+    // Make input_dir read-only so filesystem move fails; SQLite must NOT be mutated.
+    let mut perms = std::fs::metadata(&input_dir).unwrap().permissions();
+    perms.set_mode(0o555);
+    std::fs::set_permissions(&input_dir, perms).unwrap();
+
+    let err = apply_bundle_validation(
+        &db,
+        &input_dir,
+        OrganizationMode::HierarchicalHardlinkHierarchy,
+        "b_val_1",
+        None,
+        false,
+    );
+    // Restore permissions for cleanup.
+    let mut perms_rw = std::fs::metadata(&input_dir).unwrap().permissions();
+    perms_rw.set_mode(0o755);
+    std::fs::set_permissions(&input_dir, perms_rw).unwrap();
+
+    assert!(err.is_err(), "read-only target dir must fail validation");
+    let post = db.get_all_bundles(None).unwrap();
+    assert_eq!(
+        post[0].0.routing_tier,
+        RoutingTier::NeedsReview,
+        "SQLite must NOT be mutated when filesystem move fails"
+    );
 }

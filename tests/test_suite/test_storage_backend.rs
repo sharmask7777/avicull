@@ -1,3 +1,7 @@
+//! # Integration Test: Test Storage Backend
+//!
+//! Storage backend locality, retries, and preview extraction.
+
 use avicull::storage::cloud::MacOSCloudStorageBackend;
 use avicull::storage::network::NetworkShareBackend;
 use avicull::storage::{detect_storage_backend, FileLocality, StorageBackend, StorageKind};
@@ -158,19 +162,14 @@ fn test_cloud_backend_evict_uses_native_file_manager() {
     let backend = MacOSCloudStorageBackend::new();
     let res = backend.evict(&file);
 
-    // On macOS, calling evict on a local APFS file outside of a ubiquitous container
-    // invokes NSFileManager.evictUbiquitousItemAtURL:error: which fails cleanly
-    // without dumping invalid CLI usage to stdout.
+    // The unsafe ObjC NSFileManager FFI helper was removed (PR review):
+    // eviction is now safe-only (`brctl evict` for iCloud paths, no-op Ok
+    // elsewhere under the StorageBackend best-effort contract).
     #[cfg(target_os = "macos")]
     {
         assert!(
-            res.is_err(),
-            "Non-ubiquitous file eviction should return an error"
-        );
-        let err_msg = res.unwrap_err().to_string();
-        assert!(
-            err_msg.contains("NSFileManager evict returned false"),
-            "Error message should reflect NSFileManager: {err_msg}"
+            res.is_ok(),
+            "Safe eviction is a no-op Ok for non-iCloud local files"
         );
     }
 

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Path Parser
+//!
+//! Path parsing: stems, compound extensions, and slugs.
+
 // tests/test_path_parser.rs
 use avicull::location::path_parser::{
     extract_candidate_location_tokens, is_structural_noise_token,
@@ -83,4 +87,21 @@ fn test_deduplication_of_tokens() {
     let path = Path::new("/Photos/Serengeti/pictures_serengeti/DSC_0001.NEF");
     let tokens = extract_candidate_location_tokens(path);
     assert_eq!(tokens, vec!["serengeti"]);
+}
+
+#[test]
+fn test_dotted_directory_preserved_and_non_day_suffixes_kept() {
+    let tokens = extract_candidate_location_tokens(Path::new("/Trips/Mt. Abu/IMG_0001.JPG"));
+    assert!(
+        tokens.contains(&"mt abu".to_string()),
+        "Expected 'mt abu' to be preserved, got {tokens:?}"
+    );
+
+    let tokens_sector =
+        extract_candidate_location_tokens(Path::new("/Trips/Sector 10s 5n/IMG_0001.JPG"));
+    let joined = tokens_sector.join(" ");
+    assert!(
+        joined.contains("10s") && joined.contains("5n"),
+        "Expected '10s' and '5n' not to be stripped as day ordinals, got {tokens_sector:?}"
+    );
 }

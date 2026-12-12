@@ -59,4 +59,13 @@ fn test_opendal_credential_redaction() {
     assert!(!query_redacted.contains("AQoDYXdzEJr1111EXAMPLE"));
     assert!(query_redacted.contains("Signature=***"));
     assert!(query_redacted.contains("X-Amz-Security-Token=***"));
+
+    // `@` in path (not authority) must be preserved
+    let path_at_uri = "https://example.com/photos/@trip/a.jpg?X-Amz-Signature=secret";
+    let path_at_redacted = OpenDalBackend::sanitize_uri(path_at_uri);
+    assert!(
+        path_at_redacted.contains("/@trip/a.jpg"),
+        "sanitize_uri must preserve @ in path, got: {path_at_redacted}"
+    );
+    assert!(path_at_redacted.contains("X-Amz-Signature=***"));
 }

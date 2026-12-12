@@ -164,6 +164,7 @@ dependencies = [
  "opendal",
  "proptest",
  "rayon",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

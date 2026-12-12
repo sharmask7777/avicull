@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn make_svg_data_uri(species: &str, color: &str) -> String {
     format!(
-        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='240'><rect width='100%' height='100%' fill='{color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'>{species}</text></svg>"
+        "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='100%25' height='100%25' fill='{color}'/%3E<text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'%3E{species}%3C/text%3E%3C/svg%3E"
     )
 }
 
@@ -293,6 +293,9 @@ fn create_payload() -> CatalogPayload {
     }
 }
 
+///
+/// # Errors
+/// Returns an error if the catalog output directory cannot be created or the HTML cannot be written.
 pub fn generate_fixture(target_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let payload = create_payload();
     let html = render_catalog_html(&payload);
@@ -313,6 +316,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let e2e_fixture = Path::new("tests/e2e/fixtures/test_bird_catalog.html");
     generate_fixture(e2e_fixture)?;
+
+    // Stable target copies read by the Playwright specs (see
+    // tests/test_suite/test_e2e_fixture_generation.rs for the manifest-seeded
+    // taxa/mock fixtures rendered into the same directory).
+    let target_fixture = Path::new("target/e2e-fixtures/test_bird_catalog.html");
+    generate_fixture(target_fixture)?;
 
     Ok(())
 }

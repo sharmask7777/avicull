@@ -1,31 +1,22 @@
+//! # Delta Catalog Thumbnail Cache Tests
+//!
+//! Validates SQLite micro-thumbnail persistence, delta retrieval, and HTML catalog embedding.
+
+use crate::common::make_test_catalog_item;
 use avicull::catalog::{generate_html_catalog, CatalogItem};
 use avicull::db::ManifestDb;
-use avicull::types::{AssetCategory, OrganizationMode, RoutingTier};
+use avicull::types::OrganizationMode;
 use std::path::PathBuf;
 use tempfile::tempdir;
 
 fn dummy_item(id: &str, stem: &str) -> CatalogItem {
-    CatalogItem {
-        bundle_id: id.into(),
-        original_stem: stem.into(),
-        current_path: PathBuf::from(format!("{}.jpg", stem)),
-        primary_image: PathBuf::from(format!("{}.jpg", stem)),
-        companion_images: vec![],
-        sidecar_files: vec![],
-        relative_preview_path: None,
-        is_local: Some(true),
-        assigned_species: "House Sparrow".into(),
-        scientific_name: None,
-        routing_tier: RoutingTier::ConfirmedSpecies,
-        confidence: 0.95,
-        capture_date: Some("2026-10-25".into()),
-        location_name: Some("Test".into()),
-        location_source: None,
-        subdirectory: None,
-        top_predictions: vec![],
-        category: AssetCategory::Bird,
-        review_state: avicull::types::ReviewState::None,
-    }
+    let mut item = make_test_catalog_item(id, "House Sparrow");
+    item.original_stem = stem.into();
+    item.current_path = PathBuf::from(format!("{stem}.jpg"));
+    item.primary_image = PathBuf::from(format!("{stem}.jpg"));
+    item.is_local = Some(true);
+    item.location_name = Some("Test".into());
+    item
 }
 
 #[test]

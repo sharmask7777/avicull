@@ -167,14 +167,15 @@ fn run_scan(args: &ScanArgs) -> Result<()> {
 fn run_relink(args: &RelinkArgs) -> Result<()> {
     println!("== avicull relink ==");
     let output_dir = args
+        .io
         .output
         .clone()
-        .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+        .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
         .unwrap_or_else(|| PathBuf::from("birds_hierarchy"));
     let (db_path, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         Some(OrganizationMode::HierarchicalHardlinkHierarchy),
     )?;
     let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
@@ -230,9 +231,9 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
 fn run_clean(args: &CleanArgs) -> Result<()> {
     println!("== avicull clean ==");
     let (db_path, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
@@ -247,9 +248,9 @@ fn run_clean(args: &CleanArgs) -> Result<()> {
 /// unrecognised formats fall back to JSON.
 fn run_report(args: &ReportArgs) -> Result<()> {
     let (_, db) = open_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let run_id = match &args.run_id {
@@ -425,9 +426,9 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
     println!("== avicull correct ==");
 
     let (db_path, db) = open_existing_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         args.mode,
     )?;
 
@@ -435,7 +436,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
         m
     } else if let Ok(Some(m)) = db.get_latest_run_mode() {
         m
-    } else if args.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
+    } else if args.io.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
         OrganizationMode::HierarchicalHardlinkHierarchy
     } else {
         OrganizationMode::InPlace
@@ -443,11 +444,13 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
 
     let operating_root = match mode {
         OrganizationMode::HierarchicalHardlinkHierarchy => args
+            .io
             .output
             .clone()
-            .or_else(|| args.input.as_ref().map(|p| p.join("birds_hierarchy")))
+            .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
         OrganizationMode::InPlace | OrganizationMode::InPlaceRename => args
+            .io
             .input
             .clone()
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
@@ -459,7 +462,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             &operating_root,
             mode,
             &args.file,
-            args.input.as_deref(),
+            args.io.input.as_deref(),
             args.propagate_burst,
         )?
     } else {
@@ -470,7 +473,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             &args.file,
             &args.category,
             &args.species,
-            args.input.as_deref(),
+            args.io.input.as_deref(),
             args.propagate_burst,
         )?
     };
@@ -500,14 +503,28 @@ pub fn render_correction_summary(corrections: &[(BundleDecision, AssetBundle)]) 
 fn run_location(args: LocationArgs) -> Result<()> {
     println!("== avicull location ==");
 
+    let reclassify = args.reclassify;
+    let io = args.io.clone();
     let (db_path, db) = open_existing_manifest(
-        args.db.as_deref(),
-        args.output.as_deref(),
-        args.input.as_deref(),
+        args.io.db.as_deref(),
+        args.io.output.as_deref(),
+        args.io.input.as_deref(),
         None,
     )?;
     let _ = confirm_location(&db, &db_path, args)?;
     println!("✓ Location updated");
+
+    if reclassify {
+        let input = io.input.unwrap_or_else(|| PathBuf::from("."));
+        let organize_args = crate::cli::OrganizeArgs {
+            input,
+            output: io.output,
+            reclassify: true,
+            ..Default::default()
+        };
+        crate::organizer::run_organize(&organize_args)?;
+    }
+
     Ok(())
 }
 
@@ -527,6 +544,9 @@ pub fn resolve_location_override(
 }
 
 /// Applies the override and builds the confirmation block for the `location` command.
+///
+/// # Errors
+/// Returns an error if the SQLite manifest cannot be locked, queried, or written.
 pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> Result<String> {
     let resolved = resolve_location_override(&args.location)?;
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
@@ -627,7 +647,21 @@ pub fn apply_location(
 
 /// Regenerates the catalog inside the bundle's project directory, if that directory exists.
 fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Option<PathBuf>> {
-    let Some(root) = bundle.primary_image.parent().and_then(Path::parent) else {
+    let root_buf: Option<PathBuf> = if let Some(rel) = &bundle.relative_path {
+        let depth = rel.components().count();
+        let mut cur = Some(bundle.primary_image.as_path());
+        for _ in 0..depth {
+            cur = cur.and_then(Path::parent);
+        }
+        cur.map(Path::to_path_buf)
+    } else {
+        bundle
+            .primary_image
+            .parent()
+            .and_then(Path::parent)
+            .map(Path::to_path_buf)
+    };
+    let Some(root) = root_buf.as_deref() else {
         return Ok(None);
     };
     if !root.exists() {

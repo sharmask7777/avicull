@@ -47,14 +47,7 @@ fn is_interactive_session() -> bool {
     {
         return false;
     }
-    if cfg!(test)
-        || std::env::current_exe().is_ok_and(|exe| {
-            exe.file_name().is_some_and(|name| {
-                let s = name.to_string_lossy();
-                s.contains("test_suite") || s.starts_with("test")
-            })
-        })
-    {
+    if cfg!(test) {
         return std::env::var("AVICULL_FORCE_INTERACTIVE")
             .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     }
@@ -217,6 +210,9 @@ pub fn find_species_typo_suggestion(
 }
 
 /// Applies a direct manual classification correction for a single photo bundle or burst defaulting to `"Bird"`.
+///
+/// # Errors
+/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
 pub fn apply_bundle_correction(
     db: &ManifestDb,
     operating_root: &Path,
@@ -742,6 +738,9 @@ fn finalize_bundle_action(
 /// When `propagate_burst` is enabled or confirmed interactively, all frames belonging
 /// to the same burst are reclassified and relocated lockstep.
 #[allow(clippy::too_many_arguments)]
+///
+/// # Errors
+/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
 pub fn apply_bundle_correction_with_category(
     db: &ManifestDb,
     operating_root: &Path,
@@ -864,6 +863,17 @@ pub fn apply_bundle_correction_with_category(
             OrganizationMode::HierarchicalHardlinkHierarchy => {
                 if operating_root.exists() {
                     relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
+                    if decision.routing_tier == RoutingTier::NoBirdDetected {
+                        let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
+                        if !legacy_symlink.exists()
+                            && fs::symlink_metadata(&legacy_symlink).is_err()
+                        {
+                            let _ = std::os::unix::fs::symlink(
+                                RoutingTier::DIR_NO_SUBJECT_DETECTED,
+                                &legacy_symlink,
+                            );
+                        }
+                    }
                 }
             }
 
@@ -941,8 +951,6 @@ pub fn apply_bundle_validation(
         decision.is_user_override = true;
         decision.final_confidence = 1.0;
 
-        db.validate_bundle(&bundle.bundle_id, new_tier)?;
-
         let normalized_category = decision.category().to_string();
         let target_slug = decision.assigned_species_slug().to_string();
 
@@ -971,6 +979,17 @@ pub fn apply_bundle_validation(
                         was_dataless,
                     };
                     relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
+                    if decision.routing_tier == RoutingTier::NoBirdDetected {
+                        let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
+                        if !legacy_symlink.exists()
+                            && fs::symlink_metadata(&legacy_symlink).is_err()
+                        {
+                            let _ = std::os::unix::fs::symlink(
+                                RoutingTier::DIR_NO_SUBJECT_DETECTED,
+                                &legacy_symlink,
+                            );
+                        }
+                    }
                 }
             }
             OrganizationMode::InPlace => {}
@@ -990,6 +1009,7 @@ pub fn apply_bundle_validation(
             }
         }
 
+        db.validate_bundle(&bundle.bundle_id, new_tier)?;
         results.push((decision, bundle));
     }
 

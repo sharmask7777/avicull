@@ -9,8 +9,6 @@
 //! - **Idempotent Eviction**: Purging downloaded blocks after classification without evicting files that were already resident before avicull executed.
 //! - **Filesystem Safety**: Detecting cross-device boundaries and rejecting unsafe hardlink modes on remote shares.
 
-#![allow(unsafe_code)]
-
 pub mod cache;
 pub mod cloud;
 pub mod local;
@@ -27,6 +25,38 @@ use std::path::{Path, PathBuf};
 pub use cloud::MacOSCloudStorageBackend;
 pub use local::LocalVolumeBackend;
 pub use network::NetworkShareBackend;
+
+/// Retries a fallible I/O operation up to two attempts on transient errors.
+///
+/// # Arguments
+///
+/// * `op` - Closure executing the I/O operation.
+///
+/// # Returns
+///
+/// The result of the first successful attempt, or the final [`std::io::Error`].
+///
+/// # Errors
+///
+/// Returns the [`std::io::Error`] from the second attempt if both attempts fail.
+pub fn retry_io_twice<T, F>(mut op: F) -> std::io::Result<T>
+where
+    F: FnMut() -> std::io::Result<T>,
+{
+    match op() {
+        Ok(val) => Ok(val),
+        Err(first_err) => {
+            if matches!(
+                first_err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) {
+                return Err(first_err);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            op()
+        }
+    }
+}
 
 /// Identifies the underlying filesystem or storage provider category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,15 +86,27 @@ pub trait StorageBackend: Send + Sync {
     fn kind(&self) -> StorageKind;
 
     /// Inspects whether the target file is dataless (cloud stub) or resident on local disk.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying storage backend operation fails (I/O, network, or permission).
     fn inspect_locality(&self, path: &Path) -> std::io::Result<FileLocality>;
 
     /// Hydrates/downloads the asset so it is physically present on disk.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying storage backend operation fails (I/O, network, or permission).
     fn materialize(&self, path: &Path) -> std::io::Result<PathBuf>;
 
     /// Evicts the asset's local disk blocks back to the cloud/remote tier.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying storage backend operation fails (I/O, network, or permission).
     fn evict(&self, path: &Path) -> std::io::Result<()>;
 
     /// Moves/renames an asset across directories within the backend.
+    ///
+    /// # Errors
+    /// Returns an error if a source file is missing or a rename/relink cannot be completed.
     fn rename_asset(&self, src: &Path, dst: &Path) -> std::io::Result<()>;
 
     /// Selectively evicts the asset only if it was downloaded by avicull.
@@ -72,6 +114,9 @@ pub trait StorageBackend: Send + Sync {
     /// # Critical Invariant
     /// If the file was already resident locally before avicull ran (`locality.pre_existing_local == true`),
     /// this method MUST be a no-op to avoid unintentionally purging user data blocks.
+    ///
+    /// # Errors
+    /// Returns an error if the underlying storage backend operation fails (I/O, network, or permission).
     fn evict_if_downloaded(&self, path: &Path, locality: &FileLocality) -> std::io::Result<()> {
         if locality.pre_existing_local {
             return Ok(());
@@ -83,6 +128,9 @@ pub trait StorageBackend: Send + Sync {
     ///
     /// For cloud storage providers, performing eviction before renaming
     /// ensures clean file state transitions without sync lockouts.
+    ///
+    /// # Errors
+    /// Returns an error if a source file is missing or a rename/relink cannot be completed.
     fn evict_and_rename(
         &self,
         src: &Path,
@@ -136,6 +184,7 @@ fn is_network_mount(path: &Path) -> bool {
             return false;
         };
 
+        #[allow(unsafe_code)]
         unsafe {
             let mut stat: libc::statfs = std::mem::zeroed();
             if libc::statfs(c_path.as_ptr(), &raw mut stat) == 0 {

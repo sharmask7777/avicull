@@ -69,6 +69,7 @@ else
 fi
 
 # 4. Unit & Integration Tests
+export AVICULL_NO_UPDATE_CHECK=1
 echo -e "${BOLD}[4/8] Running unit and integration tests (cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads=${RUST_TEST_THREADS})...${NC}"
 if cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
     echo -e "${GREEN}✓ cargo test passed.${NC}\n"
@@ -105,10 +106,31 @@ else
     echo -e "${YELLOW}  Install via: brew install cargo-deny (or: cargo install --locked cargo-deny)${NC}\n"
 fi
 
-# 7. Playwright E2E UI Smoke Test
-echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test...${NC}"
+# 7a. Catalog TypeScript strict check (app.ts -> app.js parity)
+echo -e "${BOLD}[7a/8] Checking catalog TypeScript (strict tsc + app.js diff)...${NC}"
+if [ -x "tests/e2e/node_modules/.bin/tsc" ]; then
+    TSC_TMPDIR="$(mktemp -d)"
+    if tests/e2e/node_modules/.bin/tsc -p src/catalog/template/tsconfig.json --outDir "$TSC_TMPDIR" \
+        && diff -q "$TSC_TMPDIR/app.js" src/catalog/template/app.js >/dev/null; then
+        echo -e "${GREEN}✓ Catalog TypeScript strict check passed (app.js in sync with app.ts).${NC}\n"
+    else
+        echo -e "${RED}✗ Catalog TypeScript check failed: app.ts has type errors or app.js is stale. Fix types (no any), then recompile: tests/e2e/node_modules/.bin/tsc -p src/catalog/template/tsconfig.json${NC}\n"
+        rm -rf "$TSC_TMPDIR"
+        exit 1
+    fi
+    rm -rf "$TSC_TMPDIR"
+else
+    echo -e "${YELLOW}⚠ Catalog TypeScript check skipped (tests/e2e/node_modules missing).${NC}\n"
+fi
+
+# 7. Playwright E2E UI Smoke Test (all specs)
+echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
-    if npm --prefix tests/e2e test -- bird_catalog.spec.ts batch_corrections.spec.ts catalog_visual_snapshot.spec.ts --project=chromium; then
+    # Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
+    cargo run --quiet --example generate_fixture_catalog >/dev/null
+    cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
+    # shellcheck disable=SC2086
+    if AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
         echo -e "${GREEN}✓ Playwright E2E UI smoke test passed.${NC}\n"
     else
         echo -e "${RED}✗ Playwright E2E UI smoke test failed.${NC}\n"

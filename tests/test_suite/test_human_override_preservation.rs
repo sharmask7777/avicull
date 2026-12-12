@@ -6,6 +6,7 @@
 //! 2. Supplying the `--reclassify` flag forces full neural re-detection and re-classification
 //!    across the entire archive (doing the entire thing again).
 
+use crate::common::setup_fixture_models_dir;
 use avicull::db::ManifestDb;
 use std::fs::{self, File};
 use std::io::Write;
@@ -13,22 +14,10 @@ use std::path::PathBuf;
 use std::process::Command;
 use tempfile::tempdir;
 
-fn setup_fixture_models_dir(temp_dir: &tempfile::TempDir) -> PathBuf {
-    let models_dir = temp_dir.path().join("models");
-    fs::create_dir_all(&models_dir).unwrap();
-    File::create(models_dir.join("detector.onnx")).unwrap();
-    File::create(models_dir.join("classifier.onnx")).unwrap();
-    File::create(models_dir.join("species_map.json")).unwrap();
-    File::create(models_dir.join("species_meta.json")).unwrap();
-    File::create(models_dir.join("spatial_priors.bin")).unwrap();
-    File::create(models_dir.join("gazetteer.bin")).unwrap();
-    models_dir
-}
-
 #[test]
 fn test_organize_preserves_human_overrides_unless_reclassify_passed() {
     let temp = tempdir().unwrap();
-    let fixture_models = setup_fixture_models_dir(&temp);
+    let fixture_models = setup_fixture_models_dir(temp.path());
 
     let input_dir = temp.path().join("photos");
     fs::create_dir_all(&input_dir).unwrap();

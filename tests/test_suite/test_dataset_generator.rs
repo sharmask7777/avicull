@@ -1,3 +1,7 @@
+//! # Integration Test: Test Dataset Generator
+//!
+//! Mini-dataset generation used by E2E fixture seeding.
+
 use avicull::dataset::*;
 use std::fs;
 use std::path::PathBuf;
@@ -90,12 +94,14 @@ fn test_default_curated_samples_includes_multi_taxa_categories() {
 
     let gazetteers = default_gazetteers();
     assert_eq!(gazetteers.len(), 6, "Must contain 6 default gazetteers");
-    assert!(gazetteers
-        .iter()
-        .any(|g| g.dir_rel_path.to_string_lossy().contains("western ghats")));
-    assert!(gazetteers
-        .iter()
-        .any(|g| g.dir_rel_path.to_string_lossy().contains("ladakh")));
+    assert!(gazetteers.iter().any(|g| g
+        .dir_rel_path
+        .to_string_lossy()
+        .contains("trip_05_rainforest")));
+    assert!(gazetteers.iter().any(|g| g
+        .dir_rel_path
+        .to_string_lossy()
+        .contains("trip_06_alpine_plateau")));
 }
 
 #[test]
@@ -124,4 +130,51 @@ fn test_create_mini_dataset_source_immutability() {
     // Source file must remain completely untouched
     assert!(sample.exists());
     assert_eq!(fs::read(&sample).unwrap(), b"ORIGINAL_BYTES");
+}
+
+#[test]
+fn test_dataset_rs_contains_no_hardcoded_personal_trip_names() {
+    let dataset_rs =
+        fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/dataset.rs"))
+            .expect("read src/dataset.rs");
+    let lower = dataset_rs.to_lowercase();
+    for forbidden in ["ranthambore", "coorg", "k gudi"] {
+        assert!(
+            !lower.contains(forbidden),
+            "src/dataset.rs must not contain hardcoded personal trip name '{forbidden}'"
+        );
+    }
+}
+
+#[test]
+fn test_default_gazetteers_parse_cleanly_via_load_locations_toml() {
+    let dir = tempdir().expect("create temp dir");
+    let src_dir = dir.path().join("src");
+    let dst_dir = dir.path().join("dst");
+    fs::create_dir_all(&src_dir).unwrap();
+
+    let gazetteers = default_gazetteers();
+    let opts = MiniDatasetOptions {
+        source_dir: src_dir,
+        target_dir: dst_dir.clone(),
+        force: true,
+        curated_samples: vec![],
+        gazetteers: gazetteers.clone(),
+    };
+    create_mini_dataset(&opts).expect("create mini dataset with default gazetteers");
+
+    for gz in &gazetteers {
+        let toml_path = dst_dir.join(&gz.dir_rel_path).join("gazetteer.toml");
+        let parsed = avicull::geo::load_locations_toml(&toml_path).unwrap_or_else(|e| {
+            panic!(
+                "Generated gazetteer '{}' failed load_locations_toml: {e}",
+                toml_path.display()
+            )
+        });
+        assert!(
+            !parsed.is_empty(),
+            "Generated gazetteer '{}' must define at least one location entry",
+            toml_path.display()
+        );
+    }
 }

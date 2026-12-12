@@ -1,3 +1,7 @@
+//! # Integration Test: Test Chunk Processing
+//!
+//! Chunked organize processing and cursor advancement.
+
 use avicull::organizer::chunk::{parse_size_budget, partition_into_chunks, ChunkBudget};
 use avicull::storage::LocalVolumeBackend;
 use avicull::types::AssetBundle;

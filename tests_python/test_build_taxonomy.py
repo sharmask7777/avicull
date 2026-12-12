@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-import sys
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
@@ -9,9 +8,6 @@ from dataclasses import FrozenInstanceError
 import pytest
 import torch
 from safetensors.torch import load_file
-
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.build_taxonomy_embeddings import (
     TaxonomyEntry,
@@ -289,6 +285,23 @@ class TestBuildTaxonomyEmbeddings(unittest.TestCase):
         norms = torch.norm(embeddings[:100], dim=-1)
         for n in norms:
             self.assertAlmostEqual(n.item(), 1.0, places=4)
+
+    def test_build_taxonomy_embeddings_uses_single_source_of_truth_json(self) -> None:
+        """build_taxonomy_embeddings must load curated records from data/curated_multi_taxa.json."""
+        import json
+        from pathlib import Path
+
+        import scripts.build_taxonomy_embeddings as bte
+
+        curated_path = Path(__file__).resolve().parent.parent / "data" / "curated_multi_taxa.json"
+        expected = json.loads(curated_path.read_text(encoding="utf-8"))
+        self.assertFalse(
+            hasattr(bte, "CURATED_MULTI_TAXA_RECORDS"),
+            "CURATED_MULTI_TAXA_RECORDS should be loaded from "
+            "data/curated_multi_taxa.json, not duplicated",
+        )
+        self.assertTrue(hasattr(bte, "load_curated_multi_taxa"))
+        self.assertEqual(bte.load_curated_multi_taxa(), expected)
 
 
 if __name__ == "__main__":

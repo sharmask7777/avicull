@@ -465,6 +465,9 @@ pub fn is_already_inplace_named(stem: &str, species: &str) -> bool {
 /// Skips renaming if `is_already_inplace_named` detects the stem is already suffixed.
 /// Resolves disk collisions by appending `_1`, `_2` before extensions.
 /// Returns the list of `(original_path, new_path)` pairs for manifest logging.
+///
+/// # Errors
+/// Returns an error if a source file is missing or a rename/relink cannot be completed.
 pub fn execute_inplace_bundle_rename(
     bundle: &AssetBundle,
     species: &str,
@@ -477,6 +480,9 @@ pub fn execute_inplace_bundle_rename(
 /// Renames all files in an asset bundle in-place using category and subject parameters.
 /// Resolves disk collisions by appending `_1`, `_2` before extensions.
 /// Returns the list of `(original_path, new_path)` pairs for manifest logging.
+///
+/// # Errors
+/// Returns an error if a source file is missing or a rename/relink cannot be completed.
 pub fn execute_inplace_bundle_rename_with_category(
     bundle: &AssetBundle,
     category: &str,
@@ -509,6 +515,9 @@ pub fn execute_inplace_bundle_rename_with_category(
 }
 
 /// Renames all files in an asset bundle using an explicit base stem.
+///
+/// # Errors
+/// Returns an error if a source file is missing or a rename/relink cannot be completed.
 pub fn execute_inplace_bundle_rename_with_stem(
     bundle: &AssetBundle,
     new_stem: &str,

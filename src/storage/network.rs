@@ -10,8 +10,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::thread::sleep;
-use std::time::Duration;
 
 use super::local::LocalVolumeBackend;
 use super::{FileLocality, StorageBackend, StorageKind};
@@ -70,51 +68,47 @@ impl StorageBackend for NetworkShareBackend {
     }
 
     fn materialize(&self, path: &Path) -> std::io::Result<PathBuf> {
-        let mut map = self
-            .staged_map
-            .lock()
-            .map_err(|_| std::io::Error::other("Staging lock poisoned"))?;
-
-        if let Some(existing) = map.get(path) {
-            if existing.exists() {
-                return Ok(existing.clone());
+        {
+            let map = self
+                .staged_map
+                .lock()
+                .map_err(|_| std::io::Error::other("Staging lock poisoned"))?;
+            if let Some(existing) = map.get(path) {
+                if existing.exists() {
+                    return Ok(existing.clone());
+                }
             }
         }
 
         std::fs::create_dir_all(&self.staging_dir)?;
         let staged_path = self.staging_path_for(path);
 
-        let mut last_err = None;
-        for attempt in 0..2 {
-            if attempt > 0 {
-                sleep(Duration::from_millis(500));
-            }
+        super::retry_io_twice(|| {
+            let mut remote_file = File::open(path)?;
+            let mut tmp_file = tempfile::NamedTempFile::new_in(&self.staging_dir)?;
+            std::io::copy(&mut remote_file, tmp_file.as_file_mut())?;
+            tmp_file.persist(&staged_path).map_err(|e| e.error)?;
+            Ok(())
+        })?;
 
-            match File::open(path) {
-                Ok(mut remote_file) => {
-                    let mut dest_file = File::create(&staged_path)?;
-                    std::io::copy(&mut remote_file, &mut dest_file)?;
-                    map.insert(path.to_path_buf(), staged_path.clone());
-                    return Ok(staged_path);
-                }
-                Err(e) => {
-                    last_err = Some(e);
-                }
-            }
-        }
-
-        Err(last_err.unwrap_or_else(|| {
-            std::io::Error::other(format!("Failed to stage remote asset {}", path.display()))
-        }))
-    }
-
-    fn evict(&self, path: &Path) -> std::io::Result<()> {
         let mut map = self
             .staged_map
             .lock()
             .map_err(|_| std::io::Error::other("Staging lock poisoned"))?;
+        map.insert(path.to_path_buf(), staged_path.clone());
+        Ok(staged_path)
+    }
 
-        if let Some(staged) = map.remove(path) {
+    fn evict(&self, path: &Path) -> std::io::Result<()> {
+        let removed = {
+            let mut map = self
+                .staged_map
+                .lock()
+                .map_err(|_| std::io::Error::other("Staging lock poisoned"))?;
+            map.remove(path)
+        };
+
+        if let Some(staged) = removed {
             if staged.exists() {
                 let _ = std::fs::remove_file(staged);
             }

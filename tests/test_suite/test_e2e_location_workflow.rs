@@ -1,3 +1,7 @@
+//! # Integration Test: Test E2E Location Workflow
+//!
+//! Location override workflow from catalog to manifest.
+
 use avicull::db::ManifestDb;
 use avicull::types::LocationSource;
 use std::fs;

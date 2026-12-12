@@ -1,3 +1,7 @@
+//! # Integration Test: Test Db
+//!
+//! SQLite manifest schema, transactions, and bundle persistence.
+
 use avicull::db::*;
 use avicull::types::*;
 use std::path::{Path, PathBuf};
@@ -516,6 +520,79 @@ fn test_legacy_schema_migration_and_query_decisions_reconciles_all_non_avian_cat
     // 7. Bearded Vulture must be restored to Bird, not Mammalia
     let (vulture_cat, _) = lookup.get("bd_vulture").expect("found vulture");
     assert_eq!(*vulture_cat, AssetCategory::Bird);
+}
+
+#[test]
+fn test_migrate_no_bird_tier_forces_no_subject_category_even_with_bird_slug() {
+    // Regression: a bundle demoted to NoBirdDetected (low detector confidence)
+    // can keep its model top-1 bird slug for provenance. The legacy slug-based
+    // reconciliation used to rewrite such rows back to category='Bird', which
+    // contradicted resolve_category_for_decision (tier-aware -> NoSubjectDetected)
+    // and made the DB tally disagree with the rendered catalog.
+    let conn = rusqlite::Connection::open_in_memory().expect("open in-memory db");
+    conn.execute(
+        "CREATE TABLE bundle_decisions (
+            bundle_id TEXT PRIMARY KEY,
+            burst_id TEXT,
+            detection_conf REAL NOT NULL,
+            bbox_json TEXT,
+            assigned_species_slug TEXT NOT NULL,
+            frame_conf REAL NOT NULL,
+            final_conf REAL NOT NULL,
+            routing_tier TEXT NOT NULL,
+            top5_predictions_json TEXT NOT NULL,
+            is_user_override INTEGER NOT NULL DEFAULT 0,
+            category TEXT NOT NULL DEFAULT 'Bird'
+        )",
+        [],
+    )
+    .expect("create legacy table");
+    conn.execute(
+        "INSERT INTO bundle_decisions (
+            bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
+            frame_conf, final_conf, routing_tier, top5_predictions_json, is_user_override, category
+        ) VALUES ('bd_nobird_owl', NULL, 0.1, '[]', 'Spotted_Owlet', 0.9, 0.99,
+                  'NoBirdDetected', '[]', 0, 'Bird')",
+        [],
+    )
+    .expect("insert row");
+
+    migrate_bundle_decisions(&conn).expect("migration failed");
+
+    let (tier, category): (String, String) = conn
+        .query_row(
+            "SELECT routing_tier, category FROM bundle_decisions WHERE bundle_id = 'bd_nobird_owl'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("query migrated row");
+    assert_eq!(tier, "NoBirdDetected");
+    assert_eq!(
+        category, "No_Subject_Detected",
+        "NoBirdDetected tier must resolve to No_Subject_Detected even when the slug is a bird"
+    );
+
+    let decision = BundleDecision {
+        bundle_id: "bd_nobird_owl".to_string(),
+        burst_id: None,
+        detection_confidence: 0.1,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.9,
+        final_confidence: 0.99,
+        classification: Classification {
+            category: AssetCategory::Bird,
+            entity_slug: Some("Spotted_Owlet".to_string()),
+        },
+        routing_tier: RoutingTier::NoBirdDetected,
+        is_user_override: false,
+        review_state: Default::default(),
+    };
+    assert_eq!(
+        avicull::organizer::resolve_category_for_decision(&decision),
+        AssetCategory::NoSubjectDetected,
+        "migration must agree with tier-aware category resolution"
+    );
 }
 
 #[test]
@@ -1060,4 +1137,237 @@ fn test_db_backfills_unlinked_hardlink_operations_on_open() {
     assert!(ops.iter().all(|op| op.bundle_id == "b1"));
     assert_eq!(ops[0].source_inode, 12345);
     assert_eq!(ops[1].source_inode, 0);
+}
+
+#[test]
+fn test_like_wildcard_escaping_in_child_and_hardlink_queries() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("like_escape.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+    let mut b1 = dummy_bundle();
+    b1.bundle_id = "2024_05_A::b1".to_string();
+    b1.trip_folder_name = "2024_05_A".to_string();
+    b1.relative_path = Some(PathBuf::from("2024_05_A/DSC_0001.JPG"));
+    b1.original_stem = "DSC_0001".to_string();
+    b1.primary_image = PathBuf::from("/photos/2024_05_A/DSC_0001.JPG");
+    b1.sidecar_files = vec![PathBuf::from("/photos/2024_05_A/IMG.CR2.xmp")];
+    let mut d1 = dummy_decision();
+    d1.bundle_id = b1.bundle_id.clone();
+    db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
+
+    let mut b2 = dummy_bundle();
+    b2.bundle_id = "2024X05_A::b2".to_string();
+    b2.trip_folder_name = "2024X05_A".to_string();
+    b2.relative_path = Some(PathBuf::from("2024X05_A/DSCX0001.JPG"));
+    b2.original_stem = "DSCX0001".to_string();
+    b2.primary_image = PathBuf::from("/photos/2024X05_A/DSCX0001.JPG");
+    b2.sidecar_files = vec![PathBuf::from("/photos/2024X05_A/IMG.JPG.xmp")];
+    let mut d2 = dummy_decision();
+    d2.bundle_id = b2.bundle_id.clone();
+    db.record_bundle("run1", &b2, &d2).unwrap();
+
+    db.record_hardlink_operations(&[
+        HardlinkOperation {
+            op_id: None,
+            run_id: "run1".to_string(),
+            bundle_id: b1.bundle_id.clone(),
+            source_path: PathBuf::from("/photos/2024_05_A/DSC_0001.JPG"),
+            dest_path: PathBuf::from("/dest/DSC_0001.JPG"),
+            source_inode: 101,
+            status: "linked".to_string(),
+            operation_type: "hardlink".to_string(),
+            executed_at: None,
+        },
+        HardlinkOperation {
+            op_id: None,
+            run_id: "run1".to_string(),
+            bundle_id: b2.bundle_id.clone(),
+            source_path: PathBuf::from("/photos/2024X05_A/DSCX0001.JPG"),
+            dest_path: PathBuf::from("/dest/DSCX0001.JPG"),
+            source_inode: 102,
+            status: "linked".to_string(),
+            operation_type: "hardlink".to_string(),
+            executed_at: None,
+        },
+        HardlinkOperation {
+            op_id: None,
+            run_id: "run1".to_string(),
+            bundle_id: b1.bundle_id.clone(),
+            source_path: PathBuf::from("/photos/2024_05_A/IMG.CR2.xmp"),
+            dest_path: PathBuf::from("/dest/IMG.CR2.xmp"),
+            source_inode: 103,
+            status: "linked".to_string(),
+            operation_type: "hardlink".to_string(),
+            executed_at: None,
+        },
+        HardlinkOperation {
+            op_id: None,
+            run_id: "run1".to_string(),
+            bundle_id: b2.bundle_id.clone(),
+            source_path: PathBuf::from("/photos/2024X05_A/IMG.JPG.xmp"),
+            dest_path: PathBuf::from("/dest/IMG.JPG.xmp"),
+            source_inode: 104,
+            status: "linked".to_string(),
+            operation_type: "hardlink".to_string(),
+            executed_at: None,
+        },
+    ])
+    .unwrap();
+
+    // Underscore in "2024_05_A" must not match "2024X05_A".
+    assert_eq!(db.count_child_bundles("2024_05_A").unwrap(), 1);
+
+    // Underscore in "DSC_0001.JPG" must not update "DSCX0001.JPG".
+    let updated = db
+        .update_hardlink_destination_by_filename(
+            &b1.bundle_id,
+            "DSC_0001.JPG",
+            Path::new("/new/DSC_0001.JPG"),
+        )
+        .unwrap();
+    assert!(updated);
+
+    // Two .xmp files with different stems must not cross-match.
+    let updated_xmp = db
+        .update_hardlink_destination_by_filename(
+            &b1.bundle_id,
+            "IMG.CR2.xmp",
+            Path::new("/new/IMG.CR2.xmp"),
+        )
+        .unwrap();
+    assert!(updated_xmp);
+
+    // Pruning "2024_05_A" must leave "2024X05_A" intact.
+    db.prune_child_records("2024_05_A").unwrap();
+    assert_eq!(db.count_child_bundles("2024_05_A").unwrap(), 0);
+    assert_eq!(db.count_child_bundles("2024X05_A").unwrap(), 1);
+}
+
+#[test]
+fn test_import_child_manifest_atomic_rollback_on_missing_child_db() {
+    let tmp = tempdir().unwrap();
+    let parent_db_path = tmp.path().join("parent.sqlite");
+    let db = ManifestDb::open_or_create(&parent_db_path).unwrap();
+    db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+    let mut b1 = dummy_bundle();
+    b1.bundle_id = "trip_a::b1".to_string();
+    b1.trip_folder_name = "trip_a".to_string();
+    b1.relative_path = Some(PathBuf::from("trip_a/b1.jpg"));
+    let mut d1 = dummy_decision();
+    d1.bundle_id = b1.bundle_id.clone();
+    db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
+
+    let missing_child = tmp.path().join("does_not_exist.sqlite");
+    let res = db.import_child_manifest(&missing_child, Path::new("trip_a"));
+    assert!(res.is_err());
+
+    // Existing trip_a rows must be preserved atomically.
+    assert_eq!(db.count_child_bundles("trip_a").unwrap(), 1);
+}
+
+#[test]
+fn test_dual_table_parity_and_human_validated_preservation() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("parity.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+    let mut b1 = dummy_bundle();
+    b1.bundle_id = "b1".to_string();
+    let mut d1 = dummy_decision();
+    d1.bundle_id = "b1".to_string();
+    db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
+
+    // Validate the bundle -> HumanValidated.
+    db.validate_bundle("b1", RoutingTier::ConfirmedSpecies)
+        .unwrap();
+
+    // Verify bundles <-> bundle_decisions parity.
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    let (b_state, b_override): (String, i64) = conn
+        .query_row(
+            "SELECT review_state, is_user_override FROM bundles WHERE bundle_id = 'b1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(b_state, "human_validated");
+    assert_eq!(b_override, 1);
+
+    // Calling insert_bundle_decision with AI state must NOT overwrite HumanValidated.
+    let mut ai_dec = dummy_decision();
+    ai_dec.bundle_id = "b1".to_string();
+    db.insert_bundle_decision(&ai_dec, &AssetCategory::Bird, None)
+        .unwrap();
+
+    let fetched = db
+        .get_all_bundles(None)
+        .unwrap()
+        .into_iter()
+        .find(|(_, b)| b.bundle_id == "b1")
+        .unwrap();
+    assert_eq!(fetched.0.review_state, ReviewState::HumanValidated);
+
+    // update_bundle_cleansed must keep bundles <-> bundle_decisions in sync.
+    db.update_bundle_cleansed(
+        "b1",
+        "Bird",
+        "Cardinalis cardinalis",
+        RoutingTier::ConfirmedSpecies,
+        0.99,
+    )
+    .unwrap();
+    let b_species: String = conn
+        .query_row(
+            "SELECT assigned_species_slug FROM bundles WHERE bundle_id = 'b1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let d_species: String = conn
+        .query_row(
+            "SELECT assigned_species_slug FROM bundle_decisions WHERE bundle_id = 'b1'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(b_species, "Cardinalis cardinalis");
+    assert_eq!(d_species, "Cardinalis cardinalis");
+}
+
+#[test]
+fn test_rollback_inplace_renames_does_not_clobber_existing_source() {
+    let tmp = tempdir().unwrap();
+    let db_path = tmp.path().join("rollback_clobber.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run("run1", "/tmp", "/tmp", false, "{}").unwrap();
+
+    let mut b1 = dummy_bundle();
+    b1.bundle_id = "b1".to_string();
+    let mut d1 = dummy_decision();
+    d1.bundle_id = "b1".to_string();
+    db.record_bundle("run1", &b1, &d1).unwrap();
+    db.insert_bundle_decision(&d1, &AssetCategory::Bird, None)
+        .unwrap();
+
+    let src = tmp.path().join("IMG_0001.JPG");
+    let dst = tmp.path().join("IMG_0001_Cardinal.JPG");
+    std::fs::write(&src, b"new-source-file").unwrap();
+    std::fs::write(&dst, b"renamed-file").unwrap();
+
+    db.record_inplace_rename("run1", &src, &dst).unwrap();
+
+    let rolled_back = db.rollback_inplace_renames("run1").unwrap();
+    assert_eq!(rolled_back, 0);
+    assert_eq!(std::fs::read(&src).unwrap(), b"new-source-file");
+    assert!(dst.exists());
 }

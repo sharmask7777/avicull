@@ -1,0 +1,34 @@
+{
+  // app.ts is compiled (tsc -p tsconfig.json) into the committed app.js.
+  // The emitted script must stay sloppy-mode CommonJS: inline onclick handlers
+  // and the Node test harnesses call top-level functions as globals, which
+  // "use strict"/ESM emission would break (eval-scoped function declarations
+  // no longer leak). Type strictness is unaffected by emit strictness.
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "CommonJS",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "outDir": ".",
+    "rootDir": ".",
+    "strict": true,
+    "noImplicitAny": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noImplicitReturns": true,
+    "forceConsistentCasingInFileNames": true,
+    // false: serde-omitted Option fields may legitimately be assigned
+    // undefined by payload-parsing code; true would force casts at every site.
+    "exactOptionalPropertyTypes": false,
+    "skipLibCheck": true,
+    "moduleResolution": "node10",
+    "allowJs": false,
+    "alwaysStrict": false,
+    "declaration": false,
+    "sourceMap": false,
+    "removeComments": false
+  },
+  "files": ["app.ts"]
+}

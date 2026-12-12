@@ -5,41 +5,13 @@
 //! - Incremental sync records child runs and re-uses records without redundant re-import.
 //! - Pruning missing/deleted child trips cleans up parent manifest and catalog.
 
+use crate::common::make_test_organize_args;
 use avicull::catalog::{CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME};
-use avicull::cli::{OrganizeAllArgs, OrganizeArgs};
 use avicull::db::ManifestDb;
 use avicull::organizer::{run_organize, run_parent_rollup};
-use avicull::types::OrganizationMode;
 use std::fs;
+use std::path::PathBuf;
 use tempfile::tempdir;
-
-fn make_test_organize_args(input: std::path::PathBuf) -> OrganizeArgs {
-    OrganizeArgs {
-        input,
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
-    }
-}
 
 #[test]
 fn test_parent_rollup_zero_image_io() {
@@ -58,10 +30,10 @@ fn test_parent_rollup_zero_image_io() {
     fs::write(&raw_b, b"fake_cr2_payload_b").expect("write raw_b");
 
     // 2. Organize children individually
-    let args_a = make_test_organize_args(trip_a.clone());
+    let args_a = make_test_organize_args(trip_a.clone(), None, PathBuf::new());
     run_organize(&args_a).expect("organize trip_a");
 
-    let args_b = make_test_organize_args(trip_b.clone());
+    let args_b = make_test_organize_args(trip_b.clone(), None, PathBuf::new());
     run_organize(&args_b).expect("organize trip_b");
 
     assert!(trip_a
@@ -82,25 +54,8 @@ fn test_parent_rollup_zero_image_io() {
     }
 
     // 4. Run parent rollup
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.shared.verbose = true;
 
     let child_dirs = vec![trip_a.clone(), trip_b.clone()];
     run_parent_rollup(&all_args, &child_dirs)
@@ -135,28 +90,11 @@ fn test_parent_rollup_incremental_sync() {
     fs::create_dir_all(&trip_a).expect("create trip_a");
     fs::write(trip_a.join("IMG_0001.JPG"), b"fake_jpeg_1").expect("write img1");
 
-    let args_a = make_test_organize_args(trip_a.clone());
+    let args_a = make_test_organize_args(trip_a.clone(), None, PathBuf::new());
     run_organize(&args_a).expect("organize trip_a");
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.shared.verbose = true;
 
     let child_dirs = vec![trip_a.clone()];
     run_parent_rollup(&all_args, &child_dirs).expect("first parent rollup");
@@ -197,30 +135,13 @@ fn test_parent_rollup_prunes_deleted_child() {
     fs::write(trip_a.join("IMG_0001.JPG"), b"fake_jpeg_1").expect("write img1");
     fs::write(trip_b.join("IMG_0002.JPG"), b"fake_jpeg_2").expect("write img2");
 
-    let args_a = make_test_organize_args(trip_a.clone());
+    let args_a = make_test_organize_args(trip_a.clone(), None, PathBuf::new());
     run_organize(&args_a).expect("organize trip_a");
-    let args_b = make_test_organize_args(trip_b.clone());
+    let args_b = make_test_organize_args(trip_b.clone(), None, PathBuf::new());
     run_organize(&args_b).expect("organize trip_b");
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.shared.verbose = true;
 
     let child_dirs_initial = vec![trip_a.clone(), trip_b.clone()];
     run_parent_rollup(&all_args, &child_dirs_initial).expect("initial rollup");
@@ -276,28 +197,11 @@ fn test_parent_rollup_preserves_nested_subdirectories_and_heals_missing_bundles(
     fs::write(sub1.join("IMG_0101.JPG"), b"fake_jpeg_101").expect("write img101");
     fs::write(sub2.join("IMG_0102.JPG"), b"fake_jpeg_102").expect("write img102");
 
-    let args = make_test_organize_args(trip.clone());
+    let args = make_test_organize_args(trip.clone(), None, PathBuf::new());
     run_organize(&args).expect("organize trip");
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.shared.verbose = true;
 
     let child_dirs = vec![trip.clone()];
     run_parent_rollup(&all_args, &child_dirs).expect("first parent rollup");

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Location Resolver
+//!
+//! 4-tier location precedence resolution.
+
 // tests/test_location_resolver.rs
 
 use avicull::location::gazetteer::GazetteerEngine;
@@ -485,5 +489,43 @@ fn test_nested_subdirectories_location_prompt_contains_full_resolved_path() {
         prompt_output.contains("Resolve location for directory: \"2025/Ladakh/scenery\""),
         "Expected prompt to contain full resolved path '2025/Ladakh/scenery', but got:\n{}",
         prompt_output
+    );
+}
+
+#[test]
+fn test_coord_parser_edge_cases_and_bounds() {
+    use avicull::location::coord_parser::parse_coordinates;
+
+    // Double negation bug: "-34.1526° S, 77.5771° E" must stay negative latitude
+    let neg_s =
+        parse_coordinates("-34.1526° S, 77.5771° E").expect("should parse negative S coordinate");
+    assert!(
+        (neg_s.latitude - (-34.1526)).abs() < 1e-4 && (neg_s.longitude - 77.5771).abs() < 1e-4,
+        "Expected (-34.1526, 77.5771), got {neg_s:?}"
+    );
+
+    // Invalid DMS minutes/seconds (>= 60 or negative) must return None
+    assert!(
+        parse_coordinates("34° 75' 0\" N, 77° 10' 0\" E").is_none(),
+        "DMS minutes >= 60 should be rejected"
+    );
+    assert!(
+        parse_coordinates("-34° -10' 0\" N, 77° 10' 0\" E").is_none(),
+        "Negative DMS minutes should be rejected"
+    );
+
+    // Reversed E/W N/S order
+    let rev = parse_coordinates("77.5771° E 34.1526° N").expect("should parse reversed E/W N/S");
+    assert!(
+        (rev.latitude - 34.1526).abs() < 1e-4 && (rev.longitude - 77.5771).abs() < 1e-4,
+        "Expected (34.1526, 77.5771), got {rev:?}"
+    );
+
+    // Google Maps URL with query params like ?entry=ttu
+    let gmaps = parse_coordinates("https://www.google.com/maps/@34.1526,77.5771?entry=ttu")
+        .expect("should parse Google Maps URL with ?entry=ttu");
+    assert!(
+        (gmaps.latitude - 34.1526).abs() < 1e-4 && (gmaps.longitude - 77.5771).abs() < 1e-4,
+        "Expected (34.1526, 77.5771), got {gmaps:?}"
     );
 }

@@ -1,3 +1,7 @@
+//! # Integration Test: Test Property Invariants
+//!
+//! Property-based invariants for geo, taxonomy, and confidence math.
+
 use avicull::classifier::{
     compute_posterior, get_regional_prior_multiplier, EMBEDDED_REGIONAL_CHECKLISTS,
 };
@@ -118,7 +122,7 @@ proptest! {
         let vis = &visual_probs[..n];
         let geo = &geo_priors[..n];
 
-        let post = compute_posterior(vis, geo, geo_weight, 0.001);
+        let post = compute_posterior(vis, geo, geo_weight, 0.001).unwrap();
 
         prop_assert_eq!(post.len(), n);
 
@@ -150,7 +154,7 @@ proptest! {
         let vis = &visual_probs[..n];
         let geo = &geo_priors[..n];
 
-        let post = compute_posterior(vis, geo, 0.0, 0.001);
+        let post = compute_posterior(vis, geo, 0.0, 0.001).unwrap();
 
         let vis_sum: f32 = vis.iter().sum();
         for (i, &p) in post.iter().enumerate() {
@@ -173,7 +177,7 @@ proptest! {
         let vis = vec![vis_base, vis_base];
         let geo = vec![geo_low, geo_high];
 
-        let post = compute_posterior(&vis, &geo, geo_weight, 0.001);
+        let post = compute_posterior(&vis, &geo, geo_weight, 0.001).unwrap();
 
         prop_assert!(
             post[1] > post[0],
@@ -357,5 +361,13 @@ proptest! {
         prop_assert_eq!(loc.source, "override_coord");
         prop_assert!((loc.latitude - lat).abs() < 1e-3);
         prop_assert!((loc.longitude - lon).abs() < 1e-3);
+    }
+
+    #[test]
+    fn prop_coord_parser_crash_freedom_and_bounds(s in "\\PC{0,80}") {
+        if let Some(coords) = avicull::location::coord_parser::parse_coordinates(&s) {
+            prop_assert!(coords.latitude.is_finite() && (-90.0..=90.0).contains(&coords.latitude));
+            prop_assert!(coords.longitude.is_finite() && (-180.0..=180.0).contains(&coords.longitude));
+        }
     }
 }

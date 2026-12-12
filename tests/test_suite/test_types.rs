@@ -1,3 +1,7 @@
+//! # Integration Test: Test Types
+//!
+//! Core domain types: AssetBundle, BundleDecision, RoutingTier.
+
 use avicull::types::*;
 use std::path::PathBuf;
 
@@ -268,4 +272,113 @@ fn test_enum_variants_and_debug_representation() {
         assert!(!format!("{:?}", tier).is_empty());
         assert_eq!(*tier, tier.clone());
     }
+}
+
+#[test]
+fn test_species_prediction_category_checks_taxon_id_and_common_name_when_slug_unrecognized() {
+    let pred_by_tid = SpeciesPrediction {
+        taxon_id: "paisto1".to_string(),
+        common_name: "Unknown Name".to_string(),
+        folder_slug: "Unrecognized_Slug".to_string(),
+        scientific_name: "Mycteria leucocephala".to_string(),
+        visual_prob: 0.9,
+        geo_prior: 1.0,
+        combined_score: 0.9,
+    };
+    assert_eq!(
+        pred_by_tid.category(),
+        AssetCategory::Bird,
+        "Unrecognized folder_slug must fall through to taxon_id ('paisto1' -> Bird)"
+    );
+
+    let pred_explicit_no_subj = SpeciesPrediction {
+        taxon_id: "paisto1".to_string(),
+        common_name: "Painted Stork".to_string(),
+        folder_slug: "_No_Subject_Detected".to_string(),
+        scientific_name: String::new(),
+        visual_prob: 0.0,
+        geo_prior: 1.0,
+        combined_score: 0.0,
+    };
+    assert_eq!(
+        pred_explicit_no_subj.category(),
+        AssetCategory::NoSubjectDetected
+    );
+}
+
+#[test]
+fn test_bundle_decision_legacy_fallback_without_slug_is_no_subject_detected() {
+    let legacy_json = r#"{
+        "bundle_id": "legacy-no-slug",
+        "burst_id": null,
+        "detection_confidence": 0.0,
+        "bbox_xyxy_norm": null,
+        "top_predictions": [],
+        "frame_confidence": 0.0,
+        "final_confidence": 0.0,
+        "routing_tier": "NoBirdDetected"
+    }"#;
+    let dec: BundleDecision = serde_json::from_str(legacy_json).expect("deserialize legacy JSON");
+    assert_eq!(
+        dec.classification.category,
+        AssetCategory::NoSubjectDetected,
+        "Missing both classification and assigned_species_slug must NOT default to Bird"
+    );
+}
+
+#[test]
+fn test_classification_from_slug_and_from_db_fields_agree_on_underscore_slugs() {
+    assert_eq!(
+        Classification::from_slug("_foo").entity_slug,
+        Classification::from_db_fields(AssetCategory::Bird, "_foo").entity_slug,
+        "Classification::from_slug and from_db_fields must agree on sentinel/underscore prefixes"
+    );
+    assert_eq!(
+        Classification::from_slug("_foo"),
+        Classification::from_db_fields(AssetCategory::NoSubjectDetected, "_foo")
+    );
+}
+
+#[test]
+fn test_write_file_atomically_and_dataless_primitives() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let nested = dir.path().join("sub/dir/atomic.txt");
+
+    write_file_atomically(&nested, b"initial").expect("atomic write initial");
+    assert_eq!(std::fs::read(&nested).unwrap(), b"initial");
+
+    write_file_atomically(&nested, b"replaced").expect("atomic write overwrite");
+    assert_eq!(std::fs::read(&nested).unwrap(), b"replaced");
+
+    assert_eq!(SF_DATALESS, 0x4000_0000);
+    assert!(!is_dataless_file(&nested));
+    assert!(!is_dataless_file(&dir.path().join("missing_file.jpg")));
+}
+
+#[test]
+fn test_taxonomy_index_and_mode_from_str() {
+    assert!(!canonical_bird_common_names().is_empty());
+    assert!(is_known_bird_slug("paisto1"));
+    assert!(is_known_bird_slug("Painted_Stork"));
+    assert!(!is_known_bird_slug(""));
+
+    assert_eq!(
+        "in-place".parse::<OrganizationMode>().unwrap(),
+        OrganizationMode::InPlace
+    );
+    assert_eq!(
+        "hierarchy".parse::<OrganizationMode>().unwrap(),
+        OrganizationMode::HierarchicalHardlinkHierarchy
+    );
+    assert!("invalid".parse::<OrganizationMode>().is_err());
+
+    assert_eq!(
+        "fast".parse::<ReclassifyMode>().unwrap(),
+        ReclassifyMode::Fast
+    );
+    assert_eq!(
+        "forced-all".parse::<ReclassifyMode>().unwrap(),
+        ReclassifyMode::ForcedAll
+    );
+    assert!("invalid".parse::<ReclassifyMode>().is_err());
 }

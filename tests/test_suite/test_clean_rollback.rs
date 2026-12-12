@@ -1,3 +1,7 @@
+//! # Integration Test: Test Clean Rollback
+//!
+//! `avicull clean` rollback journaling for renames.
+
 use avicull::db::ManifestDb;
 use avicull::organizer::{
     clean_run_hardlinks, clean_run_operations, execute_inplace_bundle_rename,

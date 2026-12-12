@@ -70,24 +70,44 @@ COCO_ANIMAL_CLASS_IDS: frozenset[int] = frozenset(
 )
 
 
-class AssetCategory(str, Enum):
-    """High-level taxonomic domain or photographic genre category."""
+try:
+    from scripts._shared import AssetCategory as _SharedAssetCategory
+    from scripts._shared import sanitize_species_slug
+except ImportError:
+    import importlib
 
-    BIRD = "Bird"
-    MAMMALIA = "Mammalia"
-    INSECTA = "Insecta"
+    _shared_mod = importlib.import_module("_shared")
+    _SharedAssetCategory = _shared_mod.AssetCategory  # type: ignore[misc]
+    sanitize_species_slug = _shared_mod.sanitize_species_slug
+
+
+class AssetCategory(str, Enum):
+    """High-level taxonomic domain or photographic genre category.
+
+    Values are re-exported from ``scripts._shared`` (the single source of
+    truth, mirroring Rust ``AssetCategory``). ``HERPETOFAUNA`` and
+    ``UNKNOWN`` are retained as backwards-compatible aliases only; they are
+    NOT canonical values and normalize via ``_shared.normalize_category``.
+    """
+
+    BIRD = _SharedAssetCategory.BIRD.value
+    MAMMALIA = _SharedAssetCategory.MAMMALIA.value
+    INSECTA = _SharedAssetCategory.INSECTA.value
+    REPTILIA = _SharedAssetCategory.REPTILIA.value
+    AMPHIBIA = _SharedAssetCategory.AMPHIBIA.value
+    SCENERY = _SharedAssetCategory.SCENERY.value
+    ARCHITECTURE = _SharedAssetCategory.ARCHITECTURE.value
+    PORTRAIT = _SharedAssetCategory.PORTRAIT.value
+    ABSTRACT = _SharedAssetCategory.ABSTRACT.value
+    NO_SUBJECT_DETECTED = _SharedAssetCategory.NO_SUBJECT_DETECTED.value
+    # Legacy aliases (not in CANONICAL_CATEGORIES):
     HERPETOFAUNA = "Herpetofauna"
-    REPTILIA = "Reptilia"
-    AMPHIBIA = "Amphibia"
-    SCENERY = "Scenery"
-    PORTRAIT = "Portrait"
-    ARCHITECTURE = "Architecture"
-    ABSTRACT = "Abstract"
-    NO_SUBJECT_DETECTED = "No_Subject_Detected"
     UNKNOWN = "Unknown"
 
 
-CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
+CANONICAL_CATEGORIES: tuple[str, ...] = tuple(
+    c.value for c in AssetCategory if c.value not in {"Herpetofauna", "Unknown"}
+)
 
 # Mirror of the Rust REGION_CACHE_TTL_SECS freshness horizon for dynamic region cache files.
 REGION_CACHE_TTL_SECS = 90 * 86400
@@ -227,7 +247,7 @@ class InferencePrediction:
 
     def to_dict(self) -> dict[str, Any]:
         """Exports prediction record to serialized dictionary structure expected by avicull."""
-        slug = self.folder_slug or self.common_name.replace(" ", "_")
+        slug = self.folder_slug or sanitize_species_slug(self.common_name)
         cat_str = (
             self.category.value if isinstance(self.category, AssetCategory) else str(self.category)
         )
@@ -469,7 +489,14 @@ def load_vision_model(
 
 
 class AvianInferenceEngine:
-    def __init__(self, models_dir: str):
+    def __init__(self, models_dir: str, geo_prior_weight: float = 1.0):
+        import math
+
+        if not math.isfinite(geo_prior_weight) or geo_prior_weight < 0.0:
+            raise ValueError(
+                f"geo_prior_weight must be finite and non-negative, got {geo_prior_weight}"
+            )
+        self.geo_prior_weight = geo_prior_weight
         self.models_dir = models_dir
         self.device = "mps" if torch.backends.mps.is_available() else "cpu"
 
@@ -481,7 +508,12 @@ class AvianInferenceEngine:
         # 2. Load Precomputed Embeddings [N, 512]
         emb_path = os.path.join(models_dir, "species_embeddings.safetensors")
         emb_data = load_file(emb_path)
-        self.species_embeddings = emb_data["embeddings"].to(self.device)  # [11167, 512]
+        self.species_embeddings = emb_data["embeddings"].to(self.device)  # [11463, 512]
+        if len(self.taxonomy) != self.species_embeddings.shape[0]:
+            raise ValueError(
+                f"Taxonomy length ({len(self.taxonomy)}) != "
+                f"embeddings rows ({self.species_embeddings.shape[0]})"
+            )
 
         # 2b. Compute Category Centroid Vectors E_cat
         self.category_centroids = compute_category_centroids(self.species_embeddings, self.taxonomy)
@@ -505,13 +537,13 @@ class AvianInferenceEngine:
         self.regional_checklists: dict[str, set[str]] = {}
         self.regional_prior_tensors: dict[str, torch.Tensor] = {}
         candidates = [
+            os.path.join(self.models_dir, "regional_checklists.json"),
             os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                 "data",
                 "regional_checklists.json",
             ),
             os.path.join("data", "regional_checklists.json"),
-            os.path.join(self.models_dir, "regional_checklists.json"),
         ]
         for path in candidates:
             if os.path.exists(path):
@@ -677,7 +709,7 @@ class AvianInferenceEngine:
         crop_tensor = self.preprocess(crop).unsqueeze(0).to(self.device)
         with torch.no_grad():
             crop_emb = self.vision_model(crop_tensor)
-            crop_emb = crop_emb / crop_emb.norm(dim=-1, keepdim=True)
+            crop_emb = crop_emb / crop_emb.norm(dim=-1, keepdim=True).clamp(min=1e-12)
             crop_sims = (crop_emb @ self.species_embeddings.T)[0]
             peak_crop_sim = float(crop_sims.max().item())
 
@@ -694,7 +726,7 @@ class AvianInferenceEngine:
         full_tensor = self.preprocess(img).unsqueeze(0).to(self.device)
         with torch.no_grad():
             full_emb = self.vision_model(full_tensor)
-            full_emb = full_emb / full_emb.norm(dim=-1, keepdim=True)
+            full_emb = full_emb / full_emb.norm(dim=-1, keepdim=True).clamp(min=1e-12)
             full_sims = (full_emb @ self.species_embeddings.T)[0]
 
         anchor_res = classify_category_anchors(full_emb[0], self.category_centroids, margin=0.03)
@@ -1203,19 +1235,21 @@ def main() -> None:
         )
         if args.output_file:
             with open(args.output_file, "w", encoding="utf-8") as f:
-                json.dump(result, f, indent=2)
+                json.dump(result, f, indent=2, allow_nan=False)
         else:
-            print(json.dumps(result, indent=2))
+            print(json.dumps(result, indent=2, allow_nan=False))
         return
 
     if args.batch_file:
-        with open(args.batch_file) as f:
+        with open(args.batch_file, encoding="utf-8") as f:
             tasks = json.load(f)
 
         total_tasks = len(tasks)
         results = []
         for i, task in enumerate(tasks):
             img_path = task.get("primary_image")
+            if not img_path:
+                raise ValueError(f"batch task {i} is missing required 'primary_image' field")
             trip = task.get("trip_folder_name", "")
             lat = task.get("latitude")
             lon = task.get("longitude")
@@ -1246,9 +1280,9 @@ def main() -> None:
 
         if args.output_file:
             with open(args.output_file, "w", encoding="utf-8") as f:
-                json.dump(results, f)
+                json.dump(results, f, allow_nan=False)
         else:
-            print(json.dumps(results))
+            print(json.dumps(results, allow_nan=False))
 
 
 if __name__ == "__main__":

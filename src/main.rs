@@ -110,8 +110,8 @@ fn execute_mount(args: &avicull::cli::MountArgs) {
         let service =
             avicull::storage::mount_service::MountService::new(config, tree, backend);
 
-        let bound_addr = match service.bind_listener().await {
-            Ok(addr) => addr,
+        let (bound_addr, listener) = match service.bind_listener().await {
+            Ok((addr, listener)) => (addr, listener),
             Err(e) => {
                 eprintln!("Failed to bind loopback TCP port: {e}");
                 std::process::exit(1);
@@ -145,7 +145,15 @@ fn execute_mount(args: &avicull::cli::MountArgs) {
         println!("Virtual volume is active. Press Ctrl+C to unmount and exit.");
 
         // Clean teardown signal trap
-        let _ = tokio::signal::ctrl_c().await;
+        let server_task = tokio::spawn(async move {
+            if let Err(e) = service.serve_with_listener(listener).await {
+                eprintln!("WebDAV server error: {e}");
+            }
+        });
+        tokio::select! {
+            _ = server_task => {},
+            _ = tokio::signal::ctrl_c() => {},
+        }
         println!("\nReceived shutdown signal. Cleaning up mount point...");
 
         #[cfg(target_os = "macos")]

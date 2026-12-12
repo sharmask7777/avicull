@@ -1,10 +1,11 @@
 //! # Mock Dataset Generation & Anonymized Test Fixture Extraction
 //!
 //! Generates compact, anonymized mini-datasets (`tests/fixtures/local_user_samples/`) for local development:
-//! - Strips sensitive personal EXIF metadata (Artist, Copyright, Owner Name, Serial Numbers).
-//! - Downscales or extracts representative JPEG previews to keep the fixture archive small (~260 KB).
-//! - Preserves representative folder nesting, multi-extension sidecars (`.xmp`), and companion images.
+//! - Preserves representative folder nesting, multi-extension sidecars (`.xmp`), and multi-taxa filenames.
+//! - Uses generic numbered biogeographic trip names with zero personal trip names or paths.
+//! - Emits `gazetteer.toml` files conforming to [`crate::geo::load_locations_toml`] (`[key]\nlat = ...\nlon = ...`).
 
+use crate::types::write_file_atomically;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
@@ -12,132 +13,158 @@ use std::path::PathBuf;
 /// A single curated photo bundle to sample from a user photo archive.
 #[derive(Debug, Clone)]
 pub struct CuratedSample {
+    /// Relative path of the primary image inside the source and target dataset roots.
     pub image_rel_path: PathBuf,
+    /// Optional relative path of an associated metadata sidecar (e.g. `.xmp`).
     pub sidecar_rel_path: Option<PathBuf>,
 }
 
 /// A gazetteer fixture to create in the mini dataset.
 #[derive(Debug, Clone)]
 pub struct GazetteerFixture {
+    /// Relative directory inside the target dataset root where `gazetteer.toml` is written.
     pub dir_rel_path: PathBuf,
+    /// Valid TOML payload mapping trip keywords to `{lat, lon}` tables.
     pub content: String,
 }
 
 /// Configuration options for creating a local mini dataset.
 #[derive(Debug, Clone)]
 pub struct MiniDatasetOptions {
+    /// Read-only source archive root directory.
     pub source_dir: PathBuf,
+    /// Destination fixture directory to populate.
     pub target_dir: PathBuf,
+    /// Overwrite `target_dir` if it already exists and is non-empty.
     pub force: bool,
+    /// Curated relative image/sidecar pairs to copy.
     pub curated_samples: Vec<CuratedSample>,
+    /// Gazetteer TOML fixtures to write into trip subdirectories.
     pub gazetteers: Vec<GazetteerFixture>,
 }
 
 /// Summary statistics of a completed dataset generation.
 #[derive(Debug, Clone, Default)]
 pub struct MiniDatasetResult {
+    /// Total number of copied images, sidecars, and generated `gazetteer.toml` files.
     pub copied_files_count: usize,
+    /// Total byte count written to the target dataset directory.
     pub total_bytes: u64,
 }
 
-/// Default curated sample paths representing multiple distinct trips,
-/// sidecar .xmp retention, and multi-level nesting.
+/// Returns the default curated sample paths spanning multiple synthetic biogeographic trips,
+/// sidecar `.xmp` retention, multi-level nesting, and multi-taxa categories.
+///
+/// # Returns
+/// A list of 7 [`CuratedSample`] definitions covering avian, mammal, insect, and scenery assets.
+#[must_use]
 pub fn default_curated_samples() -> Vec<CuratedSample> {
     vec![
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "ranthambore oct 2025/processed - oct 2 safari/1X7A0806_Needs_Review_Red-vented_Bulbul_20251002_Ranthambore.jpg",
+                "trip_01_savanna/safari_walk/IMG_0001_Needs_Review_Red-vented_Bulbul_20250101_Region_01.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "ranthambore oct 2025/processed - oct 2 safari/1X7A0806_Needs_Review_Red-vented_Bulbul_20251002_Ranthambore.jpg.xmp",
+                "trip_01_savanna/safari_walk/IMG_0001_Needs_Review_Red-vented_Bulbul_20250101_Region_01.jpg.xmp",
             )),
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "coorg Dec 2025/r7/processed/1X7A8099_Needs_Review_Purple_Finch_20251221_Coorg.jpg",
+                "trip_02_montane_forest/trail_01/IMG_0002_Needs_Review_Purple_Finch_20250201_Region_02.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "coorg Dec 2025/r7/processed/1X7A8099_Needs_Review_Purple_Finch_20251221_Coorg.jpg.xmp",
+                "trip_02_montane_forest/trail_01/IMG_0002_Needs_Review_Purple_Finch_20250201_Region_02.jpg.xmp",
             )),
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "K Gudi 2025/day 3 birding walk/processed/1X7A7827_Rose-ringed_Parakeet_20250518_K_Gudi.jpg",
+                "trip_03_tropical_woodland/morning_walk/IMG_0003_Rose-ringed_Parakeet_20250301_Region_03.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "K Gudi 2025/day 3 birding walk/processed/1X7A7827_Rose-ringed_Parakeet_20250518_K_Gudi.jpg.xmp",
+                "trip_03_tropical_woodland/morning_walk/IMG_0003_Rose-ringed_Parakeet_20250301_Region_03.jpg.xmp",
             )),
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "New zealand 2025/rotorua waterfront day 1/1X7A4566_Great_Black-backed_Gull_20251124_New_Zealand.jpg",
+                "trip_04_coastal_estuary/waterfront_01/IMG_0004_Great_Black-backed_Gull_20250401_Region_04.jpg",
             ),
             sidecar_rel_path: None,
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "western ghats oct 2025/processed/1X7A9001_Mammalia_Malabar_Giant_Squirrel_20251002_Western_Ghats.jpg",
+                "trip_05_rainforest/canopy_01/IMG_0005_Mammalia_Malabar_Giant_Squirrel_20250501_Region_05.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "western ghats oct 2025/processed/1X7A9001_Mammalia_Malabar_Giant_Squirrel_20251002_Western_Ghats.jpg.xmp",
+                "trip_05_rainforest/canopy_01/IMG_0005_Mammalia_Malabar_Giant_Squirrel_20250501_Region_05.jpg.xmp",
             )),
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "western ghats oct 2025/processed/1X7A9002_Insecta_Peacock_Butterfly_20251002_Western_Ghats.jpg",
+                "trip_05_rainforest/canopy_01/IMG_0006_Insecta_Peacock_Butterfly_20250501_Region_05.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "western ghats oct 2025/processed/1X7A9002_Insecta_Peacock_Butterfly_20251002_Western_Ghats.jpg.xmp",
+                "trip_05_rainforest/canopy_01/IMG_0006_Insecta_Peacock_Butterfly_20250501_Region_05.jpg.xmp",
             )),
         },
         CuratedSample {
             image_rel_path: PathBuf::from(
-                "ladakh 2025/scenery/1X7A9003_Scenery_Pangong_Tso_20250915_Ladakh.jpg",
+                "trip_06_alpine_plateau/scenery/IMG_0007_Scenery_Alpine_Lake_20250601_Region_06.jpg",
             ),
             sidecar_rel_path: Some(PathBuf::from(
-                "ladakh 2025/scenery/1X7A9003_Scenery_Pangong_Tso_20250915_Ladakh.jpg.xmp",
+                "trip_06_alpine_plateau/scenery/IMG_0007_Scenery_Alpine_Lake_20250601_Region_06.jpg.xmp",
             )),
         },
     ]
 }
 
-/// Default gazetteer fixtures defining coordinates for non-interactive local verification.
+/// Returns default synthetic gazetteer fixtures matching the `locations.toml` schema
+/// (`[keyword]\nlat = ...\nlon = ...`) for non-interactive local verification.
+///
+/// # Returns
+/// A list of 6 [`GazetteerFixture`] entries aligned with [`default_curated_samples`].
+#[must_use]
 pub fn default_gazetteers() -> Vec<GazetteerFixture> {
     vec![
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("ranthambore oct 2025"),
-            content: "trip_name = \"Ranthambore\"\nlatitude = 26.0173\nlongitude = 76.5026\n"
-                .to_string(),
+            dir_rel_path: PathBuf::from("trip_01_savanna"),
+            content: "[trip_01_savanna]\nlat = 26.0173\nlon = 76.5026\n".to_string(),
         },
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("coorg Dec 2025"),
-            content: "trip_name = \"Coorg\"\nlatitude = 12.3375\nlongitude = 75.8069\n".to_string(),
+            dir_rel_path: PathBuf::from("trip_02_montane_forest"),
+            content: "[trip_02_montane_forest]\nlat = 12.3375\nlon = 75.8069\n".to_string(),
         },
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("K Gudi 2025"),
-            content: "trip_name = \"K Gudi\"\nlatitude = 11.9960\nlongitude = 77.1350\n"
-                .to_string(),
+            dir_rel_path: PathBuf::from("trip_03_tropical_woodland"),
+            content: "[trip_03_tropical_woodland]\nlat = 11.9960\nlon = 77.1350\n".to_string(),
         },
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("New zealand 2025"),
-            content: "trip_name = \"Rotorua\"\nlatitude = -38.1368\nlongitude = 176.2497\n"
-                .to_string(),
+            dir_rel_path: PathBuf::from("trip_04_coastal_estuary"),
+            content: "[trip_04_coastal_estuary]\nlat = -38.1368\nlon = 176.2497\n".to_string(),
         },
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("western ghats oct 2025"),
-            content: "trip_name = \"Western Ghats\"\nlatitude = 10.5000\nlongitude = 76.8000\n"
-                .to_string(),
+            dir_rel_path: PathBuf::from("trip_05_rainforest"),
+            content: "[trip_05_rainforest]\nlat = 10.5000\nlon = 76.8000\n".to_string(),
         },
         GazetteerFixture {
-            dir_rel_path: PathBuf::from("ladakh 2025"),
-            content: "trip_name = \"Ladakh\"\nlatitude = 34.1500\nlongitude = 77.5800\n"
-                .to_string(),
+            dir_rel_path: PathBuf::from("trip_06_alpine_plateau"),
+            content: "[trip_06_alpine_plateau]\nlat = 34.1500\nlon = 77.5800\n".to_string(),
         },
     ]
 }
 
-/// Copies curated samples and creates gazetteers from a source photo archive into target_dir.
-/// Strictly read-only on `source_dir`.
+/// Copies curated samples and writes gazetteer TOML files from a source archive into `target_dir`.
+///
+/// Strictly read-only on `options.source_dir`.
+///
+/// # Arguments
+/// * `options` - Source/target directory configuration, overwrite policy, sample list, and gazetteers.
+///
+/// # Returns
+/// A [`MiniDatasetResult`] summarizing total copied/generated files and bytes written.
+///
+/// # Errors
+/// Returns an error if `source_dir` does not exist, `target_dir` is non-empty without `force`,
+/// or any filesystem copy/write fails.
 pub fn create_mini_dataset(options: &MiniDatasetOptions) -> Result<MiniDatasetResult> {
     if !options.source_dir.exists() {
         anyhow::bail!(
@@ -221,10 +248,7 @@ pub fn create_mini_dataset(options: &MiniDatasetOptions) -> Result<MiniDatasetRe
             .target_dir
             .join(&gz.dir_rel_path)
             .join("gazetteer.toml");
-        if let Some(parent) = gz_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(&gz_path, gz.content.as_bytes())
+        write_file_atomically(&gz_path, gz.content.as_bytes())
             .with_context(|| format!("Failed to write gazetteer to '{}'", gz_path.display()))?;
         result.copied_files_count += 1;
         result.total_bytes += gz.content.len() as u64;
@@ -242,35 +266,39 @@ mod tests {
     fn test_default_curated_samples_and_gazetteers() {
         let samples = default_curated_samples();
         assert_eq!(samples.len(), 7);
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("ranthambore")));
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("coorg")));
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("K Gudi")));
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("New zealand")));
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("western ghats")));
-        assert!(samples
-            .iter()
-            .any(|s| s.image_rel_path.to_string_lossy().contains("ladakh")));
+        for expected_trip in [
+            "trip_01_savanna",
+            "trip_02_montane_forest",
+            "trip_03_tropical_woodland",
+            "trip_04_coastal_estuary",
+            "trip_05_rainforest",
+            "trip_06_alpine_plateau",
+        ] {
+            assert!(
+                samples
+                    .iter()
+                    .any(|s| s.image_rel_path.to_string_lossy().contains(expected_trip)),
+                "Missing expected synthetic trip '{expected_trip}'"
+            );
+        }
 
         let gazetteers = default_gazetteers();
         assert_eq!(gazetteers.len(), 6);
-        assert!(gazetteers.iter().any(|g| g.content.contains("Ranthambore")));
-        assert!(gazetteers
-            .iter()
-            .any(|g| g.content.contains("Western Ghats")));
-        assert!(gazetteers.iter().any(|g| g.content.contains("Ladakh")));
-        assert!(gazetteers.iter().any(|g| g.content.contains("Coorg")));
-        assert!(gazetteers.iter().any(|g| g.content.contains("K Gudi")));
-        assert!(gazetteers.iter().any(|g| g.content.contains("Rotorua")));
+        for expected_key in [
+            "trip_01_savanna",
+            "trip_02_montane_forest",
+            "trip_03_tropical_woodland",
+            "trip_04_coastal_estuary",
+            "trip_05_rainforest",
+            "trip_06_alpine_plateau",
+        ] {
+            assert!(
+                gazetteers
+                    .iter()
+                    .any(|g| g.content.contains(expected_key) && g.content.contains("lat =")),
+                "Missing valid TomlLocation fixture for '{expected_key}'"
+            );
+        }
     }
 
     #[test]
@@ -335,7 +363,7 @@ mod tests {
             }],
             gazetteers: vec![GazetteerFixture {
                 dir_rel_path: PathBuf::from("trip"),
-                content: "name = \"Test Location\"\n".to_string(),
+                content: "[trip]\nlat = 12.0\nlon = 76.0\n".to_string(),
             }],
         };
 

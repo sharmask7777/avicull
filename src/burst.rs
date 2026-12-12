@@ -67,7 +67,17 @@ impl ClassifiedBundleItem {
 
 /// Computes the cosine similarity between two feature vectors in $[-1.0, 1.0]$.
 ///
-/// Returns `0.0` if vector dimensions differ or vector magnitudes are near zero ($< 10^{-12}$).
+/// $$\text{sim}(a, b) = \frac{\sum_i a_i b_i}{\sqrt{\sum_i a_i^2} \sqrt{\sum_i b_i^2}}$$
+///
+/// Returns `0.0` if vector dimensions differ, any element is non-finite (`NaN`/`Inf`),
+/// or vector magnitudes are near zero ($\le 10^{-12}$).
+///
+/// # Arguments
+/// * `a` - First feature vector.
+/// * `b` - Second feature vector.
+///
+/// # Returns
+/// Cosine similarity clamped to `[-1.0, 1.0]`, or `0.0` on invalid/degenerate input.
 #[inline]
 pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     if a.len() != b.len() || a.is_empty() {
@@ -78,13 +88,16 @@ pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
     let mut norm_b = 0.0f32;
 
     for (&x, &y) in a.iter().zip(b.iter()) {
+        if !x.is_finite() || !y.is_finite() {
+            return 0.0;
+        }
         dot += x * y;
         norm_a += x * x;
         norm_b += y * y;
     }
 
     let denom = norm_a.sqrt() * norm_b.sqrt();
-    if denom <= 1e-12 {
+    if !denom.is_finite() || !dot.is_finite() || denom <= 1e-12 {
         0.0
     } else {
         (dot / denom).clamp(-1.0, 1.0)
@@ -154,12 +167,42 @@ fn determine_assigned_slug(
     })
 }
 
-fn compute_burst_routing_tier(
+/// Computes the [`RoutingTier`] for an avian subject given its classification confidence,
+/// detection confidence, and configured thresholds.
+///
+/// # Arguments
+/// * `final_conf` - Final classification confidence in `[0.0, 1.0]`.
+/// * `det_conf` - Effective bird detection confidence in `[0.0, 1.0]`.
+/// * `min_conf` - Minimum classification confidence for [`RoutingTier::ConfirmedSpecies`].
+/// * `min_detect` - Minimum detection confidence below which [`RoutingTier::NoBirdDetected`] is returned.
+///
+/// # Returns
+/// The resolved [`RoutingTier`].
+#[must_use]
+pub fn compute_burst_routing_tier(
+    final_conf: f32,
+    det_conf: f32,
+    min_conf: f32,
+    min_detect: f32,
+) -> RoutingTier {
+    if det_conf < min_detect {
+        RoutingTier::NoBirdDetected
+    } else if det_conf < (min_detect + 0.15).min(0.95) {
+        RoutingTier::NeedsReview
+    } else if final_conf >= min_conf {
+        RoutingTier::ConfirmedSpecies
+    } else {
+        RoutingTier::NeedsReview
+    }
+}
+
+fn compute_burst_routing_tier_for_item(
     item: &ClassifiedBundleItem,
     assigned_slug: &str,
     effective_det: f32,
     final_conf: f32,
     min_confidence: f32,
+    min_detect: f32,
 ) -> RoutingTier {
     let is_bird = item.category() == AssetCategory::Bird;
     let is_no_subject = item.category() == AssetCategory::NoSubjectDetected
@@ -169,15 +212,7 @@ fn compute_burst_routing_tier(
     if is_no_subject {
         RoutingTier::NoBirdDetected
     } else if is_bird {
-        if effective_det < 0.35 {
-            RoutingTier::NoBirdDetected
-        } else if effective_det < 0.50 {
-            RoutingTier::NeedsReview
-        } else if final_conf >= min_confidence {
-            RoutingTier::ConfirmedSpecies
-        } else {
-            RoutingTier::NeedsReview
-        }
+        compute_burst_routing_tier(final_conf, effective_det, min_confidence, min_detect)
     } else if effective_det < 0.25 && final_conf < min_confidence {
         RoutingTier::NoBirdDetected
     } else if final_conf >= min_confidence {
@@ -244,9 +279,11 @@ fn process_single_burst(
             .find(|(id, _)| id == &best_species)
             .map_or(0.0, |(_, p)| *p);
 
-        let final_conf = match confidence_mode {
-            ConfidenceMode::BurstConsensus => best_consensus_score.max(0.0),
-            ConfidenceMode::PerFrame => per_frame_for_winner.max(0.0),
+        let (item_slug, final_conf) = match confidence_mode {
+            ConfidenceMode::BurstConsensus => {
+                (assigned_slug.clone(), best_consensus_score.max(0.0))
+            }
+            ConfidenceMode::PerFrame => (assigned_slug.clone(), per_frame_for_winner.max(0.0)),
         };
 
         let effective_det = match confidence_mode {
@@ -254,12 +291,13 @@ fn process_single_burst(
             ConfidenceMode::PerFrame => item.detection_confidence,
         };
 
-        let routing_tier = compute_burst_routing_tier(
+        let routing_tier = compute_burst_routing_tier_for_item(
             item,
-            &assigned_slug,
+            &item_slug,
             effective_det,
             final_conf,
             min_confidence,
+            0.35,
         );
 
         burst_decisions.push(BundleDecision {
@@ -270,7 +308,7 @@ fn process_single_burst(
             top_predictions: item.top_predictions.clone(),
             frame_confidence: frame_conf,
             final_confidence: final_conf,
-            classification: Classification::from_slug(&assigned_slug),
+            classification: Classification::from_slug(&item_slug),
             routing_tier,
             is_user_override: false,
             review_state: crate::types::ReviewState::None,
@@ -331,15 +369,23 @@ pub fn smooth_burst_consensus(
         }
     }
 
-    // Preserve original bundle order from input items
-    let mut decision_map: HashMap<String, BundleDecision> = HashMap::new();
+    // Preserve original bundle order from input items (including duplicate bundle_ids)
+    let mut decision_map: HashMap<String, std::collections::VecDeque<BundleDecision>> =
+        HashMap::new();
     for d in decisions {
-        decision_map.insert(d.bundle_id.clone(), d);
+        decision_map
+            .entry(d.bundle_id.clone())
+            .or_default()
+            .push_back(d);
     }
 
     items
         .iter()
-        .filter_map(|it| decision_map.remove(&it.bundle_id))
+        .filter_map(|it| {
+            decision_map
+                .get_mut(&it.bundle_id)
+                .and_then(std::collections::VecDeque::pop_front)
+        })
         .collect()
 }
 

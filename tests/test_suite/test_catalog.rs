@@ -1,3 +1,9 @@
+//! # HTML Catalog & Client-Side Script Integration Tests
+//!
+//! Validates HTML catalog generation, client-side JavaScript command builders,
+//! autocomplete ranking, multi-taxa categorization, and correction workflows.
+
+use crate::common::copy_models_fixture_to_temp;
 use avicull::catalog::{generate_html_catalog, CatalogItem, ClassifiedBundleItem};
 use avicull::db::ManifestDb;
 use avicull::types::{
@@ -9,28 +15,6 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use tempfile::tempdir;
-
-fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
-    let dst = host.join("models_copy");
-    std::fs::create_dir_all(&dst).unwrap();
-    let mut stack = vec![src_root.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let from = entry.path();
-            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
-            let to = dst.join(&rel);
-            if from.is_dir() {
-                std::fs::create_dir_all(&to).unwrap();
-                stack.push(from);
-            } else {
-                std::fs::copy(&from, &to).unwrap();
-            }
-        }
-    }
-    dst
-}
 
 #[test]
 fn test_generate_html_catalog_basic() {
@@ -625,7 +609,7 @@ fn test_mislabel_correction_script_generation_sidecars_and_extensions() {
 
     // 2. Hierarchy mode must move sidecars and companions along with primary
     assert!(
-        html_content.contains(r#"commands.push(`mv "${sc}" "${targetDir}/${scFilename}"`);"#),
+        html_content.contains(r#"commands.push(`mv "${escapeShellArg(sc)}" "${escapeShellArg(targetDir)}/${escapeShellArg(scFilename)}"`);"#),
         "Hierarchy mode must emit mv commands for companion and sidecar files"
     );
 
@@ -2658,9 +2642,13 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
         const scriptCode = html.substring(scriptStart + 8, scriptEnd);
 
         // Minimal DOM mock
-        const galleryGridObj = {{ innerHTML: '' }};
+        const galleryGridObj = {{ innerHTML: '', children: [], dataset: {{}},
+          appendChild(c) {{ this.children.push(c); return c; }},
+          replaceChildren(...cs) {{ this.children = cs; }},
+          querySelectorAll() {{ return []; }} }};
         const cardsMap = {{}};
-        const modalThumbObj = {{ src: '', dataset: {{}}, style: {{}} }};
+        const modalThumbObj = {{ src: '', dataset: {{}}, style: {{}},
+          setAttribute(k, v) {{ this[k] = v; }} }};
         global.document = {{
           getElementById: (id) => {{
             if (id === 'catalog-data') {{
@@ -2701,6 +2689,15 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
             }}
             return null;
           }},
+          createElement(tag) {{
+            const elObj = {{ tagName: tag, children: [], dataset: {{}}, style: {{}},
+              classList: {{ add: () => {{}}, remove: () => {{}}, contains: () => false }},
+              setAttribute(k, v) {{ this[k] = v; }},
+              appendChild(c) {{ this.children.push(c); return c; }},
+              addEventListener() {{}} }};
+            return elObj;
+          }},
+          createTextNode(t) {{ return {{ nodeType: 3, textContent: String(t) }}; }},
           querySelectorAll: () => [],
           addEventListener: () => {{}}
         }};
@@ -2721,8 +2718,10 @@ fn test_catalog_standalone_dynamic_high_res_replacement() {
         // Call renderGallery
         renderGallery();
         const grid = global.document.getElementById('galleryGrid');
-        if (!grid.innerHTML.includes('data:image/jpeg;base64,mockthumb')) {{
-          console.error("FAIL: rendered HTML does not use embedded thumbnail initially! innerHTML was:", grid.innerHTML);
+        const renderedCard = grid.children && grid.children[0];
+        const renderedImg = renderedCard && renderedCard.children.find(c => c.className === 'card-media')?.children?.find(c => c.tagName === 'img');
+        if (!renderedImg || renderedImg.src !== 'data:image/jpeg;base64,mockthumb') {{
+          console.error("FAIL: rendered DOM does not use embedded thumbnail initially!");
           process.exit(1);
         }}
 
@@ -3349,14 +3348,14 @@ fn test_catalog_html_template_contains_category_filter_pills() {
 
 fn make_mock_svg_data_uri(species: &str, color: &str) -> String {
     format!(
-        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='240'><rect width='100%' height='100%' fill='{color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'>{species}</text></svg>"
+        "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='100%25' height='100%25' fill='{color}'/%3E<text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'%3E{species}%3C/text%3E%3C/svg%3E"
     )
 }
 
 #[test]
 fn test_generate_taxa_catalog_fixture_for_playwright() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fixture_path = manifest_dir.join("fixtures/test_taxa_catalog.html");
+    let dir = tempdir().expect("create tempdir for taxa catalog fixture");
+    let fixture_path = dir.path().join("test_taxa_catalog.html");
 
     let item1 = CatalogItem {
         bundle_id: "b-bird-1".to_string(),

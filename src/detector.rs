@@ -1,4 +1,4 @@
-//! # Bird Subject Detection & Intelligent Square ROI Cropping
+//! # Bird Subject Detection & Intelligent ROI Cropping
 //!
 //! High-resolution avian photographs often contain small bird subjects against expansive backgrounds
 //! (foliage, wetlands, open sky). Feeding the full uncropped image directly to species classification networks
@@ -7,8 +7,8 @@
 //! This module provides:
 //! 1. [`BirdDetector`]: Trait abstraction for YOLO / CoreML object detection backends.
 //! 2. [`select_and_pad_bird_crop`]: Selection of the most prominent avian subject maximizing $\text{confidence} \times \text{area}$,
-//!    expanding the bounding box symmetrically by 15% to capture diagnostic tail feathers and crests,
-//!    and resampling via high-fidelity Lanczos3.
+//!    expanding the bounding box by 15% per axis with border clamping to capture diagnostic tail feathers and crests,
+//!    and resampling via high-fidelity Lanczos3 with `resize_exact`.
 
 use anyhow::Result;
 use image::imageops::FilterType;
@@ -26,6 +26,9 @@ pub struct Detection {
 
 /// Abstract Bird Detector interface for testability and runtime flexibility.
 pub trait BirdDetector: Send + Sync {
+    ///
+    /// # Errors
+    /// Returns an error if inference fails or the model backend is unavailable.
     fn detect(&self, image: &DynamicImage) -> Result<Vec<Detection>>;
 }
 
@@ -46,12 +49,18 @@ impl BirdDetector for MockBirdDetector {
     }
 }
 
-/// ONNX Runtime YOLO11 bird detector.
+/// Placeholder / fallback ONNX Runtime YOLO11 bird detector.
+///
+/// Returns a whole-frame detection when native CoreML weights are not loaded.
 pub struct OrtBirdDetector {
+    /// Path to the ONNX / CoreML model weights.
     pub model_path: std::path::PathBuf,
 }
 
 impl OrtBirdDetector {
+    ///
+    /// # Errors
+    /// Returns an error if the model file cannot be loaded by the ONNX runtime.
     pub fn new(model_path: &Path) -> Result<Self> {
         Ok(Self {
             model_path: model_path.to_path_buf(),
@@ -73,21 +82,39 @@ impl BirdDetector for OrtBirdDetector {
     }
 }
 
-/// Selects the best bird candidate maximizing confidence * area,
-/// expands the bounding box by 15% with border clamping, crops, and resamples with Lanczos3.
+/// Selects the best bird candidate maximizing `confidence * area`,
+/// expands the bounding box by 15% per axis with border clamping, crops, and resamples with `resize_exact` (Lanczos3).
+///
+/// # Arguments
+/// * `image` - Source image to crop from.
+/// * `detections` - Candidate detections from a [`BirdDetector`].
+/// * `min_detect` - Minimum detection confidence threshold.
+/// * `target_size` - Output `(width, height)` in pixels; returns `None` if either dimension is `0`.
+///
+/// # Returns
+/// `Some((cropped_image, chosen_bbox_xyxy, chosen_confidence))`, or `None` if no valid bird detection exists
+/// or `target_size` has a zero dimension.
 pub fn select_and_pad_bird_crop(
     image: &DynamicImage,
     detections: &[Detection],
     min_detect: f32,
     target_size: (u32, u32),
 ) -> Option<(DynamicImage, [f32; 4], f32)> {
+    if target_size.0 == 0 || target_size.1 == 0 {
+        return None;
+    }
+
     let img_w = image.width() as f32;
     let img_h = image.height() as f32;
 
     let mut best_candidate: Option<(&Detection, f32)> = None;
 
     for det in detections {
-        if det.class_id != COCO_BIRD_CLASS_ID || det.confidence < min_detect {
+        if det.class_id != COCO_BIRD_CLASS_ID
+            || !det.confidence.is_finite()
+            || det.confidence < min_detect
+            || det.bbox_xyxy.iter().any(|v| !v.is_finite())
+        {
             continue;
         }
 

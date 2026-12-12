@@ -1,3 +1,8 @@
+//! # Catalog HTML Snapshot Parity Tests
+//!
+//! Asserts byte-exact snapshot parity for generated catalog HTML across all
+//! [`OrganizationMode`] variants after normalizing nondeterministic fields.
+
 use avicull::catalog::{generate_html_catalog, CatalogItem};
 use avicull::types::{AssetCategory, OrganizationMode, RoutingTier, SpeciesPrediction};
 use std::fs;
@@ -167,10 +172,19 @@ fn assert_catalog_snapshot_parity(mode: OrganizationMode, snapshot_filename: &st
         .join("tests/fixtures/snapshots")
         .join(snapshot_filename);
 
-    if !snapshot_path.exists() || std::env::var("UPDATE_SNAPSHOTS").is_ok() {
-        fs::create_dir_all(snapshot_path.parent().unwrap()).expect("create snapshot dir");
+    let update_snapshots = std::env::var("UPDATE_SNAPSHOTS").as_deref() == Ok("1");
+    if update_snapshots {
+        if let Some(parent) = snapshot_path.parent() {
+            fs::create_dir_all(parent).expect("create snapshot dir");
+        }
         fs::write(&snapshot_path, &normalized_html).expect("write reference snapshot");
         println!("Reference snapshot written to {:?}", snapshot_path);
+    } else if !snapshot_path.exists() {
+        panic!(
+            "Missing catalog snapshot baseline at {:?} for mode {:?}. \
+             Run with UPDATE_SNAPSHOTS=1 to create or refresh snapshot baselines.",
+            snapshot_path, mode
+        );
     }
 
     let reference_html =

@@ -50,6 +50,7 @@ max-statements = 50
 
 [tool.mypy]
 python_version = "3.10"
+explicit_package_bases = true
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = true
@@ -74,7 +75,9 @@ root_packages = ["scripts"]
 name = "Data prep pipelines must not depend on heavy inference runtime"
 type = "forbidden"
 source_modules = [
+    "scripts._shared",
     "scripts.build_gazetteer",
+    "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
 ]
@@ -86,9 +89,15 @@ forbidden_modules = [
 name = "Independent scripts must remain modular and cycle-free"
 type = "independence"
 modules = [
+    "scripts._shared",
     "scripts.build_gazetteer",
+    "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
+    "scripts.infer",
+]
+ignore_imports = [
+    "scripts.* -> scripts._shared",
 ]
 
 [tool.pytest.ini_options]
@@ -99,7 +108,6 @@ addopts = "--strict-markers -ra"
 
 [tool.coverage.run]
 source = ["scripts"]
-omit = ["scripts/test_export_mock.py"]
 
 [tool.coverage.report]
 fail_under = 95

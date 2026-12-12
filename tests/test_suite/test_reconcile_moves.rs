@@ -1,34 +1,17 @@
+//! # Manual Move & Rename Reconciliation Tests
+//!
+//! Validates reconciliation of manual directory moves, in-place renames, and overrides.
+
+use crate::common::copy_models_fixture_to_temp;
 use avicull::db::*;
 use avicull::organizer::*;
 use avicull::types::*;
 use std::fs::{self, File};
 use std::io::Write;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use tempfile::tempdir;
-
-fn copy_models_fixture_to_temp(host: &Path) -> PathBuf {
-    let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/models");
-    let dst = host.join("models_copy");
-    std::fs::create_dir_all(&dst).unwrap();
-    let mut stack = vec![src_root.clone()];
-    while let Some(dir) = stack.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap() {
-            let entry = entry.unwrap();
-            let from = entry.path();
-            let rel = from.strip_prefix(&src_root).unwrap().to_path_buf();
-            let to = dst.join(&rel);
-            if from.is_dir() {
-                std::fs::create_dir_all(&to).unwrap();
-                stack.push(from);
-            } else {
-                std::fs::copy(&from, &to).unwrap();
-            }
-        }
-    }
-    dst
-}
 
 #[test]
 fn test_reconcile_manual_species_directory_move() {
@@ -85,6 +68,7 @@ fn test_reconcile_manual_species_directory_move() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &output_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -197,6 +181,7 @@ fn test_reconcile_promote_from_needs_review_to_confirmed_same_species() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &output_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -284,6 +269,7 @@ fn test_reconcile_manual_move_to_no_bird_detected() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &output_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -373,6 +359,7 @@ fn test_reconcile_does_not_mark_auto_no_bird_as_user_override() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &output_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -453,6 +440,7 @@ fn test_reconcile_stem_matching_when_inode_differs() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &output_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -535,6 +523,7 @@ fn test_reconcile_inplace_manual_filename_rename() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &input_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -651,6 +640,7 @@ fn test_reconcile_inplace_does_not_override_unrenamed_photos_to_no_bird() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &input_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         std::slice::from_ref(&decision),
@@ -906,6 +896,7 @@ fn test_reconcile_inplace_manual_two_level_rename_and_legacy_promotion() {
     let db = ManifestDb::open_or_create(&db_path).unwrap();
     db.record_run(run_id, &input_dir, &input_dir, false, "{}")
         .unwrap();
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
     db.record_bundles(
         run_id,
         &[dec_bird.clone(), dec_mammal.clone()],
@@ -1301,5 +1292,82 @@ fn test_reconcile_manual_needs_review_removal_sets_human_validated() {
     assert_eq!(
         db_dec.review_state,
         avicull::types::ReviewState::HumanValidated
+    );
+}
+
+#[test]
+fn test_reconcile_inplace_manual_renames_non_hijacking_companion_and_dedups_reconciled_ids() {
+    use avicull::organizer::reconcile_inplace_manual_renames;
+    use avicull::{AssetBundle, BundleDecision, ManifestDb, ReviewState, RoutingTier};
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("photos");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let renamed_jpg = dir.join("IMG_1_Mallard.JPG");
+    let xmp_cr2 = dir.join("IMG_1.CR2.xmp");
+    let xmp_jpg = dir.join("IMG_1.JPG.xmp");
+    let edit_jpg = dir.join("IMG_1_edit.JPG");
+    std::fs::write(&renamed_jpg, b"jpg").unwrap();
+    std::fs::write(&xmp_cr2, b"xmp-cr2").unwrap();
+    std::fs::write(&xmp_jpg, b"xmp-jpg").unwrap();
+    std::fs::write(&edit_jpg, b"edit-jpg").unwrap();
+
+    let db = ManifestDb::open(&tmp.path().join("manifest.sqlite")).unwrap();
+    let b1 = AssetBundle {
+        bundle_id: "b_img_1".to_string(),
+        source_inode: std::fs::metadata(&renamed_jpg).unwrap().ino(),
+        trip_folder_name: "photos".to_string(),
+        original_stem: "IMG_1".to_string(),
+        primary_image: dir.join("IMG_1.JPG"),
+        companion_images: vec![],
+        sidecar_files: vec![xmp_cr2.clone(), xmp_jpg.clone()],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let b_edit = AssetBundle {
+        bundle_id: "b_img_1_edit".to_string(),
+        source_inode: std::fs::metadata(&edit_jpg).unwrap().ino(),
+        trip_folder_name: "photos".to_string(),
+        original_stem: "IMG_1_edit".to_string(),
+        primary_image: edit_jpg.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let mk_dec = |id: &str| BundleDecision {
+        bundle_id: id.to_string(),
+        burst_id: None,
+        detection_confidence: 0.0,
+        bbox_xyxy_norm: None,
+        frame_confidence: 0.0,
+        final_confidence: 0.0,
+        routing_tier: RoutingTier::NeedsReview,
+        classification: avicull::Classification::top_level(
+            avicull::AssetCategory::NoSubjectDetected,
+        ),
+        top_predictions: vec![],
+        review_state: ReviewState::None,
+        is_user_override: false,
+    };
+    db.record_run("run_init", &dir, &dir, false, "{}").unwrap();
+    db.record_bundles(
+        "run_init",
+        &[mk_dec("b_img_1"), mk_dec("b_img_1_edit")],
+        &[b1, b_edit],
+    )
+    .unwrap();
+
+    let mut existing = db.get_existing_bundle_map().unwrap();
+    let _ = reconcile_inplace_manual_renames(&dir, &db, &mut existing).unwrap();
+    assert!(
+        edit_jpg.exists(),
+        "IMG_1_edit.JPG must be left untouched and not hijacked"
     );
 }

@@ -105,10 +105,15 @@ def build_gazetteer_data(raw_entries: Sequence[dict[str, Any]]) -> tuple[Gazette
         ValueError: If coordinates are out of bounds or required fields are missing.
     """
     hotspots: list[GazetteerHotspot] = []
+    seen_hotspot_names: set[str] = set()
     for entry in raw_entries:
         name = entry.get("name")
         if not name or not isinstance(name, str):
             raise ValueError(f"Missing or invalid name in entry: {entry}")
+        norm_name = normalize_hotspot_name(name)
+        if norm_name in seen_hotspot_names:
+            continue
+        seen_hotspot_names.add(norm_name)
 
         lat_val = entry.get("latitude") if "latitude" in entry else entry.get("lat")
         lon_val = entry.get("longitude") if "longitude" in entry else entry.get("lon")
@@ -2013,130 +2018,13 @@ RAW_GAZETTEER: list[dict[str, Any]] = [
 # Curated Regional Checklists: Region Code -> Confirmed Taxon IDs
 # -------------------------------------------------------------------------
 # Local birds for Karnataka (IN-KA)
-KARNATAKA_TAXON_IDS = [
-    "brakit1",  # Brahminy Kite
-    "whtkin2",  # White-throated Kingfisher
-    "indcor1",  # Indian Cormorant
-    "greegr",  # Great Egret
-    "graher1",  # Gray Heron
-    "purher1",  # Purple Heron
-    "litcor1",  # Little Cormorant
-    "darter2",  # Oriental Darter
-    "bkwsti",  # Black-winged Stilt
-    "rewbul",  # Red-whiskered Bulbul
-    "revbul",  # Red-vented Bulbul
-    "magrob",  # Oriental Magpie-Robin
-    "compea",  # Indian Peafowl
-    "asikoe2",  # Asian Koel
-    "commyn",  # Common Myna
-    "junbab2",  # Jungle Babbler
-    "ashpri1",  # Ashy Prinia
-    "plapri1",  # Plain Prinia
-    "pursun3",  # Purple-rumped Sunbird
-    "pursun4",  # Purple Sunbird
-    "lobsun2",  # Loten's Sunbird
-    "blakit1",  # Black Kite
-    "shikra1",  # Shikra
-    "crseag1",  # Crested Serpent-Eagle
-    "spodov",  # Spotted Dove
-    "piekin1",  # Pied Kingfisher
-    "comkin1",  # Common Kingfisher
-    "grnbee3",  # Asian Green Bee-eater
-    "whbwat1",  # White-breasted Waterhen
-    "spbpel1",  # Spot-billed Pelican
-    "paisto1",  # Painted Stork
-    "asiope1",  # Asian Openbill
-    "blhibi1",  # Black-headed Ibis
-    "brwjac1",  # Bronze-winged Jacana
-    "phtjac1",  # Pheasant-tailed Jacana
-    "rorpar",  # Rose-ringed Parakeet
-    "copbar1",  # Coppersmith Barbet
-    "indrob1",  # Indian Robin
-    "bladro1",  # Black Drongo
-    "whbwag1",  # White-browed Wagtail
-    "nutman",  # Scaly-breasted Munia
-    "indsil",  # Indian Silverbill
-    "baywea1",  # Baya Weaver
-    "litegr",  # Little Egret
-    "categr2",  # Eastern Cattle-Egret
-    "inpher1",  # Indian Pond-Heron
-    "bcnher",  # Black-crowned Night Heron
-    "grecor",  # Great Cormorant
-    "oripip1",  # Paddyfield Pipit
-    "rewlap1",  # Red-wattled Lapwing
-    "wonsto1",  # Asian Woolly-necked Stork
-    "bkrfla1",  # Black-rumped Flameback
-    "indrol2",  # Indian Roller
-    "stbkin1",  # Stork-billed Kingfisher
-    "ruftre2",  # Rufous Treepie
-    "maghor2",  # Malabar Gray Hornbill
-    "mawthr1",  # Malabar Whistling-Thrush
-    "scamin3",  # Orange Minivet
-    "brfowl1",  # Brown Fish-Owl
-    "tibfly3",  # Tickell's Blue Flycatcher
-    "yebbul3",  # Yellow-browed Bulbul
-    "putbab1",  # Puff-throated Babbler
-    "aspfly1",  # Indian Paradise-Flycatcher
-    "isbduc1",  # Indian Spot-billed Duck
-    "lewduc1",  # Lesser Whistling-Duck
-    "grecou1",  # Greater Coucal
-    "junmyn1",  # Jungle Myna
-    "purswa3",  # Gray-headed Swamphen
-]
-
-# Birds for Rajasthan (IN-RJ)
-RAJASTHAN_TAXON_IDS = [
-    "compea",  # Indian Peafowl
-    "paisto1",  # Painted Stork
-    "sarcra1",  # Sarus Crane
-    "blnsto1",  # Black-necked Stork
-    "eurspo1",  # Eurasian Spoonbill
-    "bahgoo",  # Bar-headed Goose
-    "gragoo",  # Graylag Goose
-    "rudshe",  # Ruddy Shelduck
-    "shikra1",  # Shikra
-    "crseag1",  # Crested Serpent-Eagle
-    "indvul1",  # Indian Vulture
-    "whrvul1",  # White-rumped Vulture
-    "egyvul1",  # Egyptian Vulture
-    "commyn",  # Common Myna
-    "banmyn1",  # Bank Myna
-    "brasta1",  # Brahminy Starling
-    "grefla1",  # Greater Flamingo
-    "lesfla1",  # Lesser Flamingo
-    "indrol2",  # Indian Roller
-    "indbus1",  # Great Indian Bustard
-    "demcra1",  # Demoiselle Crane
-    "brakit1",  # Brahminy Kite
-    "blakit1",  # Black Kite
-    "whtkin2",  # White-throated Kingfisher
-    "piekin1",  # Pied Kingfisher
-    "comkin1",  # Common Kingfisher
-    "categr2",  # Eastern Cattle-Egret
-    "graher1",  # Gray Heron
-    "greegr",  # Great Egret
-    "bkwsti",  # Black-winged Stilt
-    "bcnher",  # Black-crowned Night Heron
-    "spodov",  # Spotted Dove
-    "rorpar",  # Rose-ringed Parakeet
-    "copbar1",  # Coppersmith Barbet
-    "bladro1",  # Black Drongo
-    "rewlap1",  # Red-wattled Lapwing
-    "wonsto1",  # Asian Woolly-necked Stork
-    "bkrfla1",  # Black-rumped Flameback
-    "ruftre2",  # Rufous Treepie
-    "aspfly1",  # Indian Paradise-Flycatcher
-    "junbab2",  # Jungle Babbler
-    "grecou1",  # Greater Coucal
-]
-
 # Comprehensive iNaturalist Place IDs mapped to administrative region codes
 INATURALIST_PLACE_IDS: dict[str, int] = {
     # India States & Union Territories
     "IN-LA": 184748,  # Ladakh Union Territory
     "IN-KA": 7043,  # Karnataka
     "IN-RJ": 7215,  # Rajasthan
-    "IN-GJ": 6682,  # Gujarat
+    "IN-GJ": 6965,  # Gujarat (6683 collided with AU-VIC)
     "IN-TN": 6842,  # Tamil Nadu
     "IN-KL": 7088,  # Kerala
     "IN-MH": 7143,  # Maharashtra
@@ -2166,7 +2054,7 @@ INATURALIST_PLACE_IDS: dict[str, int] = {
     "IN-CT": 7034,  # Chhattisgarh
     "IN-TS": 77138,  # Telangana
     # United States
-    "US-FL": 14,  # Florida
+    "US-FL": 21,  # Florida
     "US-NY": 48,  # New York
     "US-CA": 14,  # California
     "US-TX": 18,  # Texas
@@ -2252,6 +2140,9 @@ INDIA_BASE_TAXON_IDS = [
     "eurspo1",  # Eurasian Spoonbill
     "inpher1",  # Indian Pond-Heron
     "categr1",  # Western Cattle-Egret
+    "categr2",  # Eastern Cattle-Egret
+    "rorpar",  # Rose-ringed Parakeet
+    "purswa3",  # Gray-headed Swamphen
     "integr1",  # Medium Egret
     "litegr",  # Little Egret
     "greegr",  # Great Egret
@@ -2553,11 +2444,9 @@ RAJASTHAN_SPECIFIC_TAXON_IDS = [
     "leswhi4",  # Lesser Whitethroat
     "asdwar1",  # Asian Desert Warbler
     "plhpar1",  # Plum-headed Parakeet
-    "rorpar",  # Rose-ringed Parakeet
     "alepar2",  # Alexandrine Parakeet
     "litgre1",  # Little Grebe
     "blasto1",  # Black Stork
-    "purswa3",  # Gray-headed Swamphen
     "barswa",  # Barn Swallow
     "witswa1",  # Wire-tailed Swallow
     "strher2",  # Striated Heron
@@ -3410,6 +3299,8 @@ WESTERN_GHATS_WILDLIFE_TAXON_IDS = [
     "scen_forest",  # Forest Canopy
     "scen_waterfall",  # Waterfall
     "scen_sunset",  # Sunset Sky
+    "scamin3",  # Orange Minivet
+    "lewduc1",  # Lesser Whistling-Duck
 ]
 
 # Mammals, insects, and scenery of Rajasthan / Thar / Ranthambore
@@ -3561,13 +3452,18 @@ def build_gazetteer(taxonomy_path: str = TAXONOMY_PATH) -> None:
     seen_names = {normalize_hotspot_name(spot.name) for spot in hotspots}
 
     # Verify key hotspots are present
-    assert "saul kere" in seen_names or "saul kere lake" in seen_names
-    assert "bengaluru" in seen_names or "bangalore" in seen_names
-    assert "ranthambore" in seen_names or "ranthambore national park" in seen_names
-    assert "leh" in seen_names
-    assert "everglades" in seen_names or "everglades national park" in seen_names
-    assert "kruger" in seen_names or "kruger national park" in seen_names
-    assert "central park" in seen_names
+    required_hotspots = (
+        ("saul kere", "saul kere lake"),
+        ("bengaluru", "bangalore"),
+        ("ranthambore", "ranthambore national park"),
+        ("leh",),
+        ("everglades", "everglades national park"),
+        ("kruger", "kruger national park"),
+        ("central park",),
+    )
+    for group in required_hotspots:
+        if not any(name in seen_names for name in group):
+            raise ValueError(f"Required hotspot missing from gazetteer: {group}")
 
     # 2. Prepare Regional Checklists
     checklists: dict[str, list[str]] = {}
@@ -3588,16 +3484,16 @@ def build_gazetteer(taxonomy_path: str = TAXONOMY_PATH) -> None:
 
     # Verify Karnataka (IN-KA) invariants
     ka_set = set(checklists["IN-KA"])
-    assert "brakit1" in ka_set, "Brahminy Kite (brakit1) must be in IN-KA"
-    assert "whtkin2" in ka_set, "White-throated Kingfisher (whtkin2) must be in IN-KA"
-    assert "indcor1" in ka_set, "Indian Cormorant (indcor1) must be in IN-KA"
-    assert "greegr" in ka_set, "Great Egret (greegr) must be in IN-KA"
-    assert "graher1" in ka_set, "Gray Heron (graher1) must be in IN-KA"
-    assert "baleag" not in ka_set, "Bald Eagle (baleag) must not be in IN-KA"
-    assert "blkswa" not in ka_set, "Black Swan (blkswa) must not be in IN-KA"
+    for req in ("brakit1", "whtkin2", "indcor1", "greegr", "graher1"):
+        if req not in ka_set:
+            raise ValueError(f"Expected native taxon {req!r} missing from IN-KA")
+    for forbidden in ("baleag", "blkswa"):
+        if forbidden in ka_set:
+            raise ValueError(f"Out-of-range taxon {forbidden!r} must not be in IN-KA")
 
     # Verify Florida (US-FL) has Bald Eagle
-    assert "baleag" in checklists["US-FL"], "Bald Eagle (baleag) must be in US-FL"
+    if "baleag" not in checklists["US-FL"]:
+        raise ValueError("Bald Eagle (baleag) must be in US-FL")
 
     # Write outputs
     os.makedirs(DATA_DIR, exist_ok=True)

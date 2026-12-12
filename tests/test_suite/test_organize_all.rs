@@ -3,7 +3,7 @@
 //! Validates argument parsing, defaults, flag overrides, and execution behavior
 //! for the `organize-all` batch orchestration command.
 
-use avicull::cli::{Cli, Commands, OrganizeAllArgs};
+use avicull::cli::{Cli, Commands};
 use clap::Parser;
 use std::path::PathBuf;
 
@@ -16,16 +16,16 @@ fn test_cli_parse_organize_all_defaults() {
             assert_eq!(all_args.output, None);
             assert!(!all_args.no_parent_catalog);
             assert_eq!(all_args.mode, avicull::types::OrganizationMode::InPlace);
-            assert!(!all_args.no_prompt);
+            assert!(!all_args.shared.no_prompt);
             assert!(!all_args.force);
-            assert!(!all_args.verbose);
-            assert_eq!(all_args.threads, None);
-            assert_eq!(all_args.models_dir, None);
-            assert_eq!(all_args.default_lat, None);
-            assert_eq!(all_args.default_lon, None);
-            assert_eq!(all_args.locations_file, None);
-            assert!((all_args.min_confidence - 0.65).abs() < f32::EPSILON);
-            assert!((all_args.min_detect - 0.25).abs() < f32::EPSILON);
+            assert!(!all_args.shared.verbose);
+            assert_eq!(all_args.shared.threads, None);
+            assert_eq!(all_args.shared.models_dir, None);
+            assert_eq!(all_args.shared.default_lat, None);
+            assert_eq!(all_args.shared.default_lon, None);
+            assert_eq!(all_args.shared.locations_file, None);
+            assert!((all_args.shared.min_confidence - 0.65).abs() < f32::EPSILON);
+            assert!((all_args.shared.min_detect - 0.25).abs() < f32::EPSILON);
         }
         _ => panic!("Expected Commands::OrganizeAll"),
     }
@@ -72,19 +72,22 @@ fn test_cli_parse_organize_all_custom_arguments() {
                 all_args.mode,
                 avicull::types::OrganizationMode::HierarchicalHardlinkHierarchy
             );
-            assert!(all_args.no_prompt);
+            assert!(all_args.shared.no_prompt);
             assert!(all_args.force);
-            assert!(all_args.verbose);
-            assert_eq!(all_args.threads, Some(8));
-            assert_eq!(all_args.models_dir, Some(PathBuf::from("/custom/models")));
-            assert_eq!(all_args.default_lat, Some(34.15));
-            assert_eq!(all_args.default_lon, Some(77.57));
+            assert!(all_args.shared.verbose);
+            assert_eq!(all_args.shared.threads, Some(8));
             assert_eq!(
-                all_args.locations_file,
+                all_args.shared.models_dir,
+                Some(PathBuf::from("/custom/models"))
+            );
+            assert_eq!(all_args.shared.default_lat, Some(34.15));
+            assert_eq!(all_args.shared.default_lon, Some(77.57));
+            assert_eq!(
+                all_args.shared.locations_file,
                 Some(PathBuf::from("/custom/locations.toml"))
             );
-            assert!((all_args.min_confidence - 0.85).abs() < 1e-5);
-            assert!((all_args.min_detect - 0.40).abs() < 1e-5);
+            assert!((all_args.shared.min_confidence - 0.85).abs() < 1e-5);
+            assert!((all_args.shared.min_detect - 0.40).abs() < 1e-5);
         }
         _ => panic!("Expected Commands::OrganizeAll"),
     }
@@ -107,7 +110,7 @@ fn test_cli_parse_organize_all_shorthands() {
         Commands::OrganizeAll(all_args) => {
             assert_eq!(all_args.input, PathBuf::from("my_input"));
             assert_eq!(all_args.output, Some(PathBuf::from("my_output")));
-            assert!(all_args.verbose);
+            assert!(all_args.shared.verbose);
         }
         _ => panic!("Expected Commands::OrganizeAll"),
     }
@@ -115,34 +118,9 @@ fn test_cli_parse_organize_all_shorthands() {
 
 #[test]
 fn test_run_organize_function_interface() {
-    use avicull::cli::OrganizeArgs;
-
     let temp = tempfile::tempdir().unwrap();
-    let args = OrganizeArgs {
-        input: temp.path().to_path_buf(),
-        output: None,
-        dry_run: false,
-        force: false,
-        reclassify: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        burst_window_ms: 3000,
-        confidence_mode: "burst-consensus".to_string(),
-        mode: avicull::types::OrganizationMode::InPlace,
-        geo_prior_weight: 1.0,
-        locations_file: None,
-        default_lat: None,
-        default_lon: None,
-        models_dir: None,
-        threads: Some(1),
-        location: None,
-        no_prompt: true,
-        max_cache_size: "5GB".to_string(),
-        verbose: false,
-        update_region_cache: false,
-    };
+    let args =
+        crate::common::make_test_organize_args(temp.path().to_path_buf(), None, PathBuf::new());
     avicull::organizer::run_organize(&args).unwrap();
     assert!(temp
         .path()
@@ -182,25 +160,8 @@ fn test_organize_all_mock_directory_structure() {
     std::fs::write(trip_a.join("photo1.jpg"), b"fake_jpeg_1").unwrap();
     std::fs::write(trip_b.join("photo2.jpg"), b"fake_jpeg_2").unwrap();
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: avicull::types::OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: true,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.shared.verbose = true;
 
     avicull::organizer::run_organize_all(&all_args).unwrap();
 
@@ -263,25 +224,7 @@ fn test_organize_all_fault_tolerance_on_child_error() {
     // `ManifestDb::open` or bundle processing to fail.
     std::fs::write(trip_b.join(avicull::CATALOG_FILES_DIR), b"not a directory").unwrap();
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: avicull::types::OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
 
     // Should succeed overall because trip_a and trip_c succeed, even though trip_b fails
     let res = avicull::organizer::run_organize_all(&all_args);
@@ -331,25 +274,7 @@ fn test_organize_all_all_children_failing_returns_error() {
     )
     .unwrap();
 
-    let all_args = OrganizeAllArgs {
-        input: root.to_path_buf(),
-        output: None,
-        no_parent_catalog: false,
-        mode: avicull::types::OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: false,
-        verbose: false,
-        threads: Some(1),
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
 
     let res = avicull::organizer::run_organize_all(&all_args);
     assert!(
@@ -369,9 +294,7 @@ fn test_help_includes_organize_all() {
 
 #[test]
 fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
-    use avicull::cli::OrganizeAllArgs;
     use avicull::organizer::batch::run_parent_rollup;
-    use avicull::types::OrganizationMode;
     use rusqlite::Connection;
     use tempfile::tempdir;
 
@@ -388,25 +311,9 @@ fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
             .expect("record run");
     }
 
-    let all_args = OrganizeAllArgs {
-        input: input.clone(),
-        output: None,
-        no_parent_catalog: false,
-        mode: OrganizationMode::InPlace,
-        no_prompt: true,
-        force: false,
-        reclassify_mode: avicull::cli::ReclassifyMode::Fast,
-        view_only: true,
-        verbose: false,
-        threads: None,
-        models_dir: None,
-        default_lat: None,
-        default_lon: None,
-        locations_file: None,
-        min_confidence: 0.65,
-        min_detect: 0.25,
-        update_region_cache: false,
-    };
+    let mut all_args = crate::common::make_test_organize_all_args(input.clone(), None);
+    all_args.view_only = true;
+    all_args.shared.threads = None;
 
     run_parent_rollup(&all_args, &[child]).expect("run_parent_rollup");
 
@@ -433,4 +340,47 @@ fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
         .join("avicull_catalog_files")
         .join("manifest.sqlite-shm")
         .exists());
+}
+
+#[test]
+fn test_organize_all_invalidates_probe_when_mode_or_update_region_cache_changes() {
+    use avicull::organizer::run_organize_all;
+    use avicull::types::OrganizeAllConfig;
+    use avicull::OrganizationMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trips");
+    let trip = root.join("Trip_One");
+    std::fs::create_dir_all(&trip).unwrap();
+    std::fs::write(trip.join("IMG_1.JPG"), b"fake").unwrap();
+
+    // First run in-place.
+    let cfg1 = OrganizeAllConfig {
+        input: root.clone(),
+        mode: OrganizationMode::InPlace,
+        no_prompt: true,
+        ..Default::default()
+    };
+    run_organize_all(&cfg1).unwrap();
+
+    // Second run switches to hierarchy without --force -> must NOT skip child dir.
+    let out = tmp.path().join("hierarchy_out");
+    let cfg2 = OrganizeAllConfig {
+        input: root.clone(),
+        output: Some(out.clone()),
+        mode: OrganizationMode::HierarchicalHardlinkHierarchy,
+        no_prompt: true,
+        ..Default::default()
+    };
+    run_organize_all(&cfg2).unwrap();
+    let trip_out = out.join("Trip_One");
+    let lane = |base: &std::path::Path| {
+        base.join("_No_Subject_Detected").exists()
+            || base.join("_No_Bird_Detected").exists()
+            || base.join("Bird/_No_Subject_Detected").exists()
+    };
+    assert!(
+        lane(&out) || lane(&trip_out) || trip_out.exists(),
+        "switching mode from in-place to hierarchy must invalidate probe and materialize hierarchy (out={out:?}, trip_out={trip_out:?})"
+    );
 }
