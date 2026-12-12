@@ -98,8 +98,12 @@ impl ManifestDb {
         source_bundles: &[AssetBundle],
         was_dataless_flags: &[bool],
     ) -> Result<()> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let conn = self.lock_conn()?;
+        // SAVEPOINT (not BEGIN): rustqlite unchecked_transaction issues BEGIN
+        // which fails under rollup's outer BEGIN IMMEDIATE. SAVEPOINT nests
+        // correctly and still provides atomicity for standalone callers.
+        conn.execute_batch("SAVEPOINT record_bundles_sp;")?;
+        let tx = &*conn;
 
         let bundle_meta_map: std::collections::HashMap<_, _> =
             source_bundles.iter().map(|b| (&b.bundle_id, b)).collect();
@@ -175,7 +179,7 @@ impl ManifestDb {
             }
         }
 
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT record_bundles_sp;")?;
         Ok(())
     }
 
@@ -221,7 +225,8 @@ impl ManifestDb {
         let conn = self.lock_conn()?;
         let tier_str = super::routing_tier_to_db_str(routing_tier);
         let review_state_str = review_state.as_str();
-        let tx = conn.unchecked_transaction()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
         tx.execute(
             "UPDATE bundles
              SET category = ?1,
@@ -258,7 +263,7 @@ impl ManifestDb {
                 review_state_str
             ],
         )?;
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 
@@ -269,7 +274,8 @@ impl ManifestDb {
     pub fn validate_bundle(&self, bundle_id: &str, routing_tier: RoutingTier) -> Result<()> {
         let conn = self.lock_conn()?;
         let tier_str = super::routing_tier_to_db_str(routing_tier);
-        let tx = conn.unchecked_transaction()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
         tx.execute(
             "UPDATE bundles
              SET routing_tier = ?1,
@@ -288,7 +294,7 @@ impl ManifestDb {
              WHERE bundle_id = ?2",
             params![tier_str, bundle_id],
         )?;
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 
@@ -313,7 +319,8 @@ impl ManifestDb {
     ) -> Result<()> {
         let conn = self.lock_conn()?;
         let tier_str = super::routing_tier_to_db_str(routing_tier);
-        let tx = conn.unchecked_transaction()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
         tx.execute(
             "UPDATE bundles
              SET category = ?1,
@@ -334,7 +341,7 @@ impl ManifestDb {
              WHERE bundle_id = ?5",
             params![category, new_species_slug, tier_str, final_conf, bundle_id],
         )?;
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 
@@ -371,8 +378,9 @@ impl ManifestDb {
     /// # Errors
     /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn delete_bundle(&self, bundle_id: &str) -> Result<bool> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let conn = self.lock_conn()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
         tx.execute(
             "DELETE FROM hardlink_operations WHERE bundle_id = ?1",
             params![bundle_id],
@@ -381,7 +389,7 @@ impl ManifestDb {
             "DELETE FROM bundles WHERE bundle_id = ?1",
             params![bundle_id],
         )?;
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(rows > 0)
     }
 

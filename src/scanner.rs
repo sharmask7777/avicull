@@ -426,8 +426,12 @@ pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBu
                 return true;
             }
             let name = e.file_name().to_string_lossy();
+            // Descend into catalog dirs (to find manifest.sqlite) and into
+            // `birds_hierarchy` trip outputs (child manifests live there);
+            // skip the ROOT's own birds_hierarchy via the can_gp check below.
             name == crate::types::CATALOG_FILES_DIR
                 || name == crate::types::LEGACY_CATALOG_FILES_DIR
+                || name == "birds_hierarchy"
                 || !should_skip_dir(&name)
         })
         .filter_map(std::result::Result::ok)

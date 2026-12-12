@@ -170,8 +170,9 @@ impl ManifestDb {
     /// # Errors
     /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn record_hardlink_operations(&self, ops: &[HardlinkOperation]) -> Result<()> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let conn = self.lock_conn()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
 
         for op in ops {
             let op_type = if op.operation_type.is_empty() {
@@ -195,7 +196,7 @@ impl ManifestDb {
             )?;
         }
 
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 

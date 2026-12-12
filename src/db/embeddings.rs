@@ -442,7 +442,8 @@ pub fn insert_bundle_decision(
         _ => None,
     };
 
-    let tx = conn.unchecked_transaction()?;
+    conn.execute_batch("SAVEPOINT insert_decision_sp;")?;
+    let tx = conn;
     tx.execute(
         "INSERT INTO bundle_decisions (
             bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug,
@@ -479,7 +480,7 @@ pub fn insert_bundle_decision(
         ],
     )?;
 
-    if table_exists(&tx, "bundles")? {
+    if table_exists(tx, "bundles")? {
         tx.execute(
             "UPDATE bundles SET
                 category = ?1,
@@ -513,7 +514,7 @@ pub fn insert_bundle_decision(
         )?;
     }
 
-    tx.commit()?;
+    tx.execute_batch("RELEASE SAVEPOINT insert_decision_sp;")?;
     Ok(())
 }
 

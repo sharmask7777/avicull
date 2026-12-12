@@ -253,15 +253,16 @@ fn test_pyproject_importlinter_covers_all_python_scripts() {
 fn test_rust_python_asset_category_alignment() {
     let shared_src = include_str!("../../scripts/_shared.py");
     for variant in [
-        "Birds",
+        "Bird",
         "Mammalia",
+        "Insecta",
         "Reptilia",
         "Amphibia",
-        "Human",
-        "Domestic",
         "Scenery",
-        "Blur",
-        "NoSubjectDetected",
+        "Architecture",
+        "Portrait",
+        "Abstract",
+        "No_Subject_Detected",
     ] {
         assert!(
             shared_src.contains(variant),

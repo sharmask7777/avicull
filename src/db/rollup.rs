@@ -197,10 +197,19 @@ impl ManifestDb {
     /// # Errors
     /// Returns error if SQLite execution fails.
     pub fn prune_child_records(&self, child_rel_path: &str) -> Result<usize> {
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        let removed_bundles = Self::prune_child_records_on_conn(&tx, child_rel_path)?;
-        tx.commit()?;
+        let conn = self.lock_conn()?;
+        conn.execute_batch("SAVEPOINT prune_child_sp;")?;
+        let removed_bundles = match Self::prune_child_records_on_conn(&conn, child_rel_path) {
+            Ok(n) => {
+                conn.execute_batch("RELEASE SAVEPOINT prune_child_sp;")?;
+                n
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT prune_child_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT prune_child_sp;");
+                return Err(e);
+            }
+        };
         Ok(removed_bundles)
     }
 

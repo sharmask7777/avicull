@@ -609,7 +609,7 @@ fn test_mislabel_correction_script_generation_sidecars_and_extensions() {
 
     // 2. Hierarchy mode must move sidecars and companions along with primary
     assert!(
-        html_content.contains(r#"commands.push(`mv "${sc}" "${targetDir}/${scFilename}"`);"#),
+        html_content.contains(r#"commands.push(`mv "${escapeShellArg(sc)}" "${escapeShellArg(targetDir)}/${escapeShellArg(scFilename)}"`);"#),
         "Hierarchy mode must emit mv commands for companion and sidecar files"
     );
 

@@ -6,9 +6,6 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
 from scripts.build_taxonomy_embeddings import (
     CANONICAL_CATEGORIES,
     TaxonomyEntry,
@@ -279,7 +276,7 @@ class TestMultiTaxaTaxonomyEmbeddings(unittest.TestCase):
         self.assertEqual(normalize_category("building"), "Architecture")
         self.assertEqual(normalize_category("portrait"), "Portrait")
         self.assertEqual(normalize_category("abstract"), "Abstract")
-        self.assertEqual(normalize_category("Unknown"), "Unknown")
+        self.assertEqual(normalize_category("Unknown"), "No_Subject_Detected")
 
     def test_prompt_aliases(self):
         """Verify generate_prompt and format_prompt aliases match generate_taxonomy_prompt."""

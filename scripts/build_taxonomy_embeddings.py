@@ -34,42 +34,20 @@ if TYPE_CHECKING:
 
 T = TypeVar("T")
 
-CANONICAL_CATEGORIES: tuple[str, ...] = (
-    "Bird",
-    "Mammalia",
-    "Insecta",
-    "Reptilia",
-    "Amphibia",
-    "Scenery",
-    "Architecture",
-    "Portrait",
-    "Abstract",
-)
+try:
+    from scripts._shared import CANONICAL_CATEGORIES as _shared_cats
+    from scripts._shared import CATEGORY_MAPPING as _shared_mapping
+except ImportError:  # standalone script execution (scripts/ on sys.path)
+    import importlib as _importlib
 
-CATEGORY_MAPPING: dict[str, str] = {
-    "bird": "Bird",
-    "birds": "Bird",
-    "mammal": "Mammalia",
-    "mammalia": "Mammalia",
-    "mammals": "Mammalia",
-    "insect": "Insecta",
-    "insecta": "Insecta",
-    "insects": "Insecta",
-    "reptile": "Reptilia",
-    "reptiles": "Reptilia",
-    "reptilia": "Reptilia",
-    "amphibian": "Amphibia",
-    "amphibians": "Amphibia",
-    "amphibia": "Amphibia",
-    "scenery": "Scenery",
-    "landscape": "Scenery",
-    "architecture": "Architecture",
-    "building": "Architecture",
-    "buildings": "Architecture",
-    "portrait": "Portrait",
-    "portraits": "Portrait",
-    "abstract": "Abstract",
-}
+    _shared_module = _importlib.import_module("_shared")
+    _shared_cats = _shared_module.CANONICAL_CATEGORIES
+    _shared_mapping = _shared_module.CATEGORY_MAPPING
+
+# Single source of truth: scripts/_shared.py (mirrors Rust AssetCategory).
+# Local names retained for backwards-compatible imports.
+CANONICAL_CATEGORIES: tuple[str, ...] = _shared_cats
+CATEGORY_MAPPING: dict[str, str] = {key: member.value for key, member in _shared_mapping.items()}
 
 CATEGORY_PROMPT_NOUNS: dict[str, str] = {
     "Bird": "bird",
@@ -85,12 +63,19 @@ CATEGORY_PROMPT_NOUNS: dict[str, str] = {
 
 
 def normalize_category(category: str) -> str:
-    """Normalize a category string to canonical singular form."""
+    """Normalize a category string to canonical singular form.
+
+    Delegates to ``scripts._shared.normalize_category``; unrecognized inputs
+    normalize to ``No_Subject_Detected`` there, and the taxonomy loader maps
+    that sentinel to the entry default category (see ``load_curated_entries``).
+    """
+    from scripts._shared import normalize_category as _shared_normalize
+
     cleaned = category.strip()
     if cleaned in CANONICAL_CATEGORIES:
         return cleaned
-    lower = cleaned.lower()
-    return CATEGORY_MAPPING.get(lower, cleaned)
+    normalized = _shared_normalize(cleaned)
+    return normalized if normalized in CANONICAL_CATEGORIES else cleaned
 
 
 @dataclass(frozen=True)
@@ -160,9 +145,13 @@ def format_prompt(entry: TaxonomyEntry) -> str:
 
 
 def sanitize_species_slug(name: str) -> str:
-    """Sanitize a common name for directory naming by replacing spaces and hyphens with underscores,
+    """Sanitize a common name for directory naming.
 
-    and removing non-alphanumeric characters.
+    Taxonomy-specific semantics (intentionally distinct from
+    ``scripts._shared.sanitize_species_slug``): preserves existing
+    underscores/word characters and may return ``""`` for punctuation-only
+    names, matching the historical folder slugs in ``taxonomy.json``.
+    New code should prefer the shared helper.
     """
     cleaned = re.sub(r"[^\w\s-]", "", name)
     cleaned = re.sub(r"[\s-]+", "_", cleaned)
@@ -211,7 +200,13 @@ def parse_taxonomy_records(
             resolved_category = default_category
         elif isinstance(raw_cat, str):
             norm_cat = normalize_category(raw_cat)
-            resolved_category = norm_cat if norm_cat in CANONICAL_CATEGORIES else default_category
+            # normalize_category delegates to _shared, whose sentinel for
+            # unrecognized eBird buckets (species/intergrade/slash-adjacent)
+            # is No_Subject_Detected; the taxonomy default (Bird) applies.
+            if norm_cat == "No_Subject_Detected" or norm_cat not in CANONICAL_CATEGORIES:
+                resolved_category = default_category
+            else:
+                resolved_category = norm_cat
         else:
             resolved_category = default_category
 

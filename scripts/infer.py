@@ -71,31 +71,43 @@ COCO_ANIMAL_CLASS_IDS: frozenset[int] = frozenset(
 
 
 try:
+    from scripts._shared import AssetCategory as _SharedAssetCategory
     from scripts._shared import sanitize_species_slug
 except ImportError:
     import importlib
 
-    sanitize_species_slug = importlib.import_module("_shared").sanitize_species_slug
+    _shared_mod = importlib.import_module("_shared")
+    _SharedAssetCategory = _shared_mod.AssetCategory  # type: ignore[misc]
+    sanitize_species_slug = _shared_mod.sanitize_species_slug
 
 
 class AssetCategory(str, Enum):
-    """High-level taxonomic domain or photographic genre category."""
+    """High-level taxonomic domain or photographic genre category.
 
-    BIRD = "Bird"
-    MAMMALIA = "Mammalia"
-    INSECTA = "Insecta"
+    Values are re-exported from ``scripts._shared`` (the single source of
+    truth, mirroring Rust ``AssetCategory``). ``HERPETOFAUNA`` and
+    ``UNKNOWN`` are retained as backwards-compatible aliases only; they are
+    NOT canonical values and normalize via ``_shared.normalize_category``.
+    """
+
+    BIRD = _SharedAssetCategory.BIRD.value
+    MAMMALIA = _SharedAssetCategory.MAMMALIA.value
+    INSECTA = _SharedAssetCategory.INSECTA.value
+    REPTILIA = _SharedAssetCategory.REPTILIA.value
+    AMPHIBIA = _SharedAssetCategory.AMPHIBIA.value
+    SCENERY = _SharedAssetCategory.SCENERY.value
+    ARCHITECTURE = _SharedAssetCategory.ARCHITECTURE.value
+    PORTRAIT = _SharedAssetCategory.PORTRAIT.value
+    ABSTRACT = _SharedAssetCategory.ABSTRACT.value
+    NO_SUBJECT_DETECTED = _SharedAssetCategory.NO_SUBJECT_DETECTED.value
+    # Legacy aliases (not in CANONICAL_CATEGORIES):
     HERPETOFAUNA = "Herpetofauna"
-    REPTILIA = "Reptilia"
-    AMPHIBIA = "Amphibia"
-    SCENERY = "Scenery"
-    PORTRAIT = "Portrait"
-    ARCHITECTURE = "Architecture"
-    ABSTRACT = "Abstract"
-    NO_SUBJECT_DETECTED = "No_Subject_Detected"
     UNKNOWN = "Unknown"
 
 
-CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
+CANONICAL_CATEGORIES: tuple[str, ...] = tuple(
+    c.value for c in AssetCategory if c.value not in {"Herpetofauna", "Unknown"}
+)
 
 # Mirror of the Rust REGION_CACHE_TTL_SECS freshness horizon for dynamic region cache files.
 REGION_CACHE_TTL_SECS = 90 * 86400
@@ -1223,19 +1235,21 @@ def main() -> None:
         )
         if args.output_file:
             with open(args.output_file, "w", encoding="utf-8") as f:
-                json.dump(result, f, indent=2)
+                json.dump(result, f, indent=2, allow_nan=False)
         else:
             print(json.dumps(result, indent=2, allow_nan=False))
         return
 
     if args.batch_file:
-        with open(args.batch_file) as f:
+        with open(args.batch_file, encoding="utf-8") as f:
             tasks = json.load(f)
 
         total_tasks = len(tasks)
         results = []
         for i, task in enumerate(tasks):
             img_path = task.get("primary_image")
+            if not img_path:
+                raise ValueError(f"batch task {i} is missing required 'primary_image' field")
             trip = task.get("trip_folder_name", "")
             lat = task.get("latitude")
             lon = task.get("longitude")
@@ -1266,7 +1280,7 @@ def main() -> None:
 
         if args.output_file:
             with open(args.output_file, "w", encoding="utf-8") as f:
-                json.dump(results, f)
+                json.dump(results, f, allow_nan=False)
         else:
             print(json.dumps(results, allow_nan=False))
 

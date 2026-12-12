@@ -426,8 +426,9 @@ impl ManifestDb {
         if items.is_empty() {
             return Ok(());
         }
-        let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let conn = self.lock_conn()?;
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
         let updated_at = Utc::now().timestamp_millis();
         {
             let mut stmt = tx.prepare(
@@ -437,7 +438,7 @@ impl ManifestDb {
                 stmt.execute(params![bundle_id, data_uri, updated_at])?;
             }
         }
-        tx.commit()?;
+        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 }

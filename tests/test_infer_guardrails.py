@@ -1,10 +1,6 @@
 import json
 import os
-import sys
 from typing import Any
-
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 import torch
@@ -765,7 +761,7 @@ def test_shared_module_helpers(tmp_path: object) -> None:
         normalize_category,
     )
 
-    assert normalize_category("aves") == AssetCategory.BIRDS.value
+    assert normalize_category("aves") == AssetCategory.BIRD.value
     assert normalize_category("No Subject Detected") == AssetCategory.NO_SUBJECT_DETECTED.value
     assert normalize_category("unrecognized_xyz") == AssetCategory.NO_SUBJECT_DETECTED.value
 

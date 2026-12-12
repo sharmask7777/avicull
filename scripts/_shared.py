@@ -3,6 +3,11 @@
 This module intentionally has zero ML runtime imports (no torch, open_clip,
 ultralytics, PIL, numpy, or safetensors) so both lightweight data-prep scripts
 and the embedded inference runtime can import it without heavy dependencies.
+
+Category values mirror the Rust ``AssetCategory`` enum (``src/types.rs``)
+exactly: ``Bird`` (singular), ``No_Subject_Detected``, plus the extensible
+genre categories. ``Herpetofauna``/``Unknown`` map onto ``Reptilia`` /
+``No_Subject_Detected`` respectively, matching the Rust ``from_slug`` rules.
 """
 
 from __future__ import annotations
@@ -18,44 +23,55 @@ from typing import Any
 class AssetCategory(str, Enum):
     """Canonical asset categories aligned with Rust ``AssetCategory``."""
 
-    BIRDS = "Birds"
+    BIRD = "Bird"
     MAMMALIA = "Mammalia"
+    INSECTA = "Insecta"
     REPTILIA = "Reptilia"
     AMPHIBIA = "Amphibia"
-    HUMAN = "Human"
-    DOMESTIC = "Domestic"
     SCENERY = "Scenery"
-    BLUR = "Blur"
-    NO_SUBJECT_DETECTED = "NoSubjectDetected"
+    ARCHITECTURE = "Architecture"
+    PORTRAIT = "Portrait"
+    ABSTRACT = "Abstract"
+    NO_SUBJECT_DETECTED = "No_Subject_Detected"
 
 
 CANONICAL_CATEGORIES: tuple[str, ...] = tuple(c.value for c in AssetCategory)
 
 CATEGORY_MAPPING: MappingProxyType[str, AssetCategory] = MappingProxyType(
     {
-        "birds": AssetCategory.BIRDS,
-        "bird": AssetCategory.BIRDS,
-        "aves": AssetCategory.BIRDS,
+        "bird": AssetCategory.BIRD,
+        "birds": AssetCategory.BIRD,
+        "aves": AssetCategory.BIRD,
         "mammalia": AssetCategory.MAMMALIA,
         "mammal": AssetCategory.MAMMALIA,
         "mammals": AssetCategory.MAMMALIA,
+        "insecta": AssetCategory.INSECTA,
+        "insect": AssetCategory.INSECTA,
+        "insects": AssetCategory.INSECTA,
         "reptilia": AssetCategory.REPTILIA,
         "reptile": AssetCategory.REPTILIA,
         "reptiles": AssetCategory.REPTILIA,
+        "herpetofauna": AssetCategory.REPTILIA,
         "amphibia": AssetCategory.AMPHIBIA,
         "amphibian": AssetCategory.AMPHIBIA,
         "amphibians": AssetCategory.AMPHIBIA,
-        "herpetofauna": AssetCategory.REPTILIA,
-        "human": AssetCategory.HUMAN,
-        "humans": AssetCategory.HUMAN,
-        "person": AssetCategory.HUMAN,
-        "domestic": AssetCategory.DOMESTIC,
         "scenery": AssetCategory.SCENERY,
         "landscape": AssetCategory.SCENERY,
-        "blur": AssetCategory.BLUR,
-        "blurry": AssetCategory.BLUR,
-        "nosubjectdetected": AssetCategory.NO_SUBJECT_DETECTED,
+        "architecture": AssetCategory.ARCHITECTURE,
+        "building": AssetCategory.ARCHITECTURE,
+        "buildings": AssetCategory.ARCHITECTURE,
+        "portrait": AssetCategory.PORTRAIT,
+        "portraits": AssetCategory.PORTRAIT,
+        "person": AssetCategory.PORTRAIT,
+        "humans": AssetCategory.PORTRAIT,
+        "human": AssetCategory.PORTRAIT,
+        "abstract": AssetCategory.ABSTRACT,
+        "blur": AssetCategory.ABSTRACT,
+        "blurry": AssetCategory.ABSTRACT,
         "no_subject_detected": AssetCategory.NO_SUBJECT_DETECTED,
+        "nosubjectdetected": AssetCategory.NO_SUBJECT_DETECTED,
+        "no_bird_detected": AssetCategory.NO_SUBJECT_DETECTED,
+        "nobirddetected": AssetCategory.NO_SUBJECT_DETECTED,
         "unknown": AssetCategory.NO_SUBJECT_DETECTED,
     }
 )
@@ -85,6 +101,12 @@ def normalize_category(raw: str) -> str:
 def sanitize_species_slug(name: str) -> str:
     """Sanitize a species common name into a filesystem-safe folder slug.
 
+    The slug rules mirror the Rust folder-slug sanitizer: non-alphanumeric
+    runs collapse to ``_`` and edge underscores are stripped. Unlike
+    ``build_taxonomy_embeddings.sanitize_species_slug`` (which preserves
+    existing underscores and may return ``""``), the shared helper falls
+    back to ``"Unknown"`` for empty results.
+
     Args:
         name: Human-readable species common name.
 
@@ -95,36 +117,38 @@ def sanitize_species_slug(name: str) -> str:
     return cleaned.strip("_") or "Unknown"
 
 
-def compute_sha256(path: Path) -> str:
+def compute_sha256(path: Path | str) -> str:
     """Compute the hexadecimal SHA-256 digest of a file.
 
     Args:
-        path: Path to the file to hash.
+        path: Path (or path-like string) to the file to hash.
 
     Returns:
         Lowercase hexadecimal SHA-256 digest string.
     """
     digest = hashlib.sha256()
-    with path.open("rb") as handle:
+    with Path(path).open("rb") as handle:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
 
 
 def build_artifact_manifest(directory: Path) -> dict[str, dict[str, Any]]:
-    """Build a deterministic SHA-256 + byte-size manifest for artifacts in ``directory``.
+    """Build a deterministic artifact manifest for a models directory.
 
     Args:
-        directory: Directory containing model/data artifacts.
+        directory: Directory whose regular files are hashed.
 
     Returns:
-        Mapping from relative filename to ``{"sha256": str, "bytes": int}``.
+        Mapping of filename to ``{"sha256": ..., "bytes": ...}`` sorted by name,
+        excluding ``manifest.json`` itself.
     """
     manifest: dict[str, dict[str, Any]] = {}
     for entry in sorted(directory.iterdir(), key=lambda p: p.name):
-        if entry.is_file() and entry.name != "manifest.json":
-            manifest[entry.name] = {
-                "sha256": compute_sha256(entry),
-                "bytes": entry.stat().st_size,
-            }
+        if not entry.is_file() or entry.name == "manifest.json":
+            continue
+        manifest[entry.name] = {
+            "sha256": compute_sha256(entry),
+            "bytes": entry.stat().st_size,
+        }
     return manifest

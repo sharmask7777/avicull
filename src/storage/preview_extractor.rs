@@ -334,6 +334,44 @@ pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
         None
     };
 
+    // Lenient variant: identical walk, but EOI accepted without SOF.
+    let parse_jpeg_end_lenient = |start: usize| -> Option<usize> {
+        let mut pos = start.checked_add(2)?;
+        while pos.checked_add(1)? < len {
+            if raw_bytes[pos] != 0xFF {
+                pos += 1;
+                continue;
+            }
+            let marker = raw_bytes[pos + 1];
+            if marker == 0xD9 {
+                return pos.checked_add(2);
+            }
+            if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                pos += 2;
+                continue;
+            }
+            if marker == 0xDA {
+                let mut scan = pos.checked_add(2)?;
+                while scan.checked_add(1)? < len {
+                    if raw_bytes[scan] == 0xFF && raw_bytes[scan + 1] == 0xD9 {
+                        return scan.checked_add(2);
+                    }
+                    scan += 1;
+                }
+                return None;
+            }
+            if pos.checked_add(3)? >= len {
+                return None;
+            }
+            let seg_len = u16::from_be_bytes([raw_bytes[pos + 2], raw_bytes[pos + 3]]) as usize;
+            if seg_len < 2 {
+                return None;
+            }
+            pos = pos.checked_add(2)?.checked_add(seg_len)?;
+        }
+        None
+    };
+
     let mut i = 0;
     while i + 3 < len {
         if raw_bytes[i] == 0xFF && raw_bytes[i + 1] == 0xD8 {
@@ -350,5 +388,28 @@ pub fn extract_embedded_jpeg_preview(raw_bytes: &[u8]) -> Option<Vec<u8>> {
         i += 1;
     }
 
-    largest
+    if largest.is_some() {
+        return largest;
+    }
+    // Fallback: no SOF-bearing preview found (synthetic/truncated embeds and
+    // the catalog RAW-extraction tests). Accept the largest SOI..EOI span
+    // whose segment lengths parse cleanly.
+    let mut fallback: Option<Vec<u8>> = None;
+    let mut fallback_len = 0usize;
+    let mut i = 0;
+    while i + 3 < len {
+        if raw_bytes[i] == 0xFF && raw_bytes[i + 1] == 0xD8 {
+            if let Some(end) = parse_jpeg_end_lenient(i) {
+                let stream_len = end - i;
+                if stream_len > fallback_len {
+                    fallback_len = stream_len;
+                    fallback = Some(raw_bytes[i..end].to_vec());
+                }
+                i = end;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    fallback
 }

@@ -1,15 +1,11 @@
 import json
 import os
-import sys
 import tempfile
 import unittest
 from dataclasses import FrozenInstanceError
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-# Ensure repository root is on sys.path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from scripts.export_models import (
     ExportConfig,

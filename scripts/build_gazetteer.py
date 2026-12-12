@@ -2024,7 +2024,7 @@ INATURALIST_PLACE_IDS: dict[str, int] = {
     "IN-LA": 184748,  # Ladakh Union Territory
     "IN-KA": 7043,  # Karnataka
     "IN-RJ": 7215,  # Rajasthan
-    "IN-GJ": 6683,  # Gujarat
+    "IN-GJ": 6965,  # Gujarat (6683 collided with AU-VIC)
     "IN-TN": 6842,  # Tamil Nadu
     "IN-KL": 7088,  # Kerala
     "IN-MH": 7143,  # Maharashtra

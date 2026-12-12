@@ -12,7 +12,6 @@ Managed via `uv`. Exports:
 """
 
 import argparse
-import hashlib
 import json
 import os
 import struct
@@ -170,11 +169,12 @@ DEFAULT_TAXONOMY = [
 
 
 def compute_sha256(filepath: str) -> str:
-    h = hashlib.sha256()
-    with open(filepath, "rb") as f:
-        while chunk := f.read(65536):
-            h.update(chunk)
-    return h.hexdigest()
+    """SHA-256 of a file; delegates to ``scripts._shared.compute_sha256``."""
+    from pathlib import Path as _Path
+
+    from scripts._shared import compute_sha256 as _shared_compute_sha256
+
+    return _shared_compute_sha256(_Path(filepath))
 
 
 def write_safetensors(

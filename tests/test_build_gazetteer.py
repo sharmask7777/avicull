@@ -312,7 +312,7 @@ def test_inaturalist_place_ids_mapping():
         "IN-LA": 184748,
         "IN-KA": 7043,
         "IN-RJ": 7215,
-        "IN-GJ": 6683,
+        "IN-GJ": 6965,  # 6683 collided with AU-VIC; see uniqueness test
         "IN-TN": 6842,
         "US-FL": 21,
         "ZA": 6986,
@@ -516,8 +516,20 @@ def test_gazetteer_has_no_duplicate_normalized_names() -> None:
 
 
 def test_inaturalist_place_ids_unique_per_region() -> None:
-    """INATURALIST_PLACE_IDS must not collide between distinct regions."""
+    """INATURALIST_PLACE_IDS values must be unique across regions.
+
+    Exception: ``KE`` and ``KE-01`` intentionally share Kenya's national
+    place id (national/sub-national alias). Every other id must be unique.
+    """
+    from collections import Counter
+
     from scripts.build_gazetteer import INATURALIST_PLACE_IDS
 
+    counts = Counter(INATURALIST_PLACE_IDS.values())
+    collisions = {pid: n for pid, n in counts.items() if n > 1}
+    assert collisions == {INATURALIST_PLACE_IDS["KE"]: 2}, (
+        f"Unexpected iNaturalist place-id collisions: {collisions} "
+        f"(KE/KE-01 national alias is the only permitted duplicate)"
+    )
     assert INATURALIST_PLACE_IDS["IN-GJ"] != INATURALIST_PLACE_IDS["AU-WA"]
     assert INATURALIST_PLACE_IDS["US-FL"] != INATURALIST_PLACE_IDS["US-CA"]
