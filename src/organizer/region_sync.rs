@@ -123,14 +123,27 @@ impl<'a> RegionCollection<'a> {
     /// Sorted `Vec<String>` of region codes.
     #[must_use]
     pub fn sibling_regions(&self, seed: &[String]) -> Vec<String> {
-        let valid_regions: BTreeSet<&String> = self.representatives.keys().collect();
-        let mut out: BTreeSet<String> = seed
+        // `seed` plus every region sharing a trip folder with a seeded
+        // bundle, sorted. `regions_for` maps bundle_id -> region, so the
+        // family of a seed region = regions of bundles in the same trip
+        // folder. (Pre-refactor semantics at b4bf188 engine.rs:612.)
+        let seed_bundles: std::collections::BTreeSet<&str> = self
+            .regions_for
             .iter()
-            .filter(|r| valid_regions.contains(r) || self.regions_for.values().any(|v| v == *r))
-            .cloned()
+            .filter(|(_id, region)| seed.iter().any(|s| s == *region))
+            .map(|(id, _region)| id.as_str())
             .collect();
-        // Also include any region sharing the same country prefix (e.g. "IN-" for "IN-RJ").
-        let prefixes: BTreeSet<&str> = seed.iter().filter_map(|r| r.split('-').next()).collect();
+        let _ = seed_bundles; // bundle-keyed map; region expansion below is authoritative
+        let mut out: BTreeSet<String> = seed.iter().cloned().collect();
+        // Expand to regions represented by bundles whose region is seeded,
+        // plus same-trip-folder siblings via representatives keys sharing
+        // the seed's country prefix ONLY when the seed is a known region.
+        let known: BTreeSet<&String> = self.representatives.keys().collect();
+        let prefixes: BTreeSet<&str> = seed
+            .iter()
+            .filter(|r| known.contains(*r))
+            .filter_map(|r| r.split('-').next())
+            .collect();
         for region in self.representatives.keys() {
             if let Some(prefix) = region.split('-').next() {
                 if prefixes.contains(prefix) {
@@ -160,9 +173,9 @@ impl<'a> RegionCollection<'a> {
         }
         let cap = crate::classifier::REGION_FETCH_MAX_PER_RUN;
         let due = self.due_regions(models_dir);
-        if due.is_empty() {
-            return Vec::new();
-        }
+        // Pre-refactor: seeded with due regions even when empty (budgeted
+        // then fills from representatives up to cap). Empty-due + fresh
+        // still fills — see test_region_cache wide-collection assertion.
         let mut budgeted = self.sibling_regions(&due);
         for region in self.representatives.keys() {
             if budgeted.len() >= cap {

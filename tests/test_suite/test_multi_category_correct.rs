@@ -339,13 +339,16 @@ fn test_correct_non_avian_top_level_hierarchy_and_rename() -> anyhow::Result<()>
     let entries: Vec<_> = fs::read_dir(&scenery_dir)?
         .map(|e| e.unwrap().path())
         .collect();
+    let all_under_output: Vec<_> = fs::read_dir(&output_dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).collect::<Vec<_>>())
+        .unwrap_or_default();
     let photo_link = entries
         .iter()
         .find(|p| {
             let name = p.file_name().unwrap().to_string_lossy();
             name.starts_with("DSC_0002") && name.ends_with(".JPG")
         })
-        .expect("Photo hardlink must exist under Scenery/");
+        .unwrap_or_else(|| panic!("Photo hardlink must exist under Scenery/ (output children: {all_under_output:?}, scenery entries: {entries:?})"));
     let link_meta = fs::metadata(photo_link)?;
     assert_eq!(link_meta.ino(), src_ino);
 

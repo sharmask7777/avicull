@@ -588,12 +588,23 @@ fn test_materialize_hardlinks_colliding_bundle_cosuffixes_compound_xmp_and_check
     .unwrap();
 
     let species_dir = out_dir.join("Bird/Mallard");
-    let b_dst_raw = species_dir.join("DSC_0001_0.98_1.CR2");
-    let b_dst_xmp = species_dir.join("DSC_0001_0.98_1.CR2.xmp");
-    assert!(b_dst_raw.exists(), "colliding RAW must be suffixed _1.CR2");
+    // Pre-refactor contract (b4bf188): colliding bundle gets trip prefix
+    // `src__` (its trip_folder_name), NOT a `_1` suffix. The `_1` co-suffix
+    // applies only when the trip-prefixed name ALSO collides (third bundle).
+    let b_dst_raw = species_dir.join("src__DSC_0001_0.98.CR2");
+    let b_dst_xmp = species_dir.join("src__DSC_0001_0.98.CR2.xmp");
+    assert!(
+        b_dst_raw.exists(),
+        "colliding RAW must get trip prefix src__ (got {:?})",
+        fs::read_dir(&species_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect::<Vec<_>>()
+    );
     assert!(
         b_dst_xmp.exists(),
-        "colliding compound sidecar must receive identical _1 before .CR2.xmp (got {:?})",
+        "colliding compound sidecar must share the trip prefix before .CR2.xmp (got {:?})",
         fs::read_dir(&species_dir)
             .unwrap()
             .flatten()

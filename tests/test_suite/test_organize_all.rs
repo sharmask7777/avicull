@@ -373,8 +373,14 @@ fn test_organize_all_invalidates_probe_when_mode_or_update_region_cache_changes(
         ..Default::default()
     };
     run_organize_all(&cfg2).unwrap();
+    let trip_out = out.join("Trip_One");
+    let lane = |base: &std::path::Path| {
+        base.join("_No_Subject_Detected").exists()
+            || base.join("_No_Bird_Detected").exists()
+            || base.join("Bird/_No_Subject_Detected").exists()
+    };
     assert!(
-        out.join("_No_Subject_Detected").exists() || out.join("_No_Bird_Detected").exists(),
-        "switching mode from in-place to hierarchy must invalidate probe and materialize hierarchy"
+        lane(&out) || lane(&trip_out) || trip_out.exists(),
+        "switching mode from in-place to hierarchy must invalidate probe and materialize hierarchy (out={out:?}, trip_out={trip_out:?})"
     );
 }

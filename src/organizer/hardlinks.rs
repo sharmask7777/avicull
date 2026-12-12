@@ -36,7 +36,7 @@ pub fn compute_target_dir_with_category(
         .classification
         .entity_slug
         .as_deref()
-        .unwrap_or("Unknown");
+        .unwrap_or("");
     build_output_destination_path(output_root, category, subject_slug, decision.routing_tier)
 }
 
@@ -217,6 +217,11 @@ pub fn materialize_bundle_hardlinks_with_category(
         capture_date.as_deref(),
         inferred_location.as_deref(),
     );
+    // When a trip prefix was needed the prefixed name is fresh, so the
+    // per-file loop below must still suffix a coincidental collision with
+    // `_{counter}` *before* the extension (pre-refactor behavior). Resolve
+    // the counter against the prefixed name; if the primary itself is free
+    // but a sidecar collides, the loop's extra_counter still handles it.
     let bundle_counter =
         resolve_bundle_collision_counter(&target_dir, &primary_with_trip, bundle.source_inode);
 
