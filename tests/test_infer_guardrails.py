@@ -708,3 +708,72 @@ def test_refine_multi_detection_crop_prefers_higher_relevance_box():
     assert rescued_crop is not None
     assert rescued_conf == pytest.approx(0.76)
     assert float(rescued_sims.max().item()) == pytest.approx(0.45)
+
+
+def test_zero_norm_embeddings_and_invalid_geo_prior_raise_or_guard() -> None:
+    """Zero-norm vision embeddings never produce NaN; invalid geo_prior_weight raises ValueError."""
+    import math
+    from unittest.mock import MagicMock
+
+    import torch
+
+    from scripts.infer import AvianInferenceEngine, InferencePrediction, sanitize_species_slug
+
+    # geo_prior_weight < 0 or NaN must raise ValueError
+    with pytest.raises(ValueError, match="geo_prior_weight"):
+        AvianInferenceEngine(models_dir="/tmp/nonexistent", geo_prior_weight=-0.1)
+    with pytest.raises(ValueError, match="geo_prior_weight"):
+        AvianInferenceEngine(models_dir="/tmp/nonexistent", geo_prior_weight=float("nan"))
+
+    # Zero-norm vision embedding in _evaluate_detected_crop must not produce NaN
+    engine = AvianInferenceEngine.__new__(AvianInferenceEngine)
+    engine.device = "cpu"
+    engine.preprocess = MagicMock(return_value=torch.zeros(3, 224, 224))
+    engine.vision_model = MagicMock(return_value=torch.zeros(1, 512))
+    engine.species_embeddings = torch.ones(2, 512) / math.sqrt(512)
+    engine.taxonomy = [
+        {"id": "sp1", "common": "Sp 1", "scientific": "Sp one", "category": "Birds"},
+        {"id": "sp2", "common": "Sp 2", "scientific": "Sp two", "category": "Birds"},
+    ]
+    engine.non_animal_embeddings = torch.ones(1, 512) / math.sqrt(512)
+    engine.geo_prior_weight = 0.0
+    engine.regional_checklists = {}
+
+    crop = Image.new("RGB", (64, 64), color=(128, 128, 128))
+    _, _, sims = engine._evaluate_detected_crop(crop, 0.9)
+    assert sims is None or not torch.isnan(sims).any()
+
+    # InferencePrediction.to_dict()["folder_slug"] must use sanitize_species_slug
+    pred = InferencePrediction(
+        species_code="sp1",
+        common_name="Northern Cardinal / Red-bird",
+        scientific_name="Cardinalis cardinalis",
+        confidence=0.95,
+        category="Birds",
+    )
+    assert pred.to_dict()["folder_slug"] == sanitize_species_slug("Northern Cardinal / Red-bird")
+
+
+def test_shared_module_helpers(tmp_path: object) -> None:
+    """scripts._shared helpers normalize categories and build deterministic manifests."""
+    from pathlib import Path
+
+    from scripts._shared import (
+        AssetCategory,
+        build_artifact_manifest,
+        compute_sha256,
+        normalize_category,
+    )
+
+    assert normalize_category("aves") == AssetCategory.BIRDS.value
+    assert normalize_category("No Subject Detected") == AssetCategory.NO_SUBJECT_DETECTED.value
+    assert normalize_category("unrecognized_xyz") == AssetCategory.NO_SUBJECT_DETECTED.value
+
+    d = Path(str(tmp_path))
+    f = d / "weights.bin"
+    f.write_bytes(b"abc")
+    (d / "manifest.json").write_text("{}", encoding="utf-8")
+    manifest = build_artifact_manifest(d)
+    assert list(manifest.keys()) == ["weights.bin"]
+    assert manifest["weights.bin"]["sha256"] == compute_sha256(f)
+    assert manifest["weights.bin"]["bytes"] == 3

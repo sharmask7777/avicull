@@ -70,6 +70,14 @@ COCO_ANIMAL_CLASS_IDS: frozenset[int] = frozenset(
 )
 
 
+try:
+    from scripts._shared import sanitize_species_slug
+except ImportError:
+    import importlib
+
+    sanitize_species_slug = importlib.import_module("_shared").sanitize_species_slug
+
+
 class AssetCategory(str, Enum):
     """High-level taxonomic domain or photographic genre category."""
 
@@ -227,7 +235,7 @@ class InferencePrediction:
 
     def to_dict(self) -> dict[str, Any]:
         """Exports prediction record to serialized dictionary structure expected by avicull."""
-        slug = self.folder_slug or self.common_name.replace(" ", "_")
+        slug = self.folder_slug or sanitize_species_slug(self.common_name)
         cat_str = (
             self.category.value if isinstance(self.category, AssetCategory) else str(self.category)
         )
@@ -469,7 +477,14 @@ def load_vision_model(
 
 
 class AvianInferenceEngine:
-    def __init__(self, models_dir: str):
+    def __init__(self, models_dir: str, geo_prior_weight: float = 1.0):
+        import math
+
+        if not math.isfinite(geo_prior_weight) or geo_prior_weight < 0.0:
+            raise ValueError(
+                f"geo_prior_weight must be finite and non-negative, got {geo_prior_weight}"
+            )
+        self.geo_prior_weight = geo_prior_weight
         self.models_dir = models_dir
         self.device = "mps" if torch.backends.mps.is_available() else "cpu"
 
@@ -481,7 +496,12 @@ class AvianInferenceEngine:
         # 2. Load Precomputed Embeddings [N, 512]
         emb_path = os.path.join(models_dir, "species_embeddings.safetensors")
         emb_data = load_file(emb_path)
-        self.species_embeddings = emb_data["embeddings"].to(self.device)  # [11167, 512]
+        self.species_embeddings = emb_data["embeddings"].to(self.device)  # [11463, 512]
+        if len(self.taxonomy) != self.species_embeddings.shape[0]:
+            raise ValueError(
+                f"Taxonomy length ({len(self.taxonomy)}) != "
+                f"embeddings rows ({self.species_embeddings.shape[0]})"
+            )
 
         # 2b. Compute Category Centroid Vectors E_cat
         self.category_centroids = compute_category_centroids(self.species_embeddings, self.taxonomy)
@@ -505,13 +525,13 @@ class AvianInferenceEngine:
         self.regional_checklists: dict[str, set[str]] = {}
         self.regional_prior_tensors: dict[str, torch.Tensor] = {}
         candidates = [
+            os.path.join(self.models_dir, "regional_checklists.json"),
             os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                 "data",
                 "regional_checklists.json",
             ),
             os.path.join("data", "regional_checklists.json"),
-            os.path.join(self.models_dir, "regional_checklists.json"),
         ]
         for path in candidates:
             if os.path.exists(path):
@@ -677,7 +697,7 @@ class AvianInferenceEngine:
         crop_tensor = self.preprocess(crop).unsqueeze(0).to(self.device)
         with torch.no_grad():
             crop_emb = self.vision_model(crop_tensor)
-            crop_emb = crop_emb / crop_emb.norm(dim=-1, keepdim=True)
+            crop_emb = crop_emb / crop_emb.norm(dim=-1, keepdim=True).clamp(min=1e-12)
             crop_sims = (crop_emb @ self.species_embeddings.T)[0]
             peak_crop_sim = float(crop_sims.max().item())
 
@@ -694,7 +714,7 @@ class AvianInferenceEngine:
         full_tensor = self.preprocess(img).unsqueeze(0).to(self.device)
         with torch.no_grad():
             full_emb = self.vision_model(full_tensor)
-            full_emb = full_emb / full_emb.norm(dim=-1, keepdim=True)
+            full_emb = full_emb / full_emb.norm(dim=-1, keepdim=True).clamp(min=1e-12)
             full_sims = (full_emb @ self.species_embeddings.T)[0]
 
         anchor_res = classify_category_anchors(full_emb[0], self.category_centroids, margin=0.03)
@@ -1205,7 +1225,7 @@ def main() -> None:
             with open(args.output_file, "w", encoding="utf-8") as f:
                 json.dump(result, f, indent=2)
         else:
-            print(json.dumps(result, indent=2))
+            print(json.dumps(result, indent=2, allow_nan=False))
         return
 
     if args.batch_file:
@@ -1248,7 +1268,7 @@ def main() -> None:
             with open(args.output_file, "w", encoding="utf-8") as f:
                 json.dump(results, f)
         else:
-            print(json.dumps(results))
+            print(json.dumps(results, allow_nan=False))
 
 
 if __name__ == "__main__":

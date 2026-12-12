@@ -479,3 +479,18 @@ fn test_resolve_script_cache_dir_ignores_empty_env_values() {
         PathBuf::from("/custom/cache/scripts")
     );
 }
+
+#[test]
+fn test_resolve_embedded_script_extracts_shared_helper() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_cwd = dir.path().join("empty_cwd");
+    let cache_dir = dir.path().join("cache");
+    std::fs::create_dir_all(&empty_cwd).unwrap();
+
+    let infer_path = resolve_inference_script_in(&empty_cwd, None, &cache_dir).unwrap();
+    assert_eq!(infer_path, cache_dir.join("infer.py"));
+    assert!(
+        cache_dir.join("_shared.py").is_file(),
+        "_shared.py must be extracted alongside infer.py"
+    );
+}

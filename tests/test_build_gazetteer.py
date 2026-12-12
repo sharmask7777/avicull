@@ -312,9 +312,9 @@ def test_inaturalist_place_ids_mapping():
         "IN-LA": 184748,
         "IN-KA": 7043,
         "IN-RJ": 7215,
-        "IN-GJ": 6682,
+        "IN-GJ": 6683,
         "IN-TN": 6842,
-        "US-FL": 14,
+        "US-FL": 21,
         "ZA": 6986,
         "NZ": 6803,
     }
@@ -497,3 +497,27 @@ def test_rajasthan_wildlife_checklists_include_reptilia_mammalia_and_common_bird
 
     for alien in ("sacibi2", "blfspo1", "mamm_hippo1", "mamm_eur_otter1", "mamm_sea_otter1"):
         assert alien not in rj, f"Out-of-range taxon {alien} must not be in IN-RJ checklist"
+
+
+def test_gazetteer_has_no_duplicate_normalized_names() -> None:
+    """data/gazetteer.json must not contain duplicate normalized hotspot names."""
+    from pathlib import Path
+
+    gazetteer_path = Path(__file__).resolve().parent.parent / "data" / "gazetteer.json"
+    entries = json.loads(gazetteer_path.read_text(encoding="utf-8"))
+    seen: dict[str, int] = {}
+    duplicates: list[str] = []
+    for idx, entry in enumerate(entries):
+        norm = " ".join(str(entry["name"]).strip().lower().split())
+        if norm in seen:
+            duplicates.append(norm)
+        seen[norm] = idx
+    assert not duplicates, f"Duplicate normalized hotspot names in gazetteer.json: {duplicates}"
+
+
+def test_inaturalist_place_ids_unique_per_region() -> None:
+    """INATURALIST_PLACE_IDS must not collide between distinct regions."""
+    from scripts.build_gazetteer import INATURALIST_PLACE_IDS
+
+    assert INATURALIST_PLACE_IDS["IN-GJ"] != INATURALIST_PLACE_IDS["AU-WA"]
+    assert INATURALIST_PLACE_IDS["US-FL"] != INATURALIST_PLACE_IDS["US-CA"]

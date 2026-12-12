@@ -12,6 +12,9 @@ use std::sync::LazyLock;
 /// The embedded Python inference script (`scripts/infer.py`) compiled into the binary payload.
 pub const EMBEDDED_INFERENCE_SCRIPT: &str = include_str!("../../scripts/infer.py");
 
+/// The embedded pure shared Python utilities (`scripts/_shared.py`) compiled into the binary payload.
+pub const EMBEDDED_SHARED_SCRIPT: &str = include_str!("../../scripts/_shared.py");
+
 /// The embedded Python taxonomy and embedding builder script (`scripts/build_taxonomy_embeddings.py`)
 /// compiled into the binary payload.
 pub const EMBEDDED_BUILD_TAXONOMY_SCRIPT: &str =
@@ -77,6 +80,33 @@ fn resolve_embedded_script(script_name: &str, embedded_payload: &str) -> Result<
 /// # Returns
 /// The resolved path to the script.
 ///
+fn extract_if_stale(target_path: &Path, embedded_payload: &str) -> Result<()> {
+    let needs_extraction = match std::fs::read(target_path) {
+        Ok(existing) => blake3::hash(&existing) != blake3::hash(embedded_payload.as_bytes()),
+        Err(_) => true,
+    };
+
+    if needs_extraction {
+        use std::io::Write;
+        if let Some(parent) = target_path.parent() {
+            std::fs::create_dir_all(parent)?;
+            let mut temp_file = tempfile::NamedTempFile::new_in(parent)?;
+            temp_file.write_all(embedded_payload.as_bytes())?;
+            temp_file.as_file().sync_all()?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(
+                    temp_file.path(),
+                    std::fs::Permissions::from_mode(0o755),
+                );
+            }
+            temp_file.persist(target_path).map_err(|e| e.error)?;
+        }
+    }
+    Ok(())
+}
+
 /// # Errors
 /// Returns an error if directory creation or atomic file extraction fails.
 pub fn resolve_embedded_script_in(
@@ -99,24 +129,9 @@ pub fn resolve_embedded_script_in(
     }
 
     let target_path = cache_dir.join(script_name);
-    let needs_extraction = match std::fs::read(&target_path) {
-        Ok(existing) => blake3::hash(&existing) != blake3::hash(embedded_payload.as_bytes()),
-        Err(_) => true,
-    };
-
-    if needs_extraction {
-        use std::io::Write;
-        std::fs::create_dir_all(cache_dir)?;
-        let mut temp_file = tempfile::NamedTempFile::new_in(cache_dir)?;
-        temp_file.write_all(embedded_payload.as_bytes())?;
-        temp_file.as_file().sync_all()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                std::fs::set_permissions(temp_file.path(), std::fs::Permissions::from_mode(0o755));
-        }
-        temp_file.persist(&target_path).map_err(|e| e.error)?;
+    extract_if_stale(&target_path, embedded_payload)?;
+    if matches!(script_name, "infer.py" | "build_taxonomy_embeddings.py") {
+        extract_if_stale(&cache_dir.join("_shared.py"), EMBEDDED_SHARED_SCRIPT)?;
     }
 
     Ok(target_path)

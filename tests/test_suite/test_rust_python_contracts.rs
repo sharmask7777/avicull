@@ -248,3 +248,24 @@ fn test_pyproject_importlinter_covers_all_python_scripts() {
         }
     }
 }
+
+#[test]
+fn test_rust_python_asset_category_alignment() {
+    let shared_src = include_str!("../../scripts/_shared.py");
+    for variant in [
+        "Birds",
+        "Mammalia",
+        "Reptilia",
+        "Amphibia",
+        "Human",
+        "Domestic",
+        "Scenery",
+        "Blur",
+        "NoSubjectDetected",
+    ] {
+        assert!(
+            shared_src.contains(variant),
+            "scripts/_shared.py AssetCategory must define `{variant}`"
+        );
+    }
+}
