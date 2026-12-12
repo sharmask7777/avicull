@@ -219,7 +219,12 @@ pub fn run_organize_all<'a>(
             );
         }
 
-        if !args.force && !args.view_only {
+        if !args.force
+            && !args.view_only
+            && !args.update_region_cache
+            && args.mode == crate::types::OrganizationMode::InPlace
+            && args.output.is_none()
+        {
             match crate::scanner::probe::probe_directory_change_status(child_dir) {
                 Ok(crate::scanner::probe::DirectoryProbeResult::UpToDate) => {
                     println!(

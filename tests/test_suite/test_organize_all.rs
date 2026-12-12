@@ -341,3 +341,40 @@ fn test_parent_rollup_saves_manifest_in_delete_journal_mode() {
         .join("manifest.sqlite-shm")
         .exists());
 }
+
+#[test]
+fn test_organize_all_invalidates_probe_when_mode_or_update_region_cache_changes() {
+    use avicull::organizer::run_organize_all;
+    use avicull::types::OrganizeAllConfig;
+    use avicull::OrganizationMode;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("trips");
+    let trip = root.join("Trip_One");
+    std::fs::create_dir_all(&trip).unwrap();
+    std::fs::write(trip.join("IMG_1.JPG"), b"fake").unwrap();
+
+    // First run in-place.
+    let cfg1 = OrganizeAllConfig {
+        input: root.clone(),
+        mode: OrganizationMode::InPlace,
+        no_prompt: true,
+        ..Default::default()
+    };
+    run_organize_all(&cfg1).unwrap();
+
+    // Second run switches to hierarchy without --force -> must NOT skip child dir.
+    let out = tmp.path().join("hierarchy_out");
+    let cfg2 = OrganizeAllConfig {
+        input: root.clone(),
+        output: Some(out.clone()),
+        mode: OrganizationMode::HierarchicalHardlinkHierarchy,
+        no_prompt: true,
+        ..Default::default()
+    };
+    run_organize_all(&cfg2).unwrap();
+    assert!(
+        out.join("_No_Subject_Detected").exists() || out.join("_No_Bird_Detected").exists(),
+        "switching mode from in-place to hierarchy must invalidate probe and materialize hierarchy"
+    );
+}

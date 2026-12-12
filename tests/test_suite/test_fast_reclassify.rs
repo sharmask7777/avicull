@@ -430,3 +430,101 @@ fn test_fast_reclassify_with_update_region_cache_reranks_by_refreshed_prior() {
         saiga.geo_prior
     );
 }
+
+#[test]
+fn test_fast_reclassify_syncs_hierarchy_hardlinks_on_tier_change() {
+    use avicull::organizer::{materialize_bundle_hardlinks, run_organize};
+    use avicull::types::{OrganizeConfig, ReclassifyMode};
+    use avicull::{
+        AssetBundle, BundleDecision, Classification, ManifestDb, OrganizationMode, ReviewState,
+        RoutingTier, SpeciesPrediction,
+    };
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let output = tmp.path().join("output");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    let img = input.join("DSC_1001.JPG");
+    std::fs::write(&img, b"fake-jpg").unwrap();
+
+    let cat_dir = output.join("avicull_catalog_files");
+    std::fs::create_dir_all(&cat_dir).unwrap();
+    let db = ManifestDb::open(&cat_dir.join("manifest.sqlite")).unwrap();
+    db.record_run("run_init", &input, &output, false, "{}")
+        .unwrap();
+
+    let bundle = AssetBundle {
+        bundle_id: "b_sync_1".to_string(),
+        source_inode: std::fs::metadata(&img).unwrap().ino(),
+        trip_folder_name: "input".to_string(),
+        original_stem: "DSC_1001".to_string(),
+        primary_image: img.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let dec = BundleDecision {
+        bundle_id: "b_sync_1".to_string(),
+        burst_id: None,
+        detection_confidence: 1.0,
+        bbox_xyxy_norm: None,
+        frame_confidence: 0.85,
+        final_confidence: 0.85,
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        classification: Classification::granular(avicull::AssetCategory::Bird, "Mallard"),
+        top_predictions: vec![SpeciesPrediction {
+            taxon_id: "bird_mallard".to_string(),
+            folder_slug: "Mallard".to_string(),
+            common_name: "Mallard".to_string(),
+            scientific_name: "Anas platyrhynchos".to_string(),
+            visual_prob: 0.85,
+            geo_prior: 1.0,
+            combined_score: 0.85,
+        }],
+        review_state: ReviewState::None,
+        is_user_override: false,
+    };
+    db.record_bundles(
+        "run_init",
+        std::slice::from_ref(&dec),
+        std::slice::from_ref(&bundle),
+    )
+    .unwrap();
+
+    // Materialize initial Confirmed hardlink.
+    let ops = materialize_bundle_hardlinks(&bundle, &dec, &output, "run_init", false).unwrap();
+    db.record_hardlink_operations(&ops).unwrap();
+    assert!(output.join("Bird/Mallard/DSC_1001_0.85.JPG").exists());
+    drop(db);
+
+    // Now run fast reclassify with min_confidence = 0.99 -> should demote to NeedsReview and move hardlink on disk.
+    let cfg = OrganizeConfig {
+        input: input.clone(),
+        output: Some(output.clone()),
+        mode: OrganizationMode::HierarchicalHardlinkHierarchy,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.99,
+        ..Default::default()
+    };
+    run_organize(&cfg).unwrap();
+
+    assert!(
+        !output.join("Bird/Mallard/DSC_1001_0.85.JPG").exists(),
+        "old Confirmed hardlink must be removed on tier change"
+    );
+    assert!(
+        output
+            .join("_Needs_Review/Bird/Mallard/DSC_1001_0.85.JPG")
+            .exists()
+            || output
+                .join("_Needs_Review/Mallard/DSC_1001_0.85.JPG")
+                .exists(),
+        "new _Needs_Review hardlink must exist on disk after fast reclassify"
+    );
+}

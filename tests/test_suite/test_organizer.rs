@@ -499,3 +499,109 @@ fn test_materialize_hardlinks_with_date_and_location() {
     );
     assert_eq!(fs::metadata(&expected_dst).unwrap().ino(), src_ino);
 }
+
+#[test]
+fn test_materialize_hardlinks_colliding_bundle_cosuffixes_compound_xmp_and_checks_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let src_dir = tmp.path().join("src");
+    let out_dir = tmp.path().join("out");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let a_raw = src_dir.join("DSC_0001.CR2");
+    let a_xmp = src_dir.join("DSC_0001.CR2.xmp");
+    fs::write(&a_raw, b"raw-a").unwrap();
+    fs::write(&a_xmp, b"xmp-a").unwrap();
+
+    let sub_b = src_dir.join("day2");
+    fs::create_dir_all(&sub_b).unwrap();
+    let b_raw = sub_b.join("DSC_0001.CR2");
+    let b_xmp = sub_b.join("DSC_0001.CR2.xmp");
+    fs::write(&b_raw, b"raw-b").unwrap();
+    fs::write(&b_xmp, b"xmp-b").unwrap();
+
+    let bundle_a = AssetBundle {
+        bundle_id: "b_a".to_string(),
+        source_inode: fs::metadata(&a_raw).unwrap().ino(),
+        trip_folder_name: "src".to_string(),
+        original_stem: "DSC_0001".to_string(),
+        primary_image: a_raw.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![a_xmp.clone()],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let bundle_b = AssetBundle {
+        bundle_id: "b_b".to_string(),
+        source_inode: fs::metadata(&b_raw).unwrap().ino(),
+        trip_folder_name: "src".to_string(),
+        original_stem: "DSC_0001".to_string(),
+        primary_image: b_raw.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![b_xmp.clone()],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+
+    let dec = BundleDecision {
+        bundle_id: "b_a".to_string(),
+        burst_id: None,
+        detection_confidence: 1.0,
+        bbox_xyxy_norm: None,
+        frame_confidence: 0.98,
+        final_confidence: 0.98,
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        classification: avicull::Classification::granular(avicull::AssetCategory::Bird, "Mallard"),
+        top_predictions: vec![],
+        review_state: avicull::ReviewState::None,
+        is_user_override: false,
+    };
+    let dec_b = BundleDecision {
+        bundle_id: "b_b".to_string(),
+        ..dec.clone()
+    };
+
+    let _ops_a = avicull::organizer::materialize_bundle_hardlinks(
+        &bundle_a,
+        &dec,
+        &out_dir,
+        "run_cosuffix",
+        false,
+    )
+    .unwrap();
+    let _ops_b = avicull::organizer::materialize_bundle_hardlinks(
+        &bundle_b,
+        &dec_b,
+        &out_dir,
+        "run_cosuffix",
+        false,
+    )
+    .unwrap();
+
+    let species_dir = out_dir.join("Bird/Mallard");
+    let b_dst_raw = species_dir.join("DSC_0001_0.98_1.CR2");
+    let b_dst_xmp = species_dir.join("DSC_0001_0.98_1.CR2.xmp");
+    assert!(b_dst_raw.exists(), "colliding RAW must be suffixed _1.CR2");
+    assert!(
+        b_dst_xmp.exists(),
+        "colliding compound sidecar must receive identical _1 before .CR2.xmp (got {:?})",
+        fs::read_dir(&species_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fs::metadata(&b_dst_raw).unwrap().ino(),
+        fs::metadata(&b_raw).unwrap().ino()
+    );
+    assert_eq!(
+        fs::metadata(&b_dst_xmp).unwrap().ino(),
+        fs::metadata(&b_xmp).unwrap().ino()
+    );
+}

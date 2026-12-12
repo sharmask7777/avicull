@@ -1025,3 +1025,64 @@ fn test_inplace_rename_strips_needs_review_after_validation() {
         );
     }
 }
+
+#[test]
+fn test_inplace_rename_pre_mutation_journaling_uses_explicit_bundle_id_no_dummy_stem() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let img = tmp.path().join("DSC_0099.JPG");
+    std::fs::write(&img, b"img").unwrap();
+
+    let bundle = avicull::AssetBundle {
+        bundle_id: "b_explicit_99".to_string(),
+        source_inode: std::fs::metadata(&img).unwrap().ino(),
+        trip_folder_name: "trip".to_string(),
+        original_stem: "DSC_0099".to_string(),
+        primary_image: img.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: None,
+    };
+    let dec = avicull::BundleDecision {
+        bundle_id: "b_explicit_99".to_string(),
+        burst_id: None,
+        detection_confidence: 1.0,
+        bbox_xyxy_norm: None,
+        frame_confidence: 0.98,
+        final_confidence: 0.98,
+        routing_tier: avicull::RoutingTier::ConfirmedSpecies,
+        classification: avicull::Classification::granular(avicull::AssetCategory::Bird, "Mallard"),
+        top_predictions: vec![],
+        review_state: avicull::ReviewState::None,
+        is_user_override: false,
+    };
+    let db = avicull::ManifestDb::open(&tmp.path().join("manifest.sqlite")).unwrap();
+    db.record_run("run_init", tmp.path(), tmp.path(), false, "{}")
+        .unwrap();
+    db.record_bundles(
+        "run_init",
+        std::slice::from_ref(&dec),
+        std::slice::from_ref(&bundle),
+    )
+    .unwrap();
+
+    let res =
+        avicull::organizer::execute_inplace_bundle_rename(&bundle, "Mallard", None, None).unwrap();
+    assert!(!res.is_empty());
+
+    let conn = rusqlite::Connection::open(tmp.path().join("manifest.sqlite")).unwrap();
+    let dummy_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM hardlink_operations WHERE bundle_id LIKE '%_inplace'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        dummy_count, 0,
+        "must not insert dummy {{stem}}_inplace bundle_id rows"
+    );
+}

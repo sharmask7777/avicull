@@ -553,101 +553,7 @@ fn regions_for_bundle(
 /// Region lookup keyed by bundle id, including bundles that are not being reclassified.
 pub type TripRegionMap = std::collections::HashMap<String, String>;
 
-/// Per-run region refresh inputs and the regions they cover.
-///
-/// Region codes only steer the region cache and the embedded checklists; they are never written
-/// back to bundle decisions.
-pub struct RegionCollection<'a> {
-    /// Region code for every discovered bundle (bio priors keep their own provenance rules).
-    pub regions_for: &'a TripRegionMap,
-    /// One representative coordinate per region; `0.0`/`0.0` when the region has no GPS.
-    pub representatives: std::collections::BTreeMap<String, (f64, f64)>,
-}
-
-impl<'a> RegionCollection<'a> {
-    /// Collects representative coordinates for the `selected` bundles that carry a region code.
-    #[must_use]
-    pub fn collect(selected: &[&AssetBundle], regions_for: &'a TripRegionMap) -> Self {
-        let mut representatives = std::collections::BTreeMap::new();
-        for bundle in selected {
-            let Some(region) = regions_for.get(&bundle.bundle_id).filter(|r| !r.is_empty()) else {
-                continue;
-            };
-            let coord = bundle
-                .gps_coords
-                .map_or((0.0, 0.0), |gps| (gps.latitude, gps.longitude));
-            let current = representatives.entry(region.clone()).or_insert(coord);
-            // Prefer the first finite non-zero GPS; (0,0) is only a fallback.
-            if *current == (0.0, 0.0)
-                && coord != (0.0, 0.0)
-                && coord.0.is_finite()
-                && coord.1.is_finite()
-            {
-                *current = coord;
-            }
-        }
-        Self {
-            regions_for,
-            representatives,
-        }
-    }
-
-    /// Region codes (sorted) without a fresh live cache entry under `models_dir`.
-    #[must_use]
-    pub fn due_regions(&self, models_dir: &Path) -> Vec<String> {
-        self.representatives
-            .keys()
-            .filter(|region| {
-                let cached = crate::classifier::region_cache_path(models_dir, region)
-                    .ok()
-                    .and_then(|p| crate::classifier::load_cached_region(&p));
-                !crate::classifier::is_region_cache_fresh_ensure_static(cached)
-            })
-            .cloned()
-            .collect()
-    }
-
-    /// `seed` plus every region sharing a trip folder with it, sorted.
-    #[must_use]
-    pub fn sibling_regions(&self, seed: &[String]) -> Vec<String> {
-        let families: std::collections::BTreeSet<&String> = seed
-            .iter()
-            .filter_map(|id| self.regions_for.get(id))
-            .collect();
-        let mut out: std::collections::BTreeSet<String> = seed.iter().cloned().collect();
-        for (id, family) in self.regions_for {
-            if families.contains(family) {
-                out.insert(id.clone());
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    /// Regions to refresh, in order and capped at [`crate::classifier::REGION_FETCH_MAX_PER_RUN`].
-    ///
-    /// `--update-region-cache` refreshes every region uncapped. Otherwise due regions come first,
-    /// then their trip-folder siblings, then other regions until the cap; an all-fresh set
-    /// refreshes nothing.
-    #[must_use]
-    pub fn plan(&self, models_dir: &Path, args: &OrganizeConfig) -> Vec<String> {
-        if args.update_region_cache {
-            return self.representatives.keys().cloned().collect();
-        }
-        let cap = crate::classifier::REGION_FETCH_MAX_PER_RUN;
-        let due = self.due_regions(models_dir);
-        let mut budgeted = self.sibling_regions(&due);
-        for region in self.representatives.keys() {
-            if budgeted.len() >= cap {
-                break;
-            }
-            if !budgeted.contains(region) {
-                budgeted.push(region.clone());
-            }
-        }
-        budgeted.truncate(cap);
-        budgeted
-    }
-}
+pub use super::region_sync::RegionCollection;
 
 /// Chooses the region codes to refresh and refreshes their checklists.
 ///
@@ -2007,6 +1913,39 @@ pub fn reclassify_from_cached_embeddings(
         Some(saved_mode) if args.mode == OrganizationMode::InPlace => saved_mode,
         _ => args.mode,
     };
+
+    if effective_mode != OrganizationMode::InPlace {
+        let bundles_by_id: std::collections::HashMap<&str, &AssetBundle> = existing_records
+            .iter()
+            .map(|(_, b)| (b.bundle_id.as_str(), b))
+            .collect();
+        let old_by_id: std::collections::HashMap<&str, &crate::BundleDecision> = existing_records
+            .iter()
+            .map(|(d, _)| (d.bundle_id.as_str(), d))
+            .collect();
+        let sync_run_id = format!("reclassify_{}", chrono::Utc::now().timestamp_millis());
+        for decision in &updated_decisions {
+            let changed = old_by_id
+                .get(decision.bundle_id.as_str())
+                .is_some_and(|old| {
+                    old.routing_tier != decision.routing_tier
+                        || old.classification != decision.classification
+                });
+            if changed {
+                if let Some(bundle) = bundles_by_id.get(decision.bundle_id.as_str()) {
+                    let _ = super::reclassify::sync_bundle_disk_state_after_reclassify(
+                        effective_mode,
+                        bundle,
+                        decision,
+                        operating_root,
+                        db,
+                        &sync_run_id,
+                        args.dry_run,
+                    )?;
+                }
+            }
+        }
+    }
 
     // Regenerate catalog.html view
     let trip_name = args

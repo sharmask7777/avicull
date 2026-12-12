@@ -547,3 +547,77 @@ fn test_forced_region_refresh_bypasses_signature_early_return() {
         );
     }
 }
+
+#[test]
+fn test_sibling_regions_and_plan_use_region_codes_not_bundle_ids() {
+    use avicull::organizer::RegionCollection;
+    use avicull::types::OrganizeConfig;
+    use std::collections::{BTreeMap, HashMap};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let models_dir = tmp.path().join("models");
+    std::fs::create_dir_all(&models_dir).unwrap();
+
+    // Create >15 unrelated fresh regions plus 2 regions in the same trip: IN-RJ (due) and IN-UT (fresh).
+    let mut regions_for = HashMap::new();
+    let mut representatives = BTreeMap::new();
+    regions_for.insert("b_rj_1".to_string(), "IN-RJ".to_string());
+    representatives.insert("IN-RJ".to_string(), (26.9, 75.8));
+    regions_for.insert("b_ut_1".to_string(), "IN-UT".to_string());
+    representatives.insert("IN-UT".to_string(), (29.5, 79.6));
+
+    // Write fresh cache for IN-UT and 16 unrelated regions.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let write_fresh = |code: &str| {
+        let p = avicull::classifier::region_cache_path(&models_dir, code).unwrap();
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let entry = serde_json::json!({
+            "region_code": code,
+            "source": "inat",
+            "fetched_at_unix_secs": now,
+            "species": ["Coppersmith Barbet"]
+        });
+        std::fs::write(p, entry.to_string()).unwrap();
+    };
+    write_fresh("IN-UT");
+    for i in 0..16 {
+        let code = format!("US-S{:02}", i);
+        regions_for.insert(format!("b_us_{i}"), code.clone());
+        representatives.insert(code.clone(), (37.0 + i as f64 * 0.1, -122.0));
+        write_fresh(&code);
+    }
+
+    let collection = RegionCollection {
+        regions_for: &regions_for,
+        representatives,
+    };
+
+    let siblings = collection.sibling_regions(&["IN-RJ".to_string()]);
+    assert!(
+        !siblings.iter().any(|r| r.starts_with("b_")),
+        "sibling_regions must never return bundle_ids as region codes, got: {siblings:?}"
+    );
+    assert!(
+        siblings.contains(&"IN-RJ".to_string()),
+        "seed region IN-RJ must be in sibling_regions: {siblings:?}"
+    );
+
+    let cfg = OrganizeConfig {
+        update_region_cache: false,
+        ..Default::default()
+    };
+    let planned = collection.plan(&models_dir, &cfg);
+    assert!(
+        !planned.iter().any(|r| r.starts_with("b_")),
+        "plan must never contain bundle_ids, got: {planned:?}"
+    );
+    assert!(
+        planned.contains(&"IN-RJ".to_string()),
+        "due region IN-RJ must be planned: {planned:?}"
+    );
+}
