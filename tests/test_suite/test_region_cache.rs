@@ -49,7 +49,7 @@ fn test_impala_not_returned_for_rajasthan_names() {
 #[test]
 fn test_cache_fresh_within_ttl_and_stale_after() {
     let dir = tempfile::tempdir().unwrap();
-    let path = region_cache_path(dir.path(), "IN-RJ");
+    let path = region_cache_path(dir.path(), "IN-RJ").unwrap();
     let entry = RegionCacheEntry {
         region_code: "IN-RJ".into(),
         taxon_ids: vec!["crseag1".into()],
@@ -70,7 +70,7 @@ fn test_cache_fresh_within_ttl_and_stale_after() {
 #[test]
 fn test_corrupt_cache_is_missing_not_panic() {
     let dir = tempfile::tempdir().unwrap();
-    let path = region_cache_path(dir.path(), "IN-RJ");
+    let path = region_cache_path(dir.path(), "IN-RJ").unwrap();
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{not json").unwrap();
     assert!(load_cached_region(&path).is_none());
@@ -184,7 +184,7 @@ fn write_region_entry(models_dir: &Path, region: &str, source: &str, age_secs: u
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     write_region_cache(
-        &region_cache_path(models_dir, region),
+        &region_cache_path(models_dir, region).unwrap(),
         &RegionCacheEntry {
             region_code: region.into(),
             taxon_ids: vec!["crseag1".into()],

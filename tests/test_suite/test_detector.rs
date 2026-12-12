@@ -107,3 +107,31 @@ fn test_mock_detector_trait() {
     assert_eq!(dets.len(), 1);
     assert_eq!(dets[0].confidence, 0.95);
 }
+
+#[test]
+fn test_select_and_pad_bird_crop_ignores_nan_bbox_and_handles_zero_target_size() {
+    let img = DynamicImage::ImageRgb8(RgbImage::new(100, 100));
+    let detections = vec![
+        Detection {
+            class_id: 14,
+            confidence: 0.99,
+            bbox_xyxy: [f32::NAN, 10.0, 50.0, 50.0],
+        },
+        Detection {
+            class_id: 14,
+            confidence: 0.80,
+            bbox_xyxy: [10.0, 10.0, 60.0, 60.0],
+        },
+    ];
+    let res = select_and_pad_bird_crop(&img, &detections, 0.25, (224, 224));
+    assert!(
+        res.is_some(),
+        "should ignore NaN bbox and select valid detection"
+    );
+
+    let zero_res = select_and_pad_bird_crop(&img, &detections, 0.25, (0, 0));
+    assert!(
+        zero_res.is_none(),
+        "target_size = (0, 0) should safely return None"
+    );
+}

@@ -118,7 +118,7 @@ proptest! {
         let vis = &visual_probs[..n];
         let geo = &geo_priors[..n];
 
-        let post = compute_posterior(vis, geo, geo_weight, 0.001);
+        let post = compute_posterior(vis, geo, geo_weight, 0.001).unwrap();
 
         prop_assert_eq!(post.len(), n);
 
@@ -150,7 +150,7 @@ proptest! {
         let vis = &visual_probs[..n];
         let geo = &geo_priors[..n];
 
-        let post = compute_posterior(vis, geo, 0.0, 0.001);
+        let post = compute_posterior(vis, geo, 0.0, 0.001).unwrap();
 
         let vis_sum: f32 = vis.iter().sum();
         for (i, &p) in post.iter().enumerate() {
@@ -173,7 +173,7 @@ proptest! {
         let vis = vec![vis_base, vis_base];
         let geo = vec![geo_low, geo_high];
 
-        let post = compute_posterior(&vis, &geo, geo_weight, 0.001);
+        let post = compute_posterior(&vis, &geo, geo_weight, 0.001).unwrap();
 
         prop_assert!(
             post[1] > post[0],

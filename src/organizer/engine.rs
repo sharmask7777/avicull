@@ -598,9 +598,9 @@ impl<'a> RegionCollection<'a> {
         self.representatives
             .keys()
             .filter(|region| {
-                let cached = crate::classifier::load_cached_region(
-                    &crate::classifier::region_cache_path(models_dir, region),
-                );
+                let cached = crate::classifier::region_cache_path(models_dir, region)
+                    .ok()
+                    .and_then(|p| crate::classifier::load_cached_region(&p));
                 !crate::classifier::is_region_cache_fresh_ensure_static(cached)
             })
             .cloned()
@@ -2149,7 +2149,7 @@ pub fn apply_refreshed_prior_to_predictions(
             &pred.taxon_id,
             &category,
             checklists,
-        ) as f32;
+        );
         pred.geo_prior = mult;
         let factor = if geo_weight.abs() < f32::EPSILON {
             1.0

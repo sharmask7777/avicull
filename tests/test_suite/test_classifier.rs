@@ -8,7 +8,7 @@ fn test_posterior_calculation_basic_and_normalization() {
     let visual_probs = vec![0.70, 0.20, 0.10];
     let geo_priors = vec![0.90, 0.50, 0.0001]; // 3rd species is out of range / vagrant
 
-    let posterior = compute_posterior(&visual_probs, &geo_priors, 1.0, 0.01);
+    let posterior = compute_posterior(&visual_probs, &geo_priors, 1.0, 0.01).unwrap();
     assert_eq!(posterior.len(), 3);
 
     // Sum must equal 1.0 within float epsilon
@@ -38,7 +38,7 @@ fn test_posterior_downranks_out_of_range_lookalike() {
     let visual_probs = vec![0.60, 0.40];
     let geo_priors = vec![0.00, 0.95];
 
-    let posterior = compute_posterior(&visual_probs, &geo_priors, 1.0, 0.01);
+    let posterior = compute_posterior(&visual_probs, &geo_priors, 1.0, 0.01).unwrap();
 
     // With geo_weight = 1.0:
     // s0 weight = 0.60 * 0.01 = 0.006
@@ -57,7 +57,7 @@ fn test_posterior_zero_geo_weight_is_pure_visual() {
     let geo_priors = vec![0.00, 0.95];
 
     // geo_weight = 0.0 disables geo prior
-    let posterior = compute_posterior(&visual_probs, &geo_priors, 0.0, 0.01);
+    let posterior = compute_posterior(&visual_probs, &geo_priors, 0.0, 0.01).unwrap();
     assert!((posterior[0] - 0.60).abs() < 1e-4);
     assert!((posterior[1] - 0.40).abs() < 1e-4);
 }
@@ -86,18 +86,18 @@ fn test_mock_species_classifier() {
 #[test]
 fn test_posterior_edge_cases_empty_and_zero_probabilities() {
     // 1. Empty inputs
-    assert!(compute_posterior(&[], &[], 1.0, 0.01).is_empty());
+    assert!(compute_posterior(&[], &[], 1.0, 0.01).unwrap().is_empty());
 
     // 2. Fractional geo_weight uses powf branch
     let visual = vec![0.5, 0.5];
     let geo = vec![0.9, 0.1];
-    let post_frac = compute_posterior(&visual, &geo, 0.5, 0.01);
+    let post_frac = compute_posterior(&visual, &geo, 0.5, 0.01).unwrap();
     assert_eq!(post_frac.len(), 2);
     assert!((post_frac.iter().sum::<f32>() - 1.0).abs() < 1e-4);
 
     // 3. All probabilities zero -> uniform fallback
     let zeros = vec![0.0, 0.0, 0.0];
-    let post_zeros = compute_posterior(&zeros, &zeros, 1.0, 0.01);
+    let post_zeros = compute_posterior(&zeros, &zeros, 1.0, 0.01).unwrap();
     assert_eq!(post_zeros.len(), 3);
     for val in post_zeros {
         assert!((val - 1.0 / 3.0).abs() < 1e-4);
@@ -174,4 +174,86 @@ fn test_mock_classifier_constructors_and_regional_classification() {
         .unwrap();
     assert_eq!(emb_reg.len(), 512);
     assert_eq!(preds_reg.len(), 1);
+}
+
+#[test]
+fn test_compute_posterior_mismatched_lengths_returns_err_without_panic() {
+    let res = compute_posterior(&[0.5, 0.5], &[1.0], 1.0, 0.01);
+    assert!(
+        res.is_err(),
+        "mismatched slice lengths must return Err instead of panicking"
+    );
+}
+
+#[test]
+fn test_compute_posterior_nan_inputs_never_emit_nan() {
+    let res = compute_posterior(&[f32::NAN, 0.5], &[1.0, 1.0], 1.0, 0.01).expect("valid lengths");
+    assert!(
+        res.iter().all(|v| !v.is_nan()),
+        "NaN visual_prob must not emit NaN: {res:?}"
+    );
+
+    let res2 = compute_posterior(&[0.5, 0.5], &[f32::NAN, 1.0], 1.0, 0.01).expect("valid lengths");
+    assert!(
+        res2.iter().all(|v| !v.is_nan()),
+        "NaN geo_weight must not emit NaN: {res2:?}"
+    );
+}
+
+#[test]
+fn test_region_cache_path_rejects_traversal() {
+    let dir = tempfile::tempdir().unwrap();
+    let res = avicull::classifier::region_cache_path(dir.path(), "../evil");
+    assert!(res.is_err(), "region_cache_path must reject '..' traversal");
+    let res2 = avicull::classifier::region_cache_path(dir.path(), "IN/../../etc");
+    assert!(
+        res2.is_err(),
+        "region_cache_path must reject '/' or '..' traversal"
+    );
+}
+
+#[test]
+fn test_concurrent_write_region_cache_no_tmp_collision() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().to_path_buf();
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let d = cache_dir.clone();
+            std::thread::spawn(move || {
+                let path = avicull::classifier::region_cache_path(&d, "IN-DL").unwrap();
+                let entry = avicull::classifier::RegionCacheEntry {
+                    region_code: "IN-DL".to_string(),
+                    taxon_ids: vec![format!("species_{i}")],
+                    source: "static".to_string(),
+                    fetched_at_unix_secs: 1_700_000_000,
+                };
+                avicull::classifier::write_region_cache(&path, &entry)
+            })
+        })
+        .collect();
+
+    for h in handles {
+        let res = h.join().expect("thread panicked");
+        assert!(
+            res.is_ok(),
+            "concurrent write_region_cache failed: {:?}",
+            res.err()
+        );
+    }
+}
+
+#[test]
+fn test_fetch_inat_species_names_stops_after_two_consecutive_empty_pages() {
+    let mut calls = 0usize;
+    let res = avicull::classifier::paginate_inat_species_names(100, |page| {
+        calls += 1;
+        match page {
+            1 => Ok(Some((vec!["Passer domesticus".to_string()], 10))),
+            2 => Ok(Some((vec![], 10))),
+            3 => Ok(Some((vec![], 10))),
+            _ => panic!("should have stopped after 2 consecutive empty pages (page 2 & 3)"),
+        }
+    });
+    assert!(res.is_ok());
+    assert_eq!(calls, 3, "should stop after 2 consecutive empty pages");
 }

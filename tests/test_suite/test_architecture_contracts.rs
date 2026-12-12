@@ -363,7 +363,12 @@ fn test_storage_does_not_depend_on_catalog_or_cli() {
 fn test_classification_and_burst_and_scanner_do_not_depend_on_catalog() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let modules = [
-        "classifier.rs",
+        "classifier/mod.rs",
+        "classifier/assets.rs",
+        "classifier/inat_client.rs",
+        "classifier/models.rs",
+        "classifier/posterior.rs",
+        "classifier/region_cache.rs",
         "burst.rs",
         "geo.rs",
         "db.rs",
@@ -420,7 +425,12 @@ fn test_subsystems_do_not_depend_on_orchestration_or_cli() {
         "types.rs",
         "db.rs",
         "geo.rs",
-        "classifier.rs",
+        "classifier/mod.rs",
+        "classifier/assets.rs",
+        "classifier/inat_client.rs",
+        "classifier/models.rs",
+        "classifier/posterior.rs",
+        "classifier/region_cache.rs",
         "burst.rs",
         "detector.rs",
         "manifest.rs",
