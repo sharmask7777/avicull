@@ -72,23 +72,16 @@ fn parse_google_maps_url(url: &str) -> Option<ParsedCoordinates> {
         }
     }
 
-    // Pattern 2: `/@lat,lon,zoom`
-    if let Some(at_idx) = url.find("/@") {
-        let after_at = &url[at_idx + 2..];
-        let parts: Vec<&str> = after_at.split(',').collect();
-        if parts.len() >= 2 {
-            if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
-                return validate_and_normalize(lat, lon);
-            }
-        }
-    }
-
-    // Pattern 3: `/place/Name/@lat,lon`
+    // Pattern 2: `/@lat,lon,zoom` or `/place/Name/@lat,lon?entry=ttu`
     if let Some(at_idx) = url.find('@') {
         let after_at = &url[at_idx + 1..];
         let parts: Vec<&str> = after_at.split(',').collect();
         if parts.len() >= 2 {
-            if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), parts[1].parse::<f64>()) {
+            let lon_str = parts[1]
+                .split(['?', '&', '/', '#'])
+                .next()
+                .unwrap_or(parts[1]);
+            if let (Ok(lat), Ok(lon)) = (parts[0].parse::<f64>(), lon_str.parse::<f64>()) {
                 return validate_and_normalize(lat, lon);
             }
         }
@@ -113,10 +106,9 @@ fn parse_cardinal_or_dms(text: &str) -> Option<ParsedCoordinates> {
     } else if text.contains(';') {
         text.split(';').collect()
     } else {
-        // Fallback: look for boundary between cardinal letters e.g. "34.1N 77.1E"
-        // Try to split around the first occurrence of N/S followed by space or number
+        // Fallback: look for boundary at the first cardinal letter (N/S/E/W)
         let upper = text.to_ascii_uppercase();
-        let idx = upper.find('N').or_else(|| upper.find('S'))?;
+        let idx = upper.find(['N', 'S', 'E', 'W'])?;
         vec![&text[..=idx], &text[idx + 1..]]
     };
 
@@ -162,16 +154,22 @@ fn parse_single_component(comp: &str) -> Option<f64> {
 
     let tokens: Vec<&str> = cleaned.split_whitespace().collect();
     let abs_val = match tokens.len() {
-        1 => tokens[0].parse::<f64>().ok()?,
+        1 => tokens[0].parse::<f64>().ok()?.abs(),
         2 => {
             let deg = tokens[0].parse::<f64>().ok()?;
             let min = tokens[1].parse::<f64>().ok()?;
+            if !(0.0..60.0).contains(&min) {
+                return None;
+            }
             deg.abs() + (min / 60.0)
         }
         3 => {
             let deg = tokens[0].parse::<f64>().ok()?;
             let min = tokens[1].parse::<f64>().ok()?;
             let sec = tokens[2].parse::<f64>().ok()?;
+            if !(0.0..60.0).contains(&min) || !(0.0..60.0).contains(&sec) {
+                return None;
+            }
             deg.abs() + (min / 60.0) + (sec / 3600.0)
         }
         _ => return None,

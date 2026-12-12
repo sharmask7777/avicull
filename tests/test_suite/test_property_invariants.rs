@@ -358,4 +358,12 @@ proptest! {
         prop_assert!((loc.latitude - lat).abs() < 1e-3);
         prop_assert!((loc.longitude - lon).abs() < 1e-3);
     }
+
+    #[test]
+    fn prop_coord_parser_crash_freedom_and_bounds(s in "\\PC{0,80}") {
+        if let Some(coords) = avicull::location::coord_parser::parse_coordinates(&s) {
+            prop_assert!(coords.latitude.is_finite() && (-90.0..=90.0).contains(&coords.latitude));
+            prop_assert!(coords.longitude.is_finite() && (-180.0..=180.0).contains(&coords.longitude));
+        }
+    }
 }

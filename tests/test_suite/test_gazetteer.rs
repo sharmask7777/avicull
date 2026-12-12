@@ -224,3 +224,21 @@ fn test_gazetteer_find_nearest_haversine() {
         "Middle of Pacific should exceed 100km max distance"
     );
 }
+
+#[test]
+fn test_haversine_antipode_finite_and_missing_coords_rejected() {
+    use avicull::location::gazetteer::haversine_distance_km;
+
+    let antipode = haversine_distance_km(0.0, 0.0, 0.0, 180.0);
+    assert!(
+        antipode.is_finite() && (antipode - 20015.08).abs() < 1.0,
+        "Expected finite ~20015.08 km for antipode, got {antipode}"
+    );
+
+    let json_missing = r#"[{"name": "NoCoords", "region_code": "IN-KA", "category": "city"}]"#;
+    let parsed: Result<Vec<GazetteerEntry>, _> = serde_json::from_str(json_missing);
+    assert!(
+        parsed.is_err(),
+        "JSON entry missing lat/lon should return Err instead of defaulting to (0.0, 0.0)"
+    );
+}

@@ -58,7 +58,69 @@ fn resolve_path_tokens_via_gazetteer(p: &std::path::Path) -> Option<(String, Gps
 /// # Errors
 ///
 /// Returns `Err` if querying manifest overrides fails.
-pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb) -> Result<()> {
+/// Abstraction over location override lookups (SQLite `ManifestDb` or in-memory cached maps).
+pub trait LocationLookup {
+    /// Looks up an explicit image-level location override for `bundle_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the underlying storage lookup fails.
+    fn get_bundle_location(&self, bundle_id: &str) -> Result<Option<ResolvedLocation>>;
+
+    /// Looks up a directory-level location override for `dir_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns `Err` if the underlying storage lookup fails.
+    fn get_directory_location(&self, dir_path: &str) -> Result<Option<ResolvedLocation>>;
+}
+
+impl LocationLookup for &ManifestDb {
+    fn get_bundle_location(&self, bundle_id: &str) -> Result<Option<ResolvedLocation>> {
+        ManifestDb::get_bundle_location(self, bundle_id)
+    }
+
+    fn get_directory_location(&self, dir_path: &str) -> Result<Option<ResolvedLocation>> {
+        ManifestDb::get_directory_location(self, dir_path)
+    }
+}
+
+/// In-memory cached lookup adapter for [`LocationLookup`].
+pub struct CachedLocationMap<'a> {
+    /// Pre-fetched map of `bundle_id` -> `ResolvedLocation`.
+    pub bundle_locations: &'a HashMap<String, ResolvedLocation>,
+    /// Pre-fetched map of normalized directory path -> `ResolvedLocation`.
+    pub directory_locations: &'a HashMap<String, ResolvedLocation>,
+}
+
+impl LocationLookup for CachedLocationMap<'_> {
+    fn get_bundle_location(&self, bundle_id: &str) -> Result<Option<ResolvedLocation>> {
+        Ok(self.bundle_locations.get(bundle_id).cloned())
+    }
+
+    fn get_directory_location(&self, dir_path: &str) -> Result<Option<ResolvedLocation>> {
+        Ok(self.directory_locations.get(dir_path).cloned())
+    }
+}
+
+/// Applies strict four-tier location precedence to an `AssetBundle` using any [`LocationLookup`].
+///
+/// # Arguments
+///
+/// * `bundle` - The mutable photo asset bundle whose location is to be resolved.
+/// * `lookup` - The location override lookup backend (`&ManifestDb` or `CachedLocationMap`).
+///
+/// # Returns
+///
+/// Returns `Ok(())` upon successful precedence evaluation and resolution.
+///
+/// # Errors
+///
+/// Returns `Err` if querying overrides fails.
+pub fn apply_location_precedence_with_lookup<L: LocationLookup>(
+    bundle: &mut AssetBundle,
+    lookup: &L,
+) -> Result<()> {
     // Tier 1: Hardware EXIF GPS coordinates strictly override everything
     if let Some(coords) = bundle.gps_coords {
         if coords.source == LocationSource::ExifGps {
@@ -67,7 +129,7 @@ pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb
     }
 
     // Tier 2: Explicit image-level override
-    if let Some(img_loc) = manifest.get_bundle_location(&bundle.bundle_id)? {
+    if let Some(img_loc) = lookup.get_bundle_location(&bundle.bundle_id)? {
         bundle.resolved_location_name = Some(img_loc.name);
         bundle.gps_coords = Some(GpsCoordinate {
             latitude: img_loc.latitude,
@@ -95,8 +157,8 @@ pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb
                 || p.file_name().and_then(|n| n.to_str()) == Some(&bundle.trip_folder_name);
 
             let s = p.to_string_lossy();
-            if !s.is_empty() && s != "." {
-                if let Some(dir_loc) = manifest.get_directory_location(s.as_ref())? {
+            if !s.is_empty() {
+                if let Some(dir_loc) = lookup.get_directory_location(s.as_ref())? {
                     let source = if !is_trip_root && is_subfolder {
                         LocationSource::SubdirectoryGazetteer
                     } else {
@@ -112,7 +174,7 @@ pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb
                 }
 
                 // If this subfolder is not the trip root, check if its name matches the gazetteer
-                if !is_trip_root {
+                if !is_trip_root && s != "." {
                     if let Some((name, coords)) = resolve_path_tokens_via_gazetteer(p) {
                         bundle.resolved_location_name = Some(name);
                         bundle.gps_coords = Some(coords);
@@ -129,7 +191,7 @@ pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb
     }
 
     // Tier 4: Trip folder name fallback if present in directory_locations
-    if let Some(trip_loc) = manifest.get_directory_location(&bundle.trip_folder_name)? {
+    if let Some(trip_loc) = lookup.get_directory_location(&bundle.trip_folder_name)? {
         bundle.resolved_location_name = Some(trip_loc.name);
         bundle.gps_coords = Some(GpsCoordinate {
             latitude: trip_loc.latitude,
@@ -139,6 +201,24 @@ pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb
     }
 
     Ok(())
+}
+
+/// Applies strict four-tier location precedence to an `AssetBundle`.
+///
+/// # Arguments
+///
+/// * `bundle` - The mutable photo asset bundle whose location is to be resolved.
+/// * `manifest` - The SQLite manifest database containing image and directory location overrides.
+///
+/// # Returns
+///
+/// Returns `Ok(())` upon successful precedence evaluation and resolution.
+///
+/// # Errors
+///
+/// Returns `Err` if querying manifest overrides fails.
+pub fn apply_location_precedence(bundle: &mut AssetBundle, manifest: &ManifestDb) -> Result<()> {
+    apply_location_precedence_with_lookup(bundle, &manifest)
 }
 
 /// Applies strict four-tier location precedence using in-memory pre-fetched override maps.
@@ -154,98 +234,11 @@ pub fn apply_location_precedence_cached(
     bundle_locations: &HashMap<String, ResolvedLocation>,
     directory_locations: &HashMap<String, ResolvedLocation>,
 ) {
-    // Tier 1: Hardware EXIF GPS coordinates strictly override everything
-    if let Some(coords) = bundle.gps_coords {
-        if coords.source == LocationSource::ExifGps {
-            return;
-        }
-    }
-
-    // Tier 2: Explicit image-level override
-    if let Some(img_loc) = bundle_locations.get(&bundle.bundle_id) {
-        bundle.resolved_location_name = Some(img_loc.name.clone());
-        bundle.gps_coords = Some(GpsCoordinate {
-            latitude: img_loc.latitude,
-            longitude: img_loc.longitude,
-            source: LocationSource::ImageLocationOverride,
-        });
-        return;
-    }
-
-    // Tier 3: Hierarchical directory/subdirectory override
-    let dir_to_check = if let Some(ref rel) = bundle.relative_path {
-        rel.parent().map(std::path::Path::to_path_buf)
-    } else {
-        bundle
-            .primary_image
-            .parent()
-            .map(std::path::Path::to_path_buf)
+    let lookup = CachedLocationMap {
+        bundle_locations,
+        directory_locations,
     };
-
-    if let Some(ref dir_path) = dir_to_check {
-        let is_subfolder = dir_path.components().count() > 1;
-        let mut curr = Some(dir_path.as_path());
-        while let Some(p) = curr {
-            let is_trip_root = p == std::path::Path::new(&bundle.trip_folder_name)
-                || p.file_name().and_then(|n| n.to_str()) == Some(&bundle.trip_folder_name);
-
-            let s = p.to_string_lossy();
-            if !s.is_empty() && s != "." {
-                if let Some(dir_loc) = directory_locations.get(s.as_ref()) {
-                    let source = if !is_trip_root && is_subfolder {
-                        LocationSource::SubdirectoryGazetteer
-                    } else {
-                        LocationSource::TripFolderGazetteer
-                    };
-                    bundle.resolved_location_name = Some(dir_loc.name.clone());
-                    bundle.gps_coords = Some(GpsCoordinate {
-                        latitude: dir_loc.latitude,
-                        longitude: dir_loc.longitude,
-                        source,
-                    });
-                    return;
-                }
-
-                // If this subfolder is not the trip root, check if its name matches the gazetteer
-                if !is_trip_root {
-                    if let Some((name, coords)) = resolve_path_tokens_via_gazetteer(p) {
-                        bundle.resolved_location_name = Some(name);
-                        bundle.gps_coords = Some(coords);
-                        return;
-                    }
-                }
-            }
-
-            if is_trip_root {
-                break;
-            }
-            curr = p.parent();
-        }
-        if let Some(dir_loc) = directory_locations.get(".") {
-            let source = if is_subfolder {
-                LocationSource::SubdirectoryGazetteer
-            } else {
-                LocationSource::TripFolderGazetteer
-            };
-            bundle.resolved_location_name = Some(dir_loc.name.clone());
-            bundle.gps_coords = Some(GpsCoordinate {
-                latitude: dir_loc.latitude,
-                longitude: dir_loc.longitude,
-                source,
-            });
-            return;
-        }
-    }
-
-    // Tier 4: Trip folder name fallback if present in directory_locations
-    if let Some(trip_loc) = directory_locations.get(&bundle.trip_folder_name) {
-        bundle.resolved_location_name = Some(trip_loc.name.clone());
-        bundle.gps_coords = Some(GpsCoordinate {
-            latitude: trip_loc.latitude,
-            longitude: trip_loc.longitude,
-            source: LocationSource::TripFolderGazetteer,
-        });
-    }
+    let _ = apply_location_precedence_with_lookup(bundle, &lookup);
 }
 
 /// Authoritative resolved geographic location for a trip directory.

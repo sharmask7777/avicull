@@ -84,3 +84,20 @@ fn test_deduplication_of_tokens() {
     let tokens = extract_candidate_location_tokens(path);
     assert_eq!(tokens, vec!["serengeti"]);
 }
+
+#[test]
+fn test_dotted_directory_preserved_and_non_day_suffixes_kept() {
+    let tokens = extract_candidate_location_tokens(Path::new("/Trips/Mt. Abu/IMG_0001.JPG"));
+    assert!(
+        tokens.contains(&"mt abu".to_string()),
+        "Expected 'mt abu' to be preserved, got {tokens:?}"
+    );
+
+    let tokens_sector =
+        extract_candidate_location_tokens(Path::new("/Trips/Sector 10s 5n/IMG_0001.JPG"));
+    let joined = tokens_sector.join(" ");
+    assert!(
+        joined.contains("10s") && joined.contains("5n"),
+        "Expected '10s' and '5n' not to be stripped as day ordinals, got {tokens_sector:?}"
+    );
+}

@@ -11,12 +11,17 @@ use std::collections::HashMap;
 
 /// An authoritative geographic location entry from the gazetteer.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(from = "GazetteerEntryRaw")]
+#[serde(try_from = "GazetteerEntryRaw")]
 pub struct GazetteerEntry {
+    /// Human-readable location or hotspot name.
     pub name: String,
+    /// ISO 3166-2 or eBird region code (e.g. `"IN-KA"`).
     pub region_code: String,
+    /// Latitude in decimal degrees.
     pub latitude: f64,
+    /// Longitude in decimal degrees.
     pub longitude: f64,
+    /// Gazetteer category (e.g. `"hotspot"`, `"park"`, `"city"`).
     pub category: String,
 }
 
@@ -35,15 +40,25 @@ struct GazetteerEntryRaw {
     category: String,
 }
 
-impl From<GazetteerEntryRaw> for GazetteerEntry {
-    fn from(raw: GazetteerEntryRaw) -> Self {
-        Self {
+impl TryFrom<GazetteerEntryRaw> for GazetteerEntry {
+    type Error = &'static str;
+
+    fn try_from(raw: GazetteerEntryRaw) -> Result<Self, Self::Error> {
+        let latitude = raw
+            .latitude
+            .or(raw.lat)
+            .ok_or("GazetteerEntry missing 'latitude' or 'lat'")?;
+        let longitude = raw
+            .longitude
+            .or(raw.lon)
+            .ok_or("GazetteerEntry missing 'longitude' or 'lon'")?;
+        Ok(Self {
             name: raw.name,
             region_code: raw.region_code,
-            latitude: raw.latitude.or(raw.lat).unwrap_or(0.0),
-            longitude: raw.longitude.or(raw.lon).unwrap_or(0.0),
+            latitude,
+            longitude,
             category: raw.category,
-        }
+        })
     }
 }
 
@@ -249,8 +264,9 @@ pub fn haversine_distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 
     let delta_phi = (lat2 - lat1).to_radians();
     let delta_lambda = (lon2 - lon1).to_radians();
 
-    let a = (delta_phi / 2.0).sin().powi(2)
-        + phi1.cos() * phi2.cos() * (delta_lambda / 2.0).sin().powi(2);
+    let a = ((delta_phi / 2.0).sin().powi(2)
+        + phi1.cos() * phi2.cos() * (delta_lambda / 2.0).sin().powi(2))
+    .clamp(0.0, 1.0);
     let c = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
 
     EARTH_RADIUS_KM * c
@@ -300,7 +316,17 @@ pub fn extract_trigrams(s: &str) -> Vec<[char; 3]> {
 }
 
 /// Calculates the Sørensen-Dice coefficient between two trigram bags:
-/// S(A, B) = 2 * |tri(A) ∩ tri(B)| / (|tri(A)| + |tri(B)|)
+///
+/// $$S(A, B) = \frac{2 \, |\mathrm{tri}(A) \cap \mathrm{tri}(B)|}{|\mathrm{tri}(A)| + |\mathrm{tri}(B)|}$$
+///
+/// # Arguments
+///
+/// * `tri_a` - Trigram bag for the first normalized string.
+/// * `tri_b` - Trigram bag for the second normalized string.
+///
+/// # Returns
+///
+/// Similarity score in `[0.0, 1.0]`, or `0.0` if both bags are empty.
 pub fn calculate_trigram_similarity(tri_a: &[[char; 3]], tri_b: &[[char; 3]]) -> f64 {
     let total = tri_a.len() + tri_b.len();
     if total == 0 {

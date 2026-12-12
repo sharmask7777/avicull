@@ -297,5 +297,40 @@ fn test_apply_location_precedence_cached_parity() -> Result<()> {
         LocationSource::SubdirectoryGazetteer
     );
 
+    // Test root-relative parent "." parity between DB and cached lookup
+    let dot_override = ResolvedLocation {
+        name: "Root Dot Spot".to_string(),
+        region_code: "IN-KA".to_string(),
+        latitude: 12.5555,
+        longitude: 77.5555,
+        source: "DirOverride".to_string(),
+    };
+    db.set_directory_location(".", &dot_override)?;
+    let dir_locs_with_dot = db.get_all_directory_locations()?;
+
+    let mut b_dot = AssetBundle {
+        bundle_id: "bundle_test_dot".to_string(),
+        source_inode: 203,
+        trip_folder_name: "RootTrip".to_string(),
+        original_stem: "IMG_0003".to_string(),
+        primary_image: PathBuf::from("IMG_0003.JPG"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from("IMG_0003.JPG")),
+    };
+    let mut b_dot_cached = b_dot.clone();
+
+    apply_location_precedence(&mut b_dot, &db)?;
+    apply_location_precedence_cached(&mut b_dot_cached, &bundle_locs, &dir_locs_with_dot);
+
+    assert_eq!(b_dot.gps_coords, b_dot_cached.gps_coords);
+    assert_eq!(
+        b_dot.resolved_location_name,
+        b_dot_cached.resolved_location_name
+    );
+
     Ok(())
 }

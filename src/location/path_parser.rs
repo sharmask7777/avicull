@@ -121,32 +121,6 @@ const KNOWN_NOISE_WORDS: &[&str] = &[
     "captureone",
 ];
 
-const NOISE_WORDS_TO_STRIP: &[&str] = &[
-    "pictures",
-    "picture",
-    "photos",
-    "photo",
-    "images",
-    "image",
-    "img",
-    "imgs",
-    "pics",
-    "pic",
-    "raw",
-    "raws",
-    "processed",
-    "selects",
-    "select",
-    "export",
-    "exports",
-    "dcim",
-    "canon",
-    "nikon",
-    "sony",
-    "fuji",
-    "fujifilm",
-];
-
 fn is_known_noise_word(s: &str) -> bool {
     let s = s.trim_matches(['_', '-', '.']);
     KNOWN_NOISE_WORDS.contains(&s)
@@ -227,7 +201,12 @@ fn is_year(s: &str) -> bool {
 }
 
 fn is_day(s: &str) -> bool {
-    let clean = s.trim_end_matches(['t', 'h', 's', 'r', 'd', 'n']);
+    let clean = s
+        .strip_suffix("st")
+        .or_else(|| s.strip_suffix("nd"))
+        .or_else(|| s.strip_suffix("rd"))
+        .or_else(|| s.strip_suffix("th"))
+        .unwrap_or(s);
     if !clean.is_empty() && clean.len() <= 2 && clean.chars().all(|c| c.is_ascii_digit()) {
         if let Ok(d) = clean.parse::<u32>() {
             return (1..=31).contains(&d);
@@ -458,7 +437,7 @@ fn clean_phrase(phrase: &str) -> Option<String> {
     let mut start_idx = 0;
     while start_idx < words.len() {
         let lower = words[start_idx].to_lowercase();
-        if NOISE_WORDS_TO_STRIP.contains(&lower.as_str()) || is_known_noise_word(&lower) {
+        if is_known_noise_word(&lower) {
             start_idx += 1;
         } else {
             break;
@@ -469,7 +448,7 @@ fn clean_phrase(phrase: &str) -> Option<String> {
     let mut end_idx = words.len();
     while end_idx > start_idx {
         let lower = words[end_idx - 1].to_lowercase();
-        if NOISE_WORDS_TO_STRIP.contains(&lower.as_str()) || is_known_noise_word(&lower) {
+        if is_known_noise_word(&lower) {
             end_idx -= 1;
         } else {
             break;
@@ -504,7 +483,7 @@ pub fn extract_candidate_location_tokens(path: &Path) -> Vec<String> {
 
     // If the last component has an image/media extension, drop it
     if let Some(last) = raw_components.last() {
-        if is_file_component(last) || path.extension().is_some() {
+        if is_file_component(last) {
             raw_components.pop();
         }
     }
