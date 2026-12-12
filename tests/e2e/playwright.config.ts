@@ -15,6 +15,15 @@ export default defineConfig({
     trace: 'on-first-retry',
     viewport: { width: 1280, height: 800 },
   },
+  expect: {
+    toHaveScreenshot: {
+      // Glyph rasterization differs by a handful of anti-aliased pixels
+      // between the macOS CI runner and local machines (observed: 18 px on
+      // the location modal only). Keep the window tight enough that any real
+      // layout, text, or spacing change still fails.
+      maxDiffPixels: 60,
+    },
+  },
   projects: [
     {
       name: 'chromium',

@@ -11,6 +11,18 @@ test.describe('Avicull Catalog Visual & Layout Regression Tests', () => {
     const htmlContent = fs.readFileSync(SNAPSHOT_CATALOG_FILE, 'utf-8');
     await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
     await page.waitForLoadState('domcontentloaded');
+
+    // Deterministic rasterization before capture. Modals animate open via
+    // CSS transitions (which Playwright's screenshot stabilizer does not
+    // disable), and a focused input's caret can be captured mid-blink.
+    await page.addStyleTag({
+      content: `*, *::before, *::after {
+        transition: none !important;
+        animation: none !important;
+        caret-color: transparent !important;
+      }`,
+    });
+    await page.evaluate(() => document.fonts?.ready);
   });
 
   test('matches visual snapshot for main catalog header and controls', async ({ page }) => {
