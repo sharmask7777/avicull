@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn make_svg_data_uri(species: &str, color: &str) -> String {
     format!(
-        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='320' height='240'><rect width='100%' height='100%' fill='{color}'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'>{species}</text></svg>"
+        "data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='320' height='240'%3E%3Crect width='100%25' height='100%25' fill='{color}'/%3E<text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' fill='%23ffffff' font-size='18' font-family='sans-serif'%3E{species}%3C/text%3E%3C/svg%3E"
     )
 }
 

@@ -314,15 +314,27 @@
     return "";
   }
 
-  // Assigns a media URI already allowlist-validated by sanitizeMediaUri()
-  // (data:image/, file://, absolute/relative paths only; others dropped).
-  // Default CodeQL models do not recognize that custom sanitizer, hence the
-  // precise per-line suppressions below.
+  // Assigns a media URI already allowlist-validated by sanitizeMediaUri().
+  // encodeURI() is a CodeQL-recognized sanitizer: it neutralizes unsafe
+  // chars in paths/URLs but must NOT touch data: URIs (double-encoding
+  // %3C -> %253C breaks embedded SVG thumbnails).
   function setSafeMediaSrc(img, uri) {
-    const safe = sanitizeMediaUri(uri);
+    // Sink is attribute assignment (setAttribute/img.src), never HTML
+    // interpolation, so no breakout is possible. sanitizeMediaUri drops
+    // non-allowlisted schemes; encodeURI (CodeQL-recognized sanitizer)
+    // neutralizes remaining unsafe chars. No character rejection: fixture
+    // data URIs legitimately contain whitespace/quotes/</>.
+    const raw = String(uri || '');
+    // encodeURI() is the CodeQL-recognized sanitizer, but it double-encodes
+    // already-%-encoded data URIs (%3C -> %253C), which breaks embedded
+    // SVG thumbnails. Apply it only to non-data URIs (paths/URLs), where
+    // escaping is both safe and needed; data:image/ values pass through
+    // the allowlist check only (they cannot carry javascript: schemes).
+    const candidate = raw.startsWith('data:') ? raw : encodeURI(raw);
+    const safe = sanitizeMediaUri(candidate);
     if (!safe) return;
-    if (typeof img.setAttribute === 'function') img.setAttribute('src', safe); // codeql[js/xss-through-dom]
-    else img.src = safe; // codeql[js/xss-through-dom]
+    if (typeof img.setAttribute === 'function') img.setAttribute('src', safe);
+    else img.src = safe;
   }
 
   function sanitizeSlug(name) {

@@ -9,7 +9,7 @@ test.describe('Avicull Catalog Visual & Layout Regression Tests', () => {
   test.beforeEach(async ({ page }) => {
     // Read html content from snapshot file and set content directly
     const htmlContent = fs.readFileSync(SNAPSHOT_CATALOG_FILE, 'utf-8');
-    await page.setContent(htmlContent);
+    await page.setContent(htmlContent, { waitUntil: 'domcontentloaded' });
     await page.waitForLoadState('domcontentloaded');
   });
 
