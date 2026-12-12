@@ -1978,8 +1978,8 @@
       bodyEl.innerHTML = `
         <div class="inspector-section">
           <div class="inspector-section-label">Storage Health & Location</div>
-          <div class="inspector-storage-badge ${storageBadgeClass}">${storageBadgeText}</div>
-          <p class="inspector-desc">${storageDescription}</p>
+          <div class="inspector-storage-badge ${escHtml(storageBadgeClass)}">${escHtml(storageBadgeText)}</div>
+          <p class="inspector-desc">${escHtml(storageDescription)}</p>
         </div>
 
         <div class="inspector-section">
@@ -1987,7 +1987,7 @@
             <span>Primary Master Path</span>
             <button class="btn-inspector-action" data-copy-text="${escHtml(targetPath)}" data-copy-msg="Copied primary file path!" onclick="copyTextToClipboard(this.dataset.copyText, this.dataset.copyMsg)">Copy Path</button>
           </div>
-          <div class="inspector-path-text">${targetPath}</div>
+          <div class="inspector-path-text">${escHtml(targetPath)}</div>
         </div>
 
         ${companionSection}
@@ -2238,8 +2238,8 @@
       ? "Preview Unavailable (Cloud Evicted or Unsupported RAW)"
       : "Preview Unavailable (Preview Missing or Unsupported RAW)";
     const cmdBtn = isEvicted
-      ? `<button class="btn-evicted-cmd" onclick="copyEvictedMaterializeCmd('${itemId}', event)" title="Copy terminal command to download this photo locally">📥 Copy Download Command</button>`
-      : `<button class="btn-evicted-cmd" onclick="copyRenderCatalogCmd(event)" title="Copy terminal command to render previews">⚙️ Copy Render Command</button>`;
+      ? `<button class="btn-evicted-cmd" data-evicted-copy="${escHtml(itemId)}" title="Copy terminal command to download this photo locally">📥 Copy Download Command</button>`
+      : `<button class="btn-evicted-cmd" data-render-copy="1" title="Copy terminal command to render previews">⚙️ Copy Render Command</button>`;
 
     parent.innerHTML = `
       <div class="preview-fallback">
@@ -2251,6 +2251,12 @@
         ${cmdBtn}
       </div>
     `;
+    parent.querySelectorAll('[data-evicted-copy]').forEach(btn => {
+      btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
+    });
+    parent.querySelectorAll('[data-render-copy]').forEach(btn => {
+      btn.addEventListener('click', (e) => copyRenderCatalogCmd(e));
+    });
   }
 
   function matchesFilter(item, filter) {
@@ -2574,19 +2580,19 @@
       const locationMarkup = item.location_name ? `
         <div class="card-location">
           <svg width="12" height="12" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M5.05 4.05a7 7 0 119.9 9.9L10 18.9l-4.95-4.95a7 7 0 010-9.9zM10 11a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
-          ${item.location_name}
+          ${escHtml(item.location_name)}
         </div>
       ` : '';
 
       const dateMarkup = item.capture_date ? `
         <div class="card-date">
           <svg width="12" height="12" fill="currentColor" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M6 2a1 1 0 00-1 1v1H4a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-1V3a1 1 0 10-2 0v1H7V3a1 1 0 00-1-1zm0 5a1 1 0 000 2h8a1 1 0 100-2H6z" clip-rule="evenodd"/></svg>
-          ${item.capture_date}
+          ${escHtml(item.capture_date)}
         </div>
       ` : '';
 
       const scientificMarkup = item.scientific_name ? `
-        <div class="card-scientific">${item.scientific_name}</div>
+        <div class="card-scientific">${escHtml(item.scientific_name)}</div>
       ` : '';
 
       const isLocal = item.is_local !== false;
@@ -2603,7 +2609,7 @@
 
       const category = item.category || AssetCategory.NO_SUBJECT_DETECTED;
       const catLower = category.toLowerCase();
-      const categoryBadgeMarkup = `<span class="badge-category badge-cat-${catLower}">${category}</span>`;
+      const categoryBadgeMarkup = `<span class="badge-category badge-cat-${escHtml(catLower)}">${escHtml(category)}</span>`;
       let reviewBadgeMarkup = '';
       if (item.review_state === 'human_validated') {
         reviewBadgeMarkup = `<span class="badge-review-state badge-validated">✓ Human-Validated</span>`;
@@ -2827,14 +2833,14 @@
       const embeddedUri = activeModalItem.embedded_thumb_data_uri;
       const fallbackThumb = activeModalItem.thumb_src || activeModalItem.preview_url;
       const initialThumb = embeddedUri || fallbackThumb;
-      thumb.src = initialThumb;
+      thumb.src = sanitizeMediaUri(initialThumb) || '';
       thumb.dataset.embeddedSrc = embeddedUri || '';
       thumb.dataset.thumbSrc = fallbackThumb;
       thumb.onerror = () => {
         if (embeddedUri && thumb.src !== embeddedUri) {
-          thumb.src = embeddedUri;
+          thumb.src = sanitizeMediaUri(embeddedUri) || '';
         } else if (fallbackThumb && thumb.src !== fallbackThumb) {
-          thumb.src = fallbackThumb;
+          thumb.src = sanitizeMediaUri(fallbackThumb) || '';
         } else {
           thumb.style.display = 'none';
         }
@@ -2848,7 +2854,7 @@
           const modalProbe = new Image();
           modalProbe.onload = () => {
             if (activeModalItem && activeModalItem.id === activeModalItems[0].id) {
-              thumb.src = modalLocalSrc;
+              thumb.src = sanitizeMediaUri(modalLocalSrc) || '';
             }
           };
           modalProbe.onerror = () => {
@@ -3200,11 +3206,10 @@ fi
       const btn = btnId ? document.getElementById(btnId) : null;
       if (btn) {
         const useHtml = Boolean(options.preserveHtml);
-        const orig = useHtml ? btn.innerHTML : btn.textContent;
+        const orig = btn.textContent;
         btn.textContent = options.copiedLabel || "Copied!";
         setTimeout(() => {
-          if (useHtml) btn.innerHTML = orig;
-          else btn.textContent = orig;
+          btn.textContent = orig;
           if (typeof options.onRestore === 'function') options.onRestore();
         }, 1500);
       } else if (options.toastMessage) {
@@ -3788,7 +3793,6 @@ fi
     }
     const scriptContent = generateBatchScriptContent(false);
     copyCommandTextWithFeedback(scriptContent, 'btnCopyBatchScript', 'Batch Script', {
-      preserveHtml: true,
       copiedLabel: 'Copied! Run in terminal',
       onRestore: updateBatchUI
     });
@@ -4232,7 +4236,7 @@ fi
       const safeThumb = sanitizeMediaUri(thumb);
       if (safeThumb) {
         const img = document.createElement('img');
-        img.src = safeThumb;
+        img.setAttribute('src', safeThumb);
         img.className = 'diff-thumb';
         img.alt = d.item.original_stem || '';
         img.loading = 'lazy';
@@ -4491,12 +4495,15 @@ fi
           const path = i.current_path || i.primary_filename;
           return `<div style="padding:4px 0;border-bottom:1px solid rgba(0,0,0,0.05);display:flex;justify-content:space-between;align-items:center;">
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:540px;" title="${escHtml(path)}">${escHtml(path)}</span>
-            <button class="btn-evicted-cmd" style="margin-top:0;" onclick="copyEvictedMaterializeCmd('${i.id}', event)">Copy</button>
+            <button class="btn-evicted-cmd" style="margin-top:0;" data-evicted-copy="${escHtml(i.id)}">Copy</button>
           </div>`;
         }).join('');
       }
     }
 
+    container?.querySelectorAll('[data-evicted-copy]').forEach(btn => {
+      btn.addEventListener('click', (e) => copyEvictedMaterializeCmd(btn.getAttribute('data-evicted-copy'), e));
+    });
     const outputBox = document.getElementById('evictedCommandOutput');
     if (outputBox) {
       outputBox.textContent = generateEvictedBatchScriptContent(evictedItems);
