@@ -62,6 +62,17 @@ The rule is a **reachability** rule, not an import rule:
 * The direction matters. `scanner` calling `types` is the legal direction and
   never fires; only what `types` reaches is reported.
 
+### `types_is_pure_leaf_incomplete` (`Warn`)
+
+Warns that the `types_is_pure_leaf` verdict is **incomplete**: the rule
+could not read some MIR bodies, so it cannot rule out a dependency through
+them. One warning per crate, naming how many bodies were unread.
+
+A guardrail that quietly degrades to a no-op is worse than one that says it
+could not decide, so this warning exists to make the difference between
+"no dependency was found" and "no dependency was *found among the bodies
+that could be read*" visible.
+
 ### Module identity
 
 A module is identified by the item's **definition path**, never by the span's
@@ -79,6 +90,19 @@ top-level module:
 
 The comparison is on the module *name*, so `cli_runtime` is not `cli` and
 `helpers` is not `help`.
+
+### Which edges the traversal follows
+
+A `Call` terminator contributes two kinds of edge:
+
+* **The callee.** The function the body invokes. A method call lowers to a
+  direct call with the receiver as the first argument, so it shows up here
+  too.
+* **The const operands.** A call argument that is an unevaluated constant
+  names a `const` or `static` item, and that item's initializer is part of
+  what the caller drags in. A `types` item that passes `scanner::SOME_CONST`
+  to a function depends on `scanner` through that constant, so the
+  constant's `DefId` is followed as well.
 
 ### Which MIR the traversal reads
 
@@ -100,6 +124,48 @@ A call through a function pointer contributes no edge: the lowered MIR stores
 a `fn(..)` type in the operand instead of a `FnDef`, so the callee is not
 statically known.
 
+### Bodies the traversal cannot read
+
+A body can be **stolen** before the lint runs. `mir_drops_elaborated_and_const_checked`
+hands out a `Steal<Body>`, and two compiler paths take the body out of it:
+
+| Item | Who steals it | How the rule reads it |
+|---|---|---|
+| `const` item, `static` item | `mir_for_ctfe` (the const-evaluation machinery) | `cx.tcx.mir_for_ctfe(def_id)`, which memoizes a readable copy with the same `Call` terminators |
+| anything else | `optimized_mir` | not recoverable — the body is gone |
+
+`mir_for_ctfe` aborts the compiler on an item that is not a const, so the
+rule checks `cx.tcx.hir_body_const_context(def_id)` and
+`cx.tcx.is_trivial_const(def_id)` before touching the query. A const
+initializer whose body hides a call into another module is therefore still
+caught; `ui/main.rs` holds one such case.
+
+A body that is stolen *and* not recoverable is an **unreadable body**. The
+rule counts them and reports the count through the
+`types_is_pure_leaf_incomplete` warning, because a verdict that silently
+dropped the edges through such a body would read as "this module depends on
+nothing" when it only means "nothing was found". On the current `src/` tree
+the count is zero.
+
+## MIR limitations
+
+The rule reads the compiler's own lowered MIR, so a few kinds of dependency
+are invisible to it. All three are properties of the lowered MIR, not gaps
+in the traversal:
+
+* **Function pointers.** A call through a `fn(..)` pointer has no callee
+  `DefId`: the operand carries a `fn(..)` type rather than a `FnDef`, so the
+  callee is not statically known.
+* **`dyn Trait` objects.** A call through a trait object goes through
+  `<T as Trait>::method`, whose `DefId` is the *trait's* method rather than
+  the implementor's. The trait's module is caught; the implementor's module
+  is not.
+* **Closures.** A closure body inside `types` is not a `definitions()` node
+  and is invoked through an external `FnOnce::call_once`, so the traversal
+  never enters it. `src/types.rs` has five `LazyLock::new(|| …)`
+  initializers, so "types is clean" does not cover what those five closures
+  do today.
+
 ## Tests
 
 ```bash
@@ -109,7 +175,10 @@ cd avicull_lints && cargo test -p avicull_mir
 UI fixtures live in `avicull_mir/ui/` and are compared against their
 `.stderr` file. `ui/main.rs` holds both directions of the rule: a `types`
 module that reaches a `scanner` module (which fires) and a `scanner` module
-that reaches a `types` module (which stays silent).
+that reaches a `types` module (which stays silent). It also holds a const
+initializer whose body calls into `scanner`, which covers the
+`mir_for_ctfe` fallback, and a call whose argument is a `scanner` constant,
+which covers the const-operand edge.
 
 Refresh the expected output after an intentional message change.
 `dylint_testing` has no `--bless` flag (the libtest harness rejects extra

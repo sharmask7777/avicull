@@ -11,7 +11,7 @@ extern crate rustc_session;
 
 use rustc_lint::LintStore;
 
-mod reachability;
+pub mod reachability;
 mod scope;
 mod types_is_pure_leaf;
 

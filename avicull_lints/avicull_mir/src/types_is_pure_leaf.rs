@@ -15,7 +15,7 @@
 //! leave the crate — `std`, `serde`, `anyhow` — are not edges at all: the
 //! rule is about this crate's own subsystems.
 
-use rustc_hir::def_id::LocalDefId;
+use rustc_hir::def_id::{CRATE_DEF_ID, LocalDefId};
 use rustc_lint::{LateContext, LateLintPass, LintStore};
 use rustc_session::{declare_lint, impl_lint_pass};
 
@@ -75,15 +75,36 @@ declare_lint! {
     "`types` must not depend on other modules of this crate"
 }
 
+declare_lint! {
+    /// ### What it does
+    /// Warns that the `types_is_pure_leaf` verdict could not be completed
+    /// because the rule could not read some MIR bodies.
+    ///
+    /// ### Why is this bad?
+    /// An architecture guardrail that cannot read a body silently drops
+    /// every edge through that body, so a clean verdict then means "no
+    /// dependency was *found*" rather than "no dependency exists". This lint
+    /// makes that difference visible: it names how many bodies could not be
+    /// read.
+    ///
+    /// ### Example
+    /// ```ignore
+    /// warning: `types_is_pure_leaf` could not read 1 MIR body; its verdict is incomplete
+    /// ```
+    pub TYPES_IS_PURE_LEAF_INCOMPLETE,
+    Warn,
+    "`types_is_pure_leaf` could not read some MIR bodies, so its verdict is incomplete"
+}
+
 pub fn register(store: &mut LintStore) {
-    store.register_lints(&[TYPES_IS_PURE_LEAF]);
+    store.register_lints(&[TYPES_IS_PURE_LEAF, TYPES_IS_PURE_LEAF_INCOMPLETE]);
     store.register_late_lint_pass(Box::new(|_| Box::new(TypesIsPureLeaf)));
 }
 
 #[derive(Default)]
 pub struct TypesIsPureLeaf;
 
-impl_lint_pass!(TypesIsPureLeaf => [TYPES_IS_PURE_LEAF]);
+impl_lint_pass!(TypesIsPureLeaf => [TYPES_IS_PURE_LEAF, TYPES_IS_PURE_LEAF_INCOMPLETE]);
 
 impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
     fn check_crate(&mut self, cx: &LateContext<'tcx>) {
@@ -104,8 +125,11 @@ impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
         // once per module. The entries are sorted by source position so the
         // diagnostics come out in the order a reader meets them.
         let mut violations: Vec<(LocalDefId, Vec<&'static str>)> = Vec::new();
+        let mut unreadable: usize = 0;
         for root in &roots {
-            let reached = reachability::reachable(cx, std::iter::once(*root));
+            let (reached, root_unreadable) =
+                reachability::reachable_reporting(cx, std::iter::once(*root));
+            unreadable += root_unreadable;
             let mut forbidden: Vec<&'static str> = reached
                 .iter()
                 .filter_map(|def_id| module_of(cx, *def_id))
@@ -136,7 +160,43 @@ impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
                 );
             }
         }
+
+        if let Some(message) = incomplete_message(unreadable) {
+            clippy_utils::diagnostics::span_lint_and_then(
+                cx,
+                TYPES_IS_PURE_LEAF_INCOMPLETE,
+                cx.tcx.def_span(CRATE_DEF_ID),
+                message,
+                |diag| {
+                    diag.help(
+                        "the rule could not read every MIR body, so it cannot rule out \
+                         a dependency through the unread ones",
+                    );
+                },
+            );
+        }
     }
+}
+
+/// Returns the incomplete-verdict message for a number of unreadable bodies.
+///
+/// The decision is a pure function of the count so it can be unit-tested
+/// without a compiler to run it in: zero unreadable bodies means the verdict
+/// is complete and there is nothing to report, and any positive count means
+/// the verdict must be announced as incomplete.
+fn incomplete_message(unreadable: usize) -> Option<String> {
+    if unreadable == 0 {
+        return None;
+    }
+    let bodies = if unreadable == 1 {
+        "body".to_string()
+    } else {
+        "bodies".to_string()
+    };
+    Some(format!(
+        "`types_is_pure_leaf` could not read {unreadable} MIR {bodies}; \
+         its verdict is incomplete"
+    ))
 }
 
 /// Returns the items of the crate that own a body.
@@ -165,10 +225,16 @@ fn module_of(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<&'static str> {
     let path = cx.tcx.def_path_str(def_id);
     let mut segments = path.split("::");
     // The definition path is `<module path>::<item>`, so the first segment
-    // names the top-level module. An item at the crate root has no module
-    // path at all: its path is a single segment.
+    // names the top-level module.
     let top_level = segments.next()?;
-    segments.next()?;
+    // A single-segment path is a crate-root item: it has no module path at
+    // all, so it belongs to no module and the rule does not reason about it.
+    // The check is spelled out rather than folded into a `?` so that the
+    // crate-root case is visible at the call site.
+    #[allow(clippy::question_mark)]
+    if segments.next().is_none() {
+        return None;
+    }
     known_module(top_level)
 }
 
@@ -186,4 +252,40 @@ fn known_module(name: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|module| *module == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::incomplete_message;
+
+    #[test]
+    fn no_unreadable_bodies_produces_no_warning() {
+        assert_eq!(incomplete_message(0), None);
+    }
+
+    #[test]
+    fn one_unreadable_body_names_the_count() {
+        let message = incomplete_message(1).expect("a positive count must warn");
+        assert!(
+            message.contains('1'),
+            "the message must name the count, got: {message}"
+        );
+        assert!(
+            message.contains("body"),
+            "the message must name the bodies it could not read, got: {message}"
+        );
+    }
+
+    #[test]
+    fn several_unreadable_bodies_name_the_count() {
+        let message = incomplete_message(7).expect("a positive count must warn");
+        assert!(
+            message.contains('7'),
+            "the message must name the count, got: {message}"
+        );
+        assert!(
+            message.contains("bodies"),
+            "the message must use the plural for several bodies, got: {message}"
+        );
+    }
 }
