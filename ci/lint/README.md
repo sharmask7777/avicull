@@ -137,7 +137,7 @@ Regenerate only on a deliberate API change, in the same commit as the change,
 never to silence a diff:
 
 ```bash
-RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -sss \
+RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss \
   > ci/lint/public-api/lib.public-api.txt
 ```
 
@@ -147,7 +147,7 @@ or a git range, not a file, so it is not used here):
 
 ```bash
 tmp="$(mktemp)"
-RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -sss > "$tmp" \
+RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp" \
   && diff -u ci/lint/public-api/lib.public-api.txt "$tmp"
 ```
 
@@ -158,8 +158,11 @@ A non-zero `diff` exit fails the gate. Notes on the flags:
   JSON, whose format changes between nightlies, so the baseline is only
   reproducible with the pinned toolchain. Two consecutive runs on this
   nightly are byte-identical.
-- `-sss` is intentional: it omits blanket impls, auto-trait impls and
-  auto-derived impls, so a dependency bump cannot churn an unchanged surface.
+- `-ss` is intentional: it omits blanket impls and auto-trait impls, the two
+  groups whose contents are decided by dependencies, so a dependency bump
+  cannot churn an unchanged surface. Auto-derived impls (`Clone`, `Debug`) are
+  kept, because the crate authors them: dropping a `#[derive(Clone)]` from a
+  public type is a real API break that the baseline must catch.
 - Function parameter names are not included, so renaming a parameter does
   not churn the baseline.
 
