@@ -38,8 +38,12 @@ command -v cargo >/dev/null 2>&1 || {
 }
 
 # 1. Rust Code Formatting
-echo -e "${BOLD}[1/8] Checking Rust code formatting (cargo fmt --check)...${NC}"
+echo -e "${BOLD}[1/9] Checking Rust code formatting (cargo fmt --check)...${NC}"
 if cargo fmt --check; then
+    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && cargo fmt --check); then
+        echo -e "${RED}✗ cargo fmt failed for avicull_lints/. Run 'cargo fmt' inside avicull_lints/ to fix formatting.${NC}\n"
+        exit 1
+    fi
     echo -e "${GREEN}✓ cargo fmt passed.${NC}\n"
 else
     echo -e "${RED}✗ cargo fmt failed. Run 'cargo fmt' to fix formatting.${NC}\n"
@@ -47,7 +51,7 @@ else
 fi
 
 # 2. Rust Compiler Check
-echo -e "${BOLD}[2/8] Running compiler check on all targets (cargo check --all-targets)...${NC}"
+echo -e "${BOLD}[2/9] Running compiler check on all targets (cargo check --all-targets)...${NC}"
 if cargo check --all-targets; then
     echo -e "${GREEN}✓ cargo check passed.${NC}\n"
 else
@@ -56,8 +60,12 @@ else
 fi
 
 # 3. Rust Linter (Clippy)
-echo -e "${BOLD}[3/8] Running strict Rust linter (cargo clippy --all-targets --all-features -- -D warnings)...${NC}"
+echo -e "${BOLD}[3/9] Running strict Rust linter (cargo clippy --all-targets --all-features -- -D warnings)...${NC}"
 if cargo clippy --all-targets --all-features -- -D warnings; then
+    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && cargo clippy --workspace -- -D warnings); then
+        echo -e "${RED}✗ cargo clippy reported warnings or errors in avicull_lints/.${NC}\n"
+        exit 1
+    fi
     echo -e "${GREEN}✓ cargo clippy passed.${NC}\n"
 else
     echo -e "${RED}✗ cargo clippy reported warnings or errors.${NC}"
@@ -68,9 +76,43 @@ else
     exit 1
 fi
 
+# 3a. Compiler-grade lints (dylint, module graph, public API diff)
+echo -e "${BOLD}[3a/9] Running compiler-grade lints (dylint, module graph, public API diff)…${NC}"
+DYLINT_TARGET="--lib"
+if command -v cargo-dylint >/dev/null 2>&1; then
+    cargo dylint --path avicull_lints/avicull_hir -- "$DYLINT_TARGET" || exit 1
+    cargo dylint --path avicull_lints/avicull_mir -- "$DYLINT_TARGET" || exit 1
+    cargo dylint --path avicull_lints/avicull_ast -- "$DYLINT_TARGET" || exit 1
+    if ! (cd avicull_lints && cargo test -p avicull_hir && cargo test -p avicull_mir && cargo test -p avicull_ast); then
+        echo -e "${RED}✗ avicull_lints UI tests failed.${NC}\n"
+        exit 1
+    fi
+    public_api_tmp="$(mktemp)"
+    if ! RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$public_api_tmp"; then
+        echo -e "${RED}✗ cargo public-api failed to generate the public API surface.${NC}\n"
+        rm -f "$public_api_tmp"
+        exit 1
+    fi
+    if ! diff -u ci/lint/public-api/lib.public-api.txt "$public_api_tmp"; then
+        echo -e "${RED}✗ Public API surface differs from ci/lint/public-api/lib.public-api.txt.${NC}\n"
+        rm -f "$public_api_tmp"
+        exit 1
+    fi
+    rm -f "$public_api_tmp"
+    uv run python scripts/assert_crate_module_edges.py || exit 1
+    echo -e "${GREEN}✓ Compiler-grade lints passed.${NC}\n"
+elif [ -n "${AVICULL_REQUIRE_LINTS:-}" ]; then
+    echo -e "${RED}✗ cargo-dylint is required (AVICULL_REQUIRE_LINTS set).${NC}"
+    echo -e "${RED}  Install via: cargo install cargo-dylint dylint-link --version 6.6.0${NC}\n"
+    exit 1
+else
+    echo -e "${YELLOW}⚠ 'cargo-dylint' is not installed; compiler-grade lints skipped.${NC}"
+    echo -e "${YELLOW}  Install via: cargo install cargo-dylint dylint-link --version 6.6.0${NC}\n"
+fi
+
 # 4. Unit & Integration Tests
 export AVICULL_NO_UPDATE_CHECK=1
-echo -e "${BOLD}[4/8] Running unit and integration tests (cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads=${RUST_TEST_THREADS})...${NC}"
+echo -e "${BOLD}[4/9] Running unit and integration tests (cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads=${RUST_TEST_THREADS})...${NC}"
 if cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
     echo -e "${GREEN}✓ cargo test passed.${NC}\n"
 else
@@ -79,7 +121,7 @@ else
 fi
 
 # 5. Python Verification Suite (ruff, mypy, pytest with >= 95% coverage)
-echo -e "${BOLD}[5/8] Running Python verification suite (scripts/verify_python.sh)...${NC}"
+echo -e "${BOLD}[5/9] Running Python verification suite (scripts/verify_python.sh)...${NC}"
 if [ -x "./scripts/verify_python.sh" ]; then
     if ./scripts/verify_python.sh; then
         echo -e "${GREEN}✓ Python verification suite passed.${NC}\n"
@@ -93,7 +135,7 @@ else
 fi
 
 # 6. Cargo Deny Check (Supply-Chain Security, Bans & Licenses)
-echo -e "${BOLD}[6/8] Checking dependency supply-chain security and licenses (cargo deny check)...${NC}"
+echo -e "${BOLD}[6/9] Checking dependency supply-chain security and licenses (cargo deny check)...${NC}"
 if command -v cargo-deny >/dev/null 2>&1 || cargo deny --version >/dev/null 2>&1; then
     if cargo deny check; then
         echo -e "${GREEN}✓ cargo deny check passed.${NC}\n"
@@ -107,7 +149,7 @@ else
 fi
 
 # 7a. Catalog TypeScript strict check (app.ts -> app.js parity)
-echo -e "${BOLD}[7a/8] Checking catalog TypeScript (strict tsc + app.js diff)...${NC}"
+echo -e "${BOLD}[7a/9] Checking catalog TypeScript (strict tsc + app.js diff)...${NC}"
 if [ -x "tests/e2e/node_modules/.bin/tsc" ]; then
     TSC_TMPDIR="$(mktemp -d)"
     if tests/e2e/node_modules/.bin/tsc -p src/catalog/template/tsconfig.json --outDir "$TSC_TMPDIR" \
@@ -124,7 +166,7 @@ else
 fi
 
 # 7b. Deterministic fixtures + catalog ↔ manifest parity
-echo -e "${BOLD}[7b/8] Generating fixtures and checking catalog/manifest parity...${NC}"
+echo -e "${BOLD}[7b/9] Generating fixtures and checking catalog/manifest parity...${NC}"
 # Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
 cargo run --quiet --example generate_fixture_catalog >/dev/null
 cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
@@ -140,7 +182,7 @@ else
 fi
 
 # 7. Playwright E2E UI Smoke Test (all specs)
-echo -e "${BOLD}[7/8] Running Playwright E2E UI smoke test (all specs)...${NC}"
+echo -e "${BOLD}[7/9] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
     # shellcheck disable=SC2086
     if AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
@@ -154,7 +196,7 @@ else
 fi
 
 # 8. Rust Documentation Verification
-echo -e "${BOLD}[8/8] Checking Rust documentation (RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps)...${NC}"
+echo -e "${BOLD}[8/9] Checking Rust documentation (RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps)...${NC}"
 if RUSTDOCFLAGS="-D warnings" cargo doc --no-deps; then
     echo -e "${GREEN}✓ Rust documentation check passed (zero warnings).${NC}\n"
 else
