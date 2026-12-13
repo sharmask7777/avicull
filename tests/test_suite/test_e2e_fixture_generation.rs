@@ -104,6 +104,8 @@ fn seed_manifest(
         db.insert_bundle_decision(d, d.category(), None)?;
         db.store_thumbnail(&b.bundle_id, &svg_uri(d.assigned_species_slug()))?;
     }
+    // Flush WAL frames so a copied/served manifest contains every row.
+    db.checkpoint()?;
     drop(db);
     let out = root.join("catalog.html");
     let cfg = RenderCatalogConfig {
@@ -464,7 +466,9 @@ fn test_e2e_fixture_generation_svg_data_uri_helper() {
 /// (stable, committed-path-independent locations read by the specs):
 /// Outputs: `test_bird_catalog.html` (8-card generate_fixture_catalog payload),
 /// `test_taxa_catalog.html` (8 multi-taxa cards), and
-/// `mock_directory/bird_catalog.html` (7-card mock dataset catalog).
+/// `mock_directory/bird_catalog.html` (7-card mock dataset catalog), and
+/// `parity_archive/` (one catalog + manifest pair consumed by
+/// `scripts/validate_archive_parity.py` via `scripts/verify.sh` stage 7b).
 /// Ignored by default (it writes outside tempdirs); run with `--include-ignored`.
 #[test]
 #[ignore = "writes target/e2e-fixtures copies for Playwright; run explicitly"]
@@ -484,6 +488,13 @@ fn test_e2e_fixture_materialize_for_playwright() {
         seed_manifest(tmp.path(), &human_review_rows()).expect("seed");
     }
     seed_manifest_file(&target, "test_taxa_catalog.html", &taxa_rows());
+    // One catalog + manifest pair for the archive parity harness
+    // (scripts/validate_archive_parity.py, run by scripts/verify.sh stage 7b).
+    // Kept in its own directory because a single directory cannot pair four
+    // independently generated catalogs with one manifest.
+    let parity_dir = target.join("parity_archive");
+    fs::create_dir_all(&parity_dir).expect("create parity archive dir");
+    seed_manifest(&parity_dir, &taxa_rows()).expect("seed parity archive");
     seed_manifest_file(&mock_dir, "bird_catalog.html", &mock_dataset_rows());
     let review_dir = target.join("human_review");
     seed_manifest_file(&review_dir, "catalog.html", &human_review_rows());

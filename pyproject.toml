@@ -80,6 +80,7 @@ source_modules = [
     "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
+    "scripts.validate_archive_parity",
 ]
 forbidden_modules = [
     "scripts.infer",
@@ -95,6 +96,7 @@ modules = [
     "scripts.build_taxonomy_embeddings",
     "scripts.export_models",
     "scripts.infer",
+    "scripts.validate_archive_parity",
 ]
 ignore_imports = [
     "scripts.* -> scripts._shared",
