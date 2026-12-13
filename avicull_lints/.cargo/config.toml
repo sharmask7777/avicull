@@ -1,0 +1,4 @@
+[build]
+target-dir = "target"
+rustflags = []
+env = { RUSTUP_TOOLCHAIN = "nightly-2026-08-10" }

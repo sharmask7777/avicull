@@ -24,3 +24,4 @@ uv.lock
 .agents/
 skills-lock.json
 .superpowers/
+/avicull_lints/target
