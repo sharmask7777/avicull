@@ -69,13 +69,15 @@ jobs:
           AVICULL_REQUIRE_LINTS: "1"
         run: |
           (cd avicull_lints && cargo fmt --check && cargo clippy --workspace -- -D warnings)
-          # The lint crates are whatever the lint workspace lists, so a new
-          # crate cannot escape the gate by not being named here.
-          for manifest in avicull_lints/*/Cargo.toml; do
-            cargo dylint --path "$(dirname "$manifest")" -- --lib
+          # The lint crates are whatever the lint workspace's members are, so
+          # a new crate cannot escape the gate, including a nested-path member.
+          lint_crates="$(cargo metadata --manifest-path avicull_lints/Cargo.toml --no-deps \
+            --format-version 1 \
+            | python3 -c 'import json,sys,os;m=json.load(sys.stdin);print("\n".join(p["name"]+" "+os.path.dirname(p["manifest_path"]) for p in m["packages"]))')"
+          printf '%s\n' "$lint_crates" | while read -r crate dir; do
+            cargo dylint --path "$dir" -- --lib
           done
-          for manifest in avicull_lints/*/Cargo.toml; do
-            crate="$(basename "$(dirname "$manifest")")"
+          printf '%s\n' "$lint_crates" | while read -r crate dir; do
             (cd avicull_lints && cargo test -p "$crate")
           done
           tmp="$(mktemp)"

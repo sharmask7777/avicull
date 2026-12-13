@@ -80,18 +80,18 @@ fi
 echo -e "${BOLD}[3a/9] Running compiler-grade lints (dylint, module graph, public API diff)…${NC}"
 DYLINT_TARGET="--lib"
 if [ -f avicull_lints/Cargo.toml ] && command -v cargo-dylint >/dev/null 2>&1; then
-    # The lint crates are whatever the lint workspace lists, so a new crate
-    # cannot escape the gate by not being named here.
-    for lint_manifest in avicull_lints/*/Cargo.toml; do
-        cargo dylint --path "$(dirname "$lint_manifest")" -- "$DYLINT_TARGET" || exit 1
-    done
-    for lint_manifest in avicull_lints/*/Cargo.toml; do
-        lint_crate="$(basename "$(dirname "$lint_manifest")")"
-        if ! (cd avicull_lints && cargo test -p "$lint_crate"); then
-            echo -e "${RED}✗ avicull_lints UI tests failed for '${lint_crate}'.${NC}\n"
-            exit 1
-        fi
-    done
+    # The lint crates are whatever the lint workspace's members are, so a new
+    # crate cannot escape the gate by not being named here, including a member
+    # declared with a nested path.
+    lint_crates="$(cargo metadata --manifest-path avicull_lints/Cargo.toml --no-deps \
+        --format-version 1 \
+        | python3 -c 'import json,sys,os;m=json.load(sys.stdin);print("\n".join(p["name"]+" "+os.path.dirname(p["manifest_path"]) for p in m["packages"]))')" || exit 1
+    printf '%s\n' "$lint_crates" | while read -r lint_crate lint_dir; do
+        cargo dylint --path "$lint_dir" -- "$DYLINT_TARGET" || exit 1
+    done || exit 1
+    printf '%s\n' "$lint_crates" | while read -r lint_crate lint_dir; do
+        (cd avicull_lints && cargo test -p "$lint_crate") || exit 1
+    done || exit 1
     if ! command -v uv >/dev/null 2>&1; then
         echo -e "${RED}✗ 'uv' is required for the module-graph assertion.${NC}\n"
         exit 1
@@ -111,6 +111,10 @@ if [ -f avicull_lints/Cargo.toml ] && command -v cargo-dylint >/dev/null 2>&1; t
     uv run python scripts/assert_crate_module_edges.py || exit 1
     echo -e "${GREEN}✓ Compiler-grade lints passed.${NC}\n"
 elif [ ! -f avicull_lints/Cargo.toml ]; then
+    if [ -n "${AVICULL_REQUIRE_LINTS:-}" ]; then
+        echo -e "${RED}✗ avicull_lints/ is missing (AVICULL_REQUIRE_LINTS set).${NC}\n"
+        exit 1
+    fi
     echo -e "${YELLOW}⚠ avicull_lints/ not present; compiler-grade lints skipped.${NC}\n"
 elif [ -n "${AVICULL_REQUIRE_LINTS:-}" ]; then
     echo -e "${RED}✗ cargo-dylint is required (AVICULL_REQUIRE_LINTS set).${NC}"
