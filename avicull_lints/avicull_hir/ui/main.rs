@@ -1,6 +1,7 @@
-//! Scenarios exercised by `is_user_reviewed_contract`.
+//! Scenarios exercised by `is_user_reviewed_contract` and
+//! `sentinel_literal`.
 //!
-//! The fixture holds both sides of the rule in one crate: reads of the raw
+//! The fixture holds both sides of each rule in one crate: reads of the raw
 //! `BundleDecision::is_user_override` field outside the `types` module, which
 //! must fire, and every case that must stay silent — the field read inside
 //! `types`, a direct assignment to it, and an assignment reached through a
@@ -14,6 +15,9 @@
 //! guards the attribution: the rule names the type, not the field spelling.
 
 mod types {
+    /// Must not fire: `types` owns the sentinel const.
+    pub const DEFAULT_OUTPUT_DIR: &str = "birds_hierarchy";
+
     /// The fixture's stand-in for `avicull::types::BundleDecision`.
     pub struct BundleDecision {
         pub is_user_override: bool,
@@ -30,6 +34,57 @@ mod types {
         pub fn set_override(&mut self) {
             self.is_user_override = true;
         }
+    }
+
+    /// Must not fire: `types` is an allowed module for sentinel literals.
+    pub fn library_dir() -> &'static str {
+        "vacation.photoslibrary"
+    }
+}
+
+mod scanner {
+    /// Must not fire: `scanner` is an allowed module for sentinel literals.
+    pub fn hierarchy_dir() -> &'static str {
+        "birds_hierarchy"
+    }
+
+    /// Must not fire: `scanner` is an allowed module for sentinel literals.
+    pub fn library_dir() -> &'static str {
+        "vacation.photoslibrary"
+    }
+}
+
+mod location {
+    /// Must not fire: `location` is an allowed module for sentinel literals.
+    pub fn hierarchy_dir() -> &'static str {
+        "birds_hierarchy"
+    }
+
+    /// Must not fire: `location` is an allowed module for sentinel literals.
+    pub fn library_dir() -> &'static str {
+        "vacation.photoslibrary"
+    }
+}
+
+mod organizer {
+    /// Must fire: a sentinel literal outside the allowed modules.
+    pub fn hierarchy_dir() -> &'static str {
+        "birds_hierarchy"
+    }
+
+    /// Must fire: a `.photoslibrary` suffix outside the allowed modules.
+    pub fn library_dir() -> &'static str {
+        "vacation.photoslibrary"
+    }
+
+    /// Must not fire: referencing the const owned by `types` is not a literal.
+    pub fn default_dir() -> &'static str {
+        crate::types::DEFAULT_OUTPUT_DIR
+    }
+
+    /// Must not fire: the sentinel is only a substring of this literal.
+    pub fn backup_name() -> &'static str {
+        "my_birds_hierarchy_backup"
     }
 }
 
@@ -85,4 +140,14 @@ fn main() {
     let _ = unrelated(&OtherDecision {
         is_user_override: false,
     });
+    let _ = types::DEFAULT_OUTPUT_DIR;
+    let _ = types::library_dir();
+    let _ = scanner::hierarchy_dir();
+    let _ = scanner::library_dir();
+    let _ = location::hierarchy_dir();
+    let _ = location::library_dir();
+    let _ = organizer::hierarchy_dir();
+    let _ = organizer::library_dir();
+    let _ = organizer::default_dir();
+    let _ = organizer::backup_name();
 }

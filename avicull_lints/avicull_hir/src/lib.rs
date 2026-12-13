@@ -3,6 +3,7 @@
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
+extern crate rustc_ast;
 extern crate rustc_hir;
 extern crate rustc_lint;
 extern crate rustc_middle;
@@ -12,12 +13,14 @@ use rustc_lint::LintStore;
 
 mod is_user_reviewed_contract;
 mod scope;
+mod sentinel_literal;
 
 dylint_linting::dylint_library!();
 
 #[unsafe(no_mangle)]
 pub fn register_lints(_session: &rustc_session::Session, lint_store: &mut LintStore) {
     is_user_reviewed_contract::register(lint_store);
+    sentinel_literal::register(lint_store);
 }
 
 #[cfg(test)]

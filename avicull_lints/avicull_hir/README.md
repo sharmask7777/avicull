@@ -47,6 +47,25 @@ cargo dylint --manifest-path avicull_lints/Cargo.toml --path avicull_lints/avicu
 `--lib` is deliberate: lints only inspect the library crate, never test
 targets.
 
+## Lints
+
+### `sentinel_literal` (`Deny`)
+
+Requires that a sentinel directory name is spelled as a string literal only
+inside `types`, `scanner`, or `location` — the allow table in
+`src/sentinel_literal.rs`. The exact sentinels are `birds_hierarchy`,
+`avicull_catalog_files`, `.avicull`, and `@eaDir`; any literal ending in
+`.photoslibrary` is also a sentinel. Elsewhere the name must be referenced
+through a const owned by an allowed module. Only whole `LitKind::Str` values
+match, so const references and longer strings containing a sentinel as a
+substring stay silent.
+
+### `is_user_reviewed_contract` (`Deny`)
+
+Requires that `BundleDecision::is_user_override` is read only inside
+`types`; everywhere else goes through `is_human_reviewed()` or
+`has_user_override()`.
+
 ## Tests
 
 ```bash
