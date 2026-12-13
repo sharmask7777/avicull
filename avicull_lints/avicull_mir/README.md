@@ -114,9 +114,12 @@ so nothing it calls out of is reported.
 
 The `types` row overlaps `types_is_pure_leaf` on purpose: `types` calling
 `catalog` breaks both rules, so one such call produces two diagnostics. The
-table keeps the row because the union of the two rules is exactly what the
-retired tests asserted, and a table that dropped it would leave the
-subsystem rule's own coverage narrower than the tests it replaces.
+table keeps the row because the module pairs the retired tests asserted are a
+subset of what the two rules together cover; dropping it would leave the
+subsystem rule narrower than the tests it replaces. The overlap is not an
+equivalence: both rules miss type-position dependencies, and
+`types_is_pure_leaf` additionally forbids pairs the retired tests never
+asserted (`types` reaching `burst`, `classifier`, and the rest).
 
 ### `subsystem_dependency_deny_incomplete` (`Warn`)
 

@@ -63,8 +63,10 @@ mod tests {
 
     use super::{DENY, forbidden_for};
 
-    /// The rows that are not the shared orchestration triple: `storage` spells
-    /// its list out and `organizer` forbids only the CLI.
+    /// The rows that are not the shared orchestration triple: `organizer`
+    /// forbids only the CLI, and `storage` spells the triple out. The
+    /// comparison is set-based, so `storage`'s row would pass the triple loop
+    /// anyway; it is excluded only because it is written out by hand.
     const EXCEPTIONS: [&str; 2] = ["organizer", "storage"];
 
     fn as_set(modules: &[&'static str]) -> BTreeSet<&'static str> {
