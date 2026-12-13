@@ -14,6 +14,13 @@
 //! it is handed comes from `scanner`, so the only edge into `scanner` is the
 //! constant itself. Were the callee in `scanner`, the direct call edge
 //! would fire on its own and the constant edge would never be exercised.
+//!
+//! The `assume` case is in the same shape: the intrinsic's operand names a
+//! `scanner` constant and nothing else in the body reaches `scanner`, so the
+//! intrinsic operand is the only edge.
+
+#![feature(core_intrinsics)]
+#![allow(internal_features)]
 
 mod types {
     /// Must fire: `types` calls `scanner` directly.
@@ -67,6 +74,14 @@ mod types {
         crate::types::TYPES_COUNT
     }
 
+    /// Must fire: the dependency hides inside an *intrinsic* operand. The
+    /// `assume` intrinsic's operand names a `scanner` constant, and that
+    /// constant's initializer is part of what `types` drags in. The body
+    /// calls nothing in `scanner`, so the intrinsic operand is the only edge.
+    pub fn assumes_scanner_const() {
+        unsafe { core::intrinsics::assume(crate::scanner::SCANNER_FLAG) };
+    }
+
     /// Must fire: `helper` reaches `scanner` on its own.
     fn helper() {
         crate::scanner::scan();
@@ -101,6 +116,9 @@ mod scanner {
 
     /// Must fire when reached through the const operand or a plain-value read.
     pub const SCANNER_COUNT: u32 = crate::scanner::count();
+
+    /// Must fire when reached through an intrinsic operand.
+    pub const SCANNER_FLAG: bool = true;
 }
 
 fn main() {
@@ -112,5 +130,6 @@ fn main() {
     let _ = types::passes_const_operand();
     let _ = types::reads_scanner_const();
     let _ = types::reads_types_const();
+    types::assumes_scanner_const();
     scanner::scan();
 }

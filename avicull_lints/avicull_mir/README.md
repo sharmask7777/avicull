@@ -93,7 +93,7 @@ The comparison is on the module *name*, so `cli_runtime` is not `cli` and
 
 ### Which edges the traversal follows
 
-A body contributes edges from two places.
+A body contributes edges from three places.
 
 **The call terminators** contribute two kinds of edge:
 
@@ -114,13 +114,31 @@ A body contributes edges from two places.
   initializer is part of what the caller drags in. Every operand of every
   rvalue is inspected for an unevaluated constant naming a local item, so
   the read is followed whether it is an assignment, an arithmetic operand,
-  an aggregate field or a cast.
+  an aggregate field or a cast. The rule fires on the *mention* of the
+  constant, not on its value flowing anywhere; see "What is still not
+  followed".
 
-`Assign` is the only statement kind that carries operands: `FakeRead` and
-`SetDiscriminant` carry a `Place`, and a place names no constant, so
-neither can hide a constant read.
+**The `Intrinsic` statements** contribute one kind of edge:
 
-The fixture covers both halves of the const story, and keeps the operands
+* **The intrinsic operands.** An intrinsic statement carries operands of its
+  own: `assume` carries the single operand it asserts, and
+  `copy_nonoverlapping` carries the source, the destination and the element
+  count. The compiler's `LowerIntrinsics` pass produces these statements
+  inside the same MIR the traversal reads, so an `assume` on a `scanner`
+  constant is an operand path into `scanner` exactly like a call argument
+  is.
+
+`Assign` and `Intrinsic` are the only statement kinds that carry operands:
+`FakeRead` and `SetDiscriminant` carry a `Place`, and a place names no
+constant, so neither can hide a constant read.
+
+The `Rvalue` variants are enumerated one by one rather than through a
+wildcard, including the ones that carry no operand at all, so a variant
+added to the compiler's own enum fails to compile this crate instead of
+being silently skipped. `Rvalue::Repeat`'s count is the repeat *length*, a
+`ty::Const` rather than a dependency, so it is not inspected.
+
+The fixture covers all three const paths, and keeps the operands
 and the callee in **different modules** so that neither edge can fire on
 its own:
 
@@ -128,13 +146,21 @@ its own:
 |---|---|---|---|
 | `passes_const_operand` | `types::passes` | `scanner::SCANNER_COUNT` | the const operand alone |
 | `reads_scanner_const` | none | `scanner::SCANNER_COUNT` | the plain-value read alone |
+| `assumes_scanner_const` | none | `scanner::SCANNER_FLAG` | the intrinsic operand alone |
 | `reads_types_const` | none | `types::TYPES_COUNT` | none — `types` → `types` is legal |
 
 ### What is still not followed
 
-The traversal follows a constant that the body *names*. A constant that the
-body reaches some other way is still out of reach:
+The traversal follows a constant that the body *names* on an operand path.
+It does not prove that the constant's *value* reaches anything, and a
+constant that the body reaches some other way is still out of reach:
 
+* **A constant that is mentioned but whose value never flows.** The rule
+  fires when the constant is *mentioned on an operand path*, because its
+  initializer still has to be evaluated — not because the value is used.
+  `let _x = scanner::CONST;` names the constant and drops the value, and
+  the rule still fires on it. The dependency is on the constant's
+  *initializer*, not on its value reaching a use site.
 * **A constant behind an associated const in a generic instantiation.** The
   operand names the *generic* associated const, and the `DefId` it carries
   is the trait's declaration, not the implementation's item in the
@@ -200,7 +226,10 @@ the count is zero.
 The `types_is_pure_leaf_incomplete` warning is anchored on a dummy span, so
 it renders as a single line with no source excerpt. The crate root's span
 would drag the whole crate-level doc comment into the diagnostic, which
-says nothing about the rule that fired.
+says nothing about the rule that fired. The diagnostic is therefore
+**location-less**: it carries no file, line or column, so log tooling
+cannot attribute it to a source position, and the count in the message is
+the only actionable information it carries.
 
 ## MIR limitations
 
@@ -233,11 +262,19 @@ module that reaches a `scanner` module (which fires) and a `scanner` module
 that reaches a `types` module (which stays silent). It also holds a const
 initializer whose body calls into `scanner`, which covers the
 `mir_for_ctfe` fallback, a call whose argument is a `scanner` constant,
-which covers the const-operand edge, and a plain-value read of a `scanner`
-constant, which covers the `Assign` edge. The const-operand case puts the
-callee in `types` and the constant in `scanner` on purpose, so the constant
-is the only edge into `scanner`; without that split, the direct call edge
-would fire on its own and the constant edge would never be exercised.
+which covers the const-operand edge, a plain-value read of a `scanner`
+constant, which covers the `Assign` edge, and an `assume` intrinsic whose
+operand is a `scanner` constant, which covers the `Intrinsic` edge. The
+const-operand case puts the callee in `types` and the constant in `scanner`
+on purpose, so the constant is the only edge into `scanner`; without that
+split, the direct call edge would fire on its own and the constant edge
+would never be exercised. The intrinsic case has no call at all, so the
+intrinsic operand is the only edge into `scanner`.
+
+The fixture needs `#![feature(core_intrinsics)]` for the `assume` case:
+`core::intrinsics::assume` is an unstable intrinsic, and the
+`LowerIntrinsics` pass that turns it into an `Intrinsic` statement is what
+makes the operand visible to the traversal.
 
 Refresh the expected output after an intentional message change.
 `dylint_testing` has no `--bless` flag (the libtest harness rejects extra

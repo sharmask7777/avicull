@@ -87,6 +87,11 @@ declare_lint! {
     /// makes that difference visible: it names how many bodies could not be
     /// read.
     ///
+    /// The diagnostic is intentionally **location-less**: it is anchored on a
+    /// dummy span, so it carries no file, line or column and log tooling
+    /// cannot attribute it to a source position. The count in the message is
+    /// the only actionable information it carries.
+    ///
     /// ### Example
     /// ```ignore
     /// warning: `types_is_pure_leaf` could not read 1 MIR body; its verdict is incomplete

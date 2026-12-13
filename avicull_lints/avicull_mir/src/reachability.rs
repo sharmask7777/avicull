@@ -4,7 +4,8 @@
 //! which other items of the same crate can the compiler's own control flow
 //! reach? It walks the lowered MIR of every visited body and follows the
 //! callees of `Call` terminators whose target is a local definition, as
-//! well as the local constants that the body reads as plain values.
+//! well as the local constants that the body names as operands — in a call
+//! argument, in an assignment, or in an intrinsic statement.
 //!
 //! Two properties make the traversal useful for architecture rules:
 //!
@@ -29,7 +30,9 @@
 use rustc_data_structures::fx::FxHashSet;
 use rustc_hir::def_id::LocalDefId;
 use rustc_lint::LateContext;
-use rustc_middle::mir::{Const, Operand, Rvalue, StatementKind, TerminatorKind};
+use rustc_middle::mir::{
+    Const, NonDivergingIntrinsic, Operand, Rvalue, StatementKind, TerminatorKind,
+};
 
 /// Returns every item of the local crate that is reachable from `roots`.
 ///
@@ -149,7 +152,7 @@ fn const_init_callees(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<Vec<Lo
 
 /// Returns the local items that a MIR body calls directly.
 ///
-/// A body has two kinds of dependency edges, and both are followed.
+/// A body has three kinds of dependency edges, and all three are followed.
 ///
 /// The **call edges** come from the `Call` terminators: the callee is the
 /// obvious one — the function the body invokes — and the **const operands**
@@ -162,19 +165,35 @@ fn const_init_callees(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<Vec<Lo
 /// The **value edges** come from the `Assign` statements: a body that reads a
 /// constant as a plain value — `_0 = const scanner::SCANNER_COUNT;` — never
 /// calls into `scanner` at all, and it still depends on `scanner`, because
-/// the constant's initializer is part of what the caller drags in. Only the
-/// `Assign` statement carries operands among the statement kinds: `FakeRead`
-/// and `SetDiscriminant` carry a `Place`, and a place names no constant.
+/// the constant's initializer is part of what the caller drags in.
+///
+/// The **intrinsic edges** come from the `Intrinsic` statements, which carry
+/// operands of their own: `assume` takes one operand and
+/// `copy_nonoverlapping` takes three. Those statements are produced by the
+/// compiler's `LowerIntrinsics` pass, which runs inside the same MIR the
+/// traversal reads, so an `assume` on a `scanner` constant is an operand path
+/// into `scanner` exactly like a call argument is.
+///
+/// `Assign` and `Intrinsic` are the only statement kinds that carry
+/// operands: `FakeRead` and `SetDiscriminant` carry a `Place`, and a place
+/// names no constant.
 fn callees_in<'tcx>(body: &rustc_middle::mir::Body<'tcx>) -> Vec<LocalDefId> {
     let mut callees = Vec::new();
     for block in body.basic_blocks.iter() {
         for statement in block.statements.iter() {
-            let StatementKind::Assign(assign) = &statement.kind else {
-                continue;
-            };
-            let (_, rvalue) = &**assign;
-            for operand in rvalue_operands(rvalue) {
-                push_const_operand(&mut callees, operand);
+            match &statement.kind {
+                StatementKind::Assign(assign) => {
+                    let (_, rvalue) = &**assign;
+                    for operand in rvalue_operands(rvalue) {
+                        push_const_operand(&mut callees, operand);
+                    }
+                }
+                StatementKind::Intrinsic(intrinsic) => {
+                    for operand in intrinsic_operands(intrinsic) {
+                        push_const_operand(&mut callees, operand);
+                    }
+                }
+                _ => {}
             }
         }
         let Some(terminator) = &block.terminator else {
@@ -195,10 +214,31 @@ fn callees_in<'tcx>(body: &rustc_middle::mir::Body<'tcx>) -> Vec<LocalDefId> {
     callees
 }
 
+/// Returns the operands an intrinsic statement reads.
+///
+/// `assume` carries the single operand it asserts, and `copy_nonoverlapping`
+/// carries the source, the destination and the element count. Both are
+/// operands that can name a constant, so both are inspected.
+fn intrinsic_operands<'a, 'tcx>(
+    intrinsic: &'a NonDivergingIntrinsic<'tcx>,
+) -> Vec<&'a Operand<'tcx>> {
+    match intrinsic {
+        NonDivergingIntrinsic::Assume(operand) => vec![operand],
+        NonDivergingIntrinsic::CopyNonOverlapping(copy) => {
+            vec![&copy.src, &copy.dst, &copy.count]
+        }
+    }
+}
+
 /// Returns the operands an rvalue reads.
 ///
-/// The rvalue variants that carry operands are the ones that can name a
-/// constant, so the other variants contribute nothing.
+/// Every `Rvalue` variant is listed, including the ones that carry no
+/// operand, so that a variant added to the compiler's own enum fails to
+/// compile here instead of being silently skipped.
+///
+/// `Rvalue::Repeat`'s second field is the repeat *count*, a `ty::Const`
+/// length rather than a dependency: it says how many copies of the operand
+/// to make, not which item to depend on, so it is not inspected.
 fn rvalue_operands<'a, 'tcx>(rvalue: &'a Rvalue<'tcx>) -> Vec<&'a Operand<'tcx>> {
     match rvalue {
         Rvalue::Use(operand, _) => vec![operand],
@@ -208,7 +248,12 @@ fn rvalue_operands<'a, 'tcx>(rvalue: &'a Rvalue<'tcx>) -> Vec<&'a Operand<'tcx>>
         Rvalue::UnaryOp(_, operand) => vec![operand],
         Rvalue::Aggregate(_, operands) => operands.iter().collect(),
         Rvalue::WrapUnsafeBinder(operand, _) => vec![operand],
-        _ => Vec::new(),
+        Rvalue::Ref(_, _, _) => Vec::new(),
+        Rvalue::ThreadLocalRef(_) => Vec::new(),
+        Rvalue::RawPtr(_, _) => Vec::new(),
+        Rvalue::Discriminant(_) => Vec::new(),
+        Rvalue::CopyForDeref(_) => Vec::new(),
+        Rvalue::Reborrow(_, _, _) => Vec::new(),
     }
 }
 
