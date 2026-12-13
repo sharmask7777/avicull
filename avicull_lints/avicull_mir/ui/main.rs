@@ -1,9 +1,11 @@
-//! Scenarios exercised by `types_is_pure_leaf`.
+//! Scenarios exercised by `types_is_pure_leaf` and
+//! `subsystem_dependency_deny`.
 //!
-//! The fixture holds both directions of the rule in one crate: a `types`
-//! module that reaches a `scanner` module (which must fire) and a `scanner`
-//! module that reaches a `types` module (which must stay silent, because the
-//! rule is about what `types` depends on, not the other way round).
+//! The fixture holds both directions of the `types` rule in one crate: a
+//! `types` module that reaches a `scanner` module (which must fire) and a
+//! `scanner` module that reaches a `types` module (which must stay silent,
+//! because the rule is about what `types` depends on, not the other way
+//! round).
 //!
 //! It also holds a const initializer, because a const item's MIR is stolen
 //! by the const-evaluation machinery before the lint runs. The rule has to
@@ -18,6 +20,17 @@
 //! The `assume` case is in the same shape: the intrinsic's operand names a
 //! `scanner` constant and nothing else in the body reaches `scanner`, so the
 //! intrinsic operand is the only edge.
+//!
+//! The `subsystem_dependency_deny` cases sit at the end of the file:
+//!
+//! * `storage::x` calls `catalog::y`, which is a `storage` → `catalog` edge and
+//!   must fire.
+//! * `scanner::z` calls `storage::x`, which is allowed — `scanner` forbids
+//!   `catalog`, never `storage`. That call *reaches* `catalog` through
+//!   `storage::x`, so this case also pins the rule to direct edges: a
+//!   transitive traversal would report it.
+//! * `root_calls_catalog` makes the same call `storage::x` makes, from a
+//!   crate-root item, which belongs to no module and must stay silent.
 
 #![feature(core_intrinsics)]
 #![allow(internal_features)]
@@ -119,6 +132,13 @@ mod scanner {
 
     /// Must fire when reached through an intrinsic operand.
     pub const SCANNER_FLAG: bool = true;
+
+    /// Must not fire: `scanner` forbids `catalog`, never `storage`. The call
+    /// reaches `catalog` only through `storage::x`, and a direct edge is not
+    /// an indirect one, so a rule over direct edges stays silent here.
+    pub fn z() {
+        crate::storage::x();
+    }
 }
 
 fn main() {
@@ -132,4 +152,27 @@ fn main() {
     let _ = types::reads_types_const();
     types::assumes_scanner_const();
     scanner::scan();
+    scanner::z();
+    storage::x();
+    root_calls_catalog();
+}
+
+/// Must not fire: a crate-root item belongs to no module, so no row of the
+/// dependency table can describe it. The call into `catalog` is the same one
+/// `storage::x` makes, which isolates the attribution from the edge.
+fn root_calls_catalog() {
+    crate::catalog::y();
+}
+
+mod storage {
+    /// Must fire: `storage` must not depend on `catalog`.
+    pub fn x() {
+        crate::catalog::y();
+    }
+}
+
+mod catalog {
+    /// The callee of the offending edge. `catalog` has no row of its own in
+    /// the dependency table, so nothing this function does is reported.
+    pub fn y() {}
 }

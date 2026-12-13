@@ -19,7 +19,7 @@ use rustc_hir::def_id::LocalDefId;
 use rustc_lint::{LateContext, LateLintPass, LintStore};
 use rustc_session::{declare_lint, impl_lint_pass};
 
-use crate::{reachability, scope};
+use crate::{modules, reachability, scope};
 
 /// The module that must stay a leaf of the crate's dependency graph.
 const TYPES_MODULE: &str = "types";
@@ -27,7 +27,9 @@ const TYPES_MODULE: &str = "types";
 /// The modules `types` must not reach.
 ///
 /// The comparison is on the module's *name*, not on a path prefix, so
-/// `cli_runtime` is not `cli` and `helpers` is not `help`.
+/// `cli_runtime` is not `cli` and `helpers` is not `help`. Every name here is
+/// also in [`modules::KNOWN_MODULES`], which is what turns an item's
+/// definition path into the name compared below.
 const FORBIDDEN_MODULES: &[&str] = &[
     "burst",
     "catalog",
@@ -117,8 +119,8 @@ impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
             return;
         }
 
-        let roots: Vec<LocalDefId> = items_with_bodies(cx)
-            .filter(|def_id| module_of(cx, *def_id) == Some(TYPES_MODULE))
+        let roots: Vec<LocalDefId> = reachability::items_with_bodies(cx)
+            .filter(|def_id| modules::module_of(cx, *def_id) == Some(TYPES_MODULE))
             .collect();
         if roots.is_empty() {
             return;
@@ -137,7 +139,7 @@ impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
             unreadable += root_unreadable;
             let mut forbidden: Vec<&'static str> = reached
                 .iter()
-                .filter_map(|def_id| module_of(cx, *def_id))
+                .filter_map(|def_id| modules::module_of(cx, *def_id))
                 .filter(|module| FORBIDDEN_MODULES.contains(module))
                 .collect();
             forbidden.sort_unstable();
@@ -202,61 +204,6 @@ fn incomplete_message(unreadable: usize) -> Option<String> {
         "`types_is_pure_leaf` could not read {unreadable} MIR {bodies}; \
          its verdict is incomplete"
     ))
-}
-
-/// Returns the items of the crate that own a body.
-fn items_with_bodies(cx: &LateContext<'_>) -> impl Iterator<Item = LocalDefId> {
-    cx.tcx
-        .hir_crate_items(())
-        .definitions()
-        .filter(|def_id| cx.tcx.is_mir_available(def_id.to_def_id()))
-}
-
-/// Returns the name of the top-level module the item belongs to.
-///
-/// The module is derived from the item's *definition path*, never from the
-/// span's file: an item is attributed to the module that defines it, so a
-/// re-export does not move it, and `src/types.rs` — a file module — is named
-/// `types` exactly like a future `src/types/` directory would be.
-///
-/// A definition path of a local item reads `<module path>::<item>`, because
-/// the crate's own name is not part of it. The module path is the definition
-/// path without the item's own name, so its first segment names the
-/// top-level module: `src/types.rs` yields `types` and so does
-/// `src/types/leaf.rs`, while a nested module such as `src/db/types.rs`
-/// yields `db`, because the comparison is on the top-level module and not on
-/// any path suffix.
-fn module_of(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<&'static str> {
-    let path = cx.tcx.def_path_str(def_id);
-    let mut segments = path.split("::");
-    // The definition path is `<module path>::<item>`, so the first segment
-    // names the top-level module.
-    let top_level = segments.next()?;
-    // A single-segment path is a crate-root item: it has no module path at
-    // all, so it belongs to no module and the rule does not reason about it.
-    // The check is spelled out rather than folded into a `?` so that the
-    // crate-root case is visible at the call site.
-    #[allow(clippy::question_mark)]
-    if segments.next().is_none() {
-        return None;
-    }
-    known_module(top_level)
-}
-
-/// Returns the module name if the rule knows it.
-///
-/// The table is the single source of truth for what a module is called, so a
-/// name that is not in it is not a module the rule reasons about. The
-/// comparison is on the name, not on a path prefix, so `cli_runtime` is not
-/// `cli`.
-fn known_module(name: &str) -> Option<&'static str> {
-    if name == TYPES_MODULE {
-        return Some(TYPES_MODULE);
-    }
-    FORBIDDEN_MODULES
-        .iter()
-        .copied()
-        .find(|module| *module == name)
 }
 
 #[cfg(test)]

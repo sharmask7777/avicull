@@ -1,13 +1,22 @@
-//! # Architectural Layering & Dependency Contract Tests
+//! # Architectural Contract Tests
 //!
-//! Enforces clean unidirectional dependency flow across internal modules in `src/`:
-//! - Foundational domain types (`src/types.rs`) must be pure leaves and NEVER depend on
-//!   higher-level orchestration (`scanner`, `storage`, `organizer`, `catalog`, `db`).
-//! - Storage backends (`src/storage/`) must NEVER depend on presentation (`src/catalog/`) or CLI.
-//! - Scanners (`src/scanner.rs`, `src/scanner/`) must NEVER depend on presentation (`src/catalog/`).
-//! - Machine learning classification (`src/classifier.rs`, `src/burst.rs`) must remain decoupled from presentation.
+//! Enforces the contracts that need source text rather than the dependency
+//! graph:
+//! - `src/types.rs` must not import or derive from `clap` — CLI concerns belong in
+//!   `cli.rs`.
+//! - The `SF_DATALESS` constant and its magic literal must be defined in exactly one file.
+//! - `src/organizer/` must ask `BundleDecision::is_human_reviewed()` instead of reading
+//!   `.is_user_override` directly.
+//! - `#[allow(unsafe_code)]` must stay scoped to the audited macOS FFI.
+//!
+//! The layering contracts that are a statement about the dependency graph —
+//! `types` as a pure leaf, and the ban on a subsystem depending on the
+//! orchestration layer, the presentation layer or the CLI — are enforced over
+//! MIR by `types_is_pure_leaf` and `subsystem_dependency_deny` in
+//! `avicull_lints/avicull_mir`. Reading MIR catches the dependency wherever it
+//! is written, so an import statement, a re-export or a path alias can no
+//! longer hide it from the check.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -116,133 +125,6 @@ fn strip_comments_and_strings(source: &str) -> String {
     out
 }
 
-/// Inserts the leading Rust module identifier from a `foo::Bar` or `foo;` fragment into `out`.
-fn insert_leading_ident(raw: &str, out: &mut BTreeSet<String>) {
-    let ident = raw
-        .split("::")
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_end_matches(';');
-    if !ident.is_empty() && ident.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        out.insert(ident.to_string());
-    }
-}
-
-/// Strips `use crate::`, `pub use crate::`, `pub(crate) use crate::`, or `pub(super) use crate::`.
-fn strip_use_crate_prefix(trimmed: &str) -> Option<&str> {
-    let after_vis = if let Some(after_pub) = trimmed.strip_prefix("pub") {
-        let rest = after_pub.trim_start();
-        if let Some(after_paren) = rest.strip_prefix('(') {
-            let close = after_paren.find(')')?;
-            after_paren[close + 1..].trim_start()
-        } else if after_pub.starts_with(char::is_whitespace) {
-            rest
-        } else {
-            return None;
-        }
-    } else {
-        trimmed
-    };
-    after_vis.strip_prefix("use crate::")
-}
-
-/// Extracts top-level crate submodule names from a `crate::...` path or brace group.
-fn extract_modules_after_crate(after_crate: &str, out: &mut BTreeSet<String>) {
-    let trimmed = after_crate.trim();
-    if let Some(inner) = trimmed.strip_prefix('{') {
-        let mut depth = 1usize;
-        let mut current = String::new();
-        for ch in inner.chars() {
-            match ch {
-                '{' => {
-                    if depth == 1 {
-                        insert_leading_ident(&current, out);
-                    }
-                    depth += 1;
-                    current.push(ch);
-                }
-                '}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        insert_leading_ident(&current, out);
-                        break;
-                    }
-                    current.push(ch);
-                }
-                ',' if depth == 1 => {
-                    insert_leading_ident(&current, out);
-                    current.clear();
-                }
-                _ => current.push(ch),
-            }
-        }
-    } else {
-        let ident: String = trimmed
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-            .collect();
-        if !ident.is_empty() {
-            out.insert(ident);
-        }
-    }
-}
-
-fn parse_crate_imports_from_str(content: &str) -> Vec<String> {
-    let mut imports = BTreeSet::new();
-    let mut in_test_cfg = false;
-    let mut pending_use: Option<String> = None;
-    let cleaned_source = strip_comments_and_strings(content);
-
-    for raw_line in cleaned_source.lines() {
-        let trimmed = raw_line.trim();
-
-        // Skip unit test submodules
-        if trimmed.starts_with("#[cfg(test)]") {
-            in_test_cfg = true;
-            continue;
-        }
-        if in_test_cfg && trimmed.starts_with("mod tests") {
-            break;
-        }
-        if trimmed.is_empty() {
-            continue;
-        }
-
-        if let Some(ref mut buf) = pending_use {
-            buf.push(' ');
-            buf.push_str(trimmed);
-            if trimmed.contains(';') {
-                let stmt = buf.clone();
-                pending_use = None;
-                if let Some(rest) = strip_use_crate_prefix(stmt.trim_start()) {
-                    extract_modules_after_crate(rest, &mut imports);
-                }
-            }
-            continue;
-        }
-
-        if strip_use_crate_prefix(trimmed).is_some() && !trimmed.contains(';') {
-            pending_use = Some(trimmed.to_string());
-            continue;
-        }
-
-        // Scan any `crate::<mod>` occurrences (covers single-line `use` and inline `crate::<mod>::`)
-        let mut rest = trimmed;
-        while let Some(pos) = rest.find("crate::") {
-            let after = &rest[pos + "crate::".len()..];
-            extract_modules_after_crate(after, &mut imports);
-            rest = after;
-        }
-    }
-    imports.into_iter().collect()
-}
-
-fn parse_crate_imports(file_path: &Path) -> Vec<String> {
-    let content = fs::read_to_string(file_path).unwrap_or_default();
-    parse_crate_imports_from_str(&content)
-}
-
 #[test]
 fn test_types_module_does_not_use_clap() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -307,160 +189,6 @@ fn test_sf_dataless_defined_in_single_source_file() {
 }
 
 #[test]
-fn test_storage_does_not_depend_on_catalog_or_cli() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let storage_dir = manifest_dir.join("src/storage");
-    let storage_file = manifest_dir.join("src/storage.rs");
-
-    let mut files = Vec::new();
-    if storage_file.exists() {
-        files.push(storage_file);
-    }
-    if storage_dir.exists() {
-        if let Ok(entries) = fs::read_dir(storage_dir) {
-            for entry in entries.flatten() {
-                if entry.path().extension().and_then(|s| s.to_str()) == Some("rs") {
-                    files.push(entry.path());
-                }
-            }
-        }
-    }
-
-    let forbidden = ["catalog", "organizer", "cli"];
-    for f in files {
-        let imports = parse_crate_imports(&f);
-        for imp in &imports {
-            assert!(
-                !forbidden.contains(&imp.as_str()),
-                "Architecture contract violated: {} must not depend on '{}'",
-                f.display(),
-                imp
-            );
-        }
-    }
-}
-
-#[test]
-fn test_classification_and_burst_and_scanner_do_not_depend_on_catalog() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let modules = [
-        "classifier/mod.rs",
-        "classifier/assets.rs",
-        "classifier/inat_client.rs",
-        "classifier/models.rs",
-        "classifier/posterior.rs",
-        "classifier/region_cache.rs",
-        "burst.rs",
-        "geo.rs",
-        "db/mod.rs",
-        "db/schema.rs",
-        "db/bundles.rs",
-        "db/operations.rs",
-        "db/locations.rs",
-        "db/search.rs",
-        "db/rollup.rs",
-        "db/embeddings.rs",
-        "scanner.rs",
-        "scanner/probe.rs",
-    ];
-    for module_rel in &modules {
-        let module_path = manifest_dir.join("src").join(module_rel);
-        if module_path.exists() {
-            let imports = parse_crate_imports(&module_path);
-            assert!(
-                !imports.iter().any(|i| i == "catalog"),
-                "Architecture contract violated: src/{} must not depend on catalog",
-                module_rel
-            );
-        }
-    }
-}
-
-#[test]
-fn test_organizer_does_not_depend_on_cli() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let organizer_dir = manifest_dir.join("src/organizer");
-    let organizer_file = manifest_dir.join("src/organizer.rs");
-
-    let mut files = Vec::new();
-    if organizer_file.exists() {
-        files.push(organizer_file);
-    }
-    if organizer_dir.exists() {
-        if let Ok(entries) = fs::read_dir(organizer_dir) {
-            for entry in entries.flatten() {
-                if entry.path().extension().and_then(|s| s.to_str()) == Some("rs") {
-                    files.push(entry.path());
-                }
-            }
-        }
-    }
-
-    for f in files {
-        let imports = parse_crate_imports(&f);
-        assert!(
-            !imports.iter().any(|i| i == "cli"),
-            "Architecture contract violated: {} must not depend on cli (driving adapter)",
-            f.display()
-        );
-    }
-}
-
-#[test]
-fn test_subsystems_do_not_depend_on_orchestration_or_cli() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let subsystems = [
-        "types.rs",
-        "db/mod.rs",
-        "db/schema.rs",
-        "db/bundles.rs",
-        "db/operations.rs",
-        "db/locations.rs",
-        "db/search.rs",
-        "db/rollup.rs",
-        "db/embeddings.rs",
-        "geo.rs",
-        "classifier/mod.rs",
-        "classifier/assets.rs",
-        "classifier/inat_client.rs",
-        "classifier/models.rs",
-        "classifier/posterior.rs",
-        "classifier/region_cache.rs",
-        "burst.rs",
-        "detector.rs",
-        "manifest.rs",
-        "dataset.rs",
-        "update.rs",
-        "scanner.rs",
-        "scanner/probe.rs",
-        "location/mod.rs",
-        "location/coord_parser.rs",
-        "location/gazetteer.rs",
-        "location/path_parser.rs",
-        "location/resolver.rs",
-    ];
-    let forbidden = ["organizer", "catalog", "cli"];
-
-    for sub in &subsystems {
-        let path = manifest_dir.join("src").join(sub);
-        assert!(
-            path.exists(),
-            "Expected subsystem source file {} to exist",
-            path.display()
-        );
-        let imports = parse_crate_imports(&path);
-        for imp in &imports {
-            assert!(
-                !forbidden.contains(&imp.as_str()),
-                "Architecture contract violated: src/{} must not depend on '{}'",
-                sub,
-                imp
-            );
-        }
-    }
-}
-
-#[test]
 fn test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let organizer_dir = manifest_dir.join("src").join("organizer");
@@ -490,43 +218,6 @@ fn test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override() {
             }
         }
     }
-}
-
-#[test]
-fn test_parse_crate_imports_handles_multiline_and_inline_paths() {
-    let sample = r###"
-        use crate::{
-            catalog::CatalogItem,
-            organizer::{run_organize, clean},
-        };
-        pub(crate) use crate::{
-            types::AssetBundle,
-            db::ManifestDb,
-        };
-        /*
-            crate::should_be_ignored_in_block_comment::foo();
-        */
-
-        fn helper() {
-            let _ = crate::geo::lookup();
-            // crate::should_be_ignored_in_comment::foo();
-            let _msg = "crate::should_be_ignored_in_string::bar";
-            let _raw = r##"
-                crate::should_be_ignored_in_raw_string::baz
-            "##;
-        }
-    "###;
-    let imports = parse_crate_imports_from_str(sample);
-    assert_eq!(
-        imports,
-        vec![
-            "catalog".to_string(),
-            "db".to_string(),
-            "geo".to_string(),
-            "organizer".to_string(),
-            "types".to_string(),
-        ]
-    );
 }
 
 #[test]

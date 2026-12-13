@@ -73,10 +73,57 @@ could not decide, so this warning exists to make the difference between
 "no dependency was found" and "no dependency was *found among the bodies
 that could be read*" visible.
 
+### `subsystem_dependency_deny` (`Deny`)
+
+Requires that a subsystem item never calls into a layer it sits below.
+
+The crate is layered: `types` is the shared vocabulary, the subsystems
+(`scanner`, `storage`, `db`, `classifier`, `geo`, …) build on it, `organizer`
+drives them, `catalog` presents them and `cli` runs the lot. A call from a
+lower layer into a higher one creates a cycle, and a cycle between two
+modules cannot be broken by moving a single function: both ends have to be
+untangled first.
+
+The rule is an **edge** rule, not a reachability rule:
+
+* It reads the **direct** callees of every item and reports the call that
+  crosses a forbidden boundary, naming both ends. `scanner` calling `storage`
+  which calls `catalog` is a `storage` → `catalog` violation, not a
+  `scanner` → `catalog` one; the fix belongs at the edge that is actually
+  illegal. This is also what the source-text tests the rule replaces
+  measured, since they compared the `use crate::…` statements of one module.
+* It only reports a boundary the table forbids. `types` is in no forbidden
+  list, because every subsystem is supposed to depend on it.
+* An item outside every known module — a crate-root `fn`, a `main` — belongs
+  to no layer and is never reported, even when it calls a higher layer.
+
+One warning per offending `(item, callee module)` pair, anchored on the
+calling item. The table lives in `deny.rs`:
+
+| Caller | Must not call into |
+|---|---|
+| `burst`, `classifier`, `dataset`, `db`, `detector`, `geo`, `location`, `manifest`, `scanner`, `types`, `update` | `organizer`, `catalog`, `cli` |
+| `storage` | `catalog`, `organizer`, `cli` |
+| `organizer` | `cli` |
+
+A module with no row (`catalog`, `cli`) is placed nowhere in the layer order,
+so nothing it calls out of is reported.
+
+### `subsystem_dependency_deny_incomplete` (`Warn`)
+
+Warns that the `subsystem_dependency_deny` verdict is **incomplete**: the
+rule could not read some caller bodies, so it cannot rule out a forbidden
+edge through them. One warning per crate, naming how many bodies were unread.
+Only the bodies of modules that have a row in the table are counted: an
+unreadable body in a module the rule does not check cannot change the
+verdict.
+
 ### Module identity
 
 A module is identified by the item's **definition path**, never by the span's
-file. `cx.tcx.def_path_str(def_id)` of a local item is the path *within* the
+file. Both rules share the extraction and the name table in `src/modules.rs`,
+so they cannot disagree about which module an item belongs to.
+`cx.tcx.def_path_str(def_id)` of a local item is the path *within* the
 crate — the crate's own name is not part of it — so the module path is the
 definition path without the item's own name, and its first segment names the
 top-level module:
@@ -270,6 +317,14 @@ on purpose, so the constant is the only edge into `scanner`; without that
 split, the direct call edge would fire on its own and the constant edge
 would never be exercised. The intrinsic case has no call at all, so the
 intrinsic operand is the only edge into `scanner`.
+
+The same fixture drives `subsystem_dependency_deny`. `storage::x` calls
+`catalog::y` and fires. `scanner::z` calls `storage::x`, which is allowed
+(`scanner` forbids `catalog`, never `storage`) and which *reaches* `catalog`
+transitively — so it also pins the rule to direct edges, because a
+reachability rule would report it. `root_calls_catalog` makes the same call
+`storage::x` makes as a crate-root item, which belongs to no module and stays
+silent.
 
 The fixture needs `#![feature(core_intrinsics)]` for the `assume` case:
 `core::intrinsics::assume` is an unstable intrinsic, and the

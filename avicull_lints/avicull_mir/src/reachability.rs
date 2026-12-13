@@ -34,6 +34,19 @@ use rustc_middle::mir::{
     Const, NonDivergingIntrinsic, Operand, Rvalue, StatementKind, TerminatorKind,
 };
 
+/// Returns every item of the local crate that owns a MIR body.
+///
+/// This is the root set a whole-crate rule starts from. The filter is
+/// `is_mir_available`, so an item without a body of its own — a required
+/// trait method, for instance — is not offered as a caller: there is nothing
+/// to read and nothing to walk.
+pub fn items_with_bodies(cx: &LateContext<'_>) -> impl Iterator<Item = LocalDefId> {
+    cx.tcx
+        .hir_crate_items(())
+        .definitions()
+        .filter(|def_id| cx.tcx.is_mir_available(def_id.to_def_id()))
+}
+
 /// Returns every item of the local crate that is reachable from `roots`.
 ///
 /// The returned set contains the roots themselves, so a caller can treat it
