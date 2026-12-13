@@ -29,8 +29,9 @@ const TYPES_MODULE: &str = "types";
 /// The comparison is on the module's *name*, not on a path prefix, so
 /// `cli_runtime` is not `cli` and `helpers` is not `help`. Every name here is
 /// also in [`modules::KNOWN_MODULES`], which is what turns an item's
-/// definition path into the name compared below.
-const FORBIDDEN_MODULES: &[&str] = &[
+/// definition path into the name compared below, and `modules.rs` asserts
+/// that agreement.
+pub(crate) const FORBIDDEN_MODULES: &[&str] = &[
     "burst",
     "catalog",
     "classifier",
@@ -195,11 +196,7 @@ fn incomplete_message(unreadable: usize) -> Option<String> {
     if unreadable == 0 {
         return None;
     }
-    let bodies = if unreadable == 1 {
-        "body".to_string()
-    } else {
-        "bodies".to_string()
-    };
+    let bodies: &'static str = if unreadable == 1 { "body" } else { "bodies" };
     Some(format!(
         "`types_is_pure_leaf` could not read {unreadable} MIR {bodies}; \
          its verdict is incomplete"

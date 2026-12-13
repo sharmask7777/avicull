@@ -12,9 +12,11 @@
 //! boundary, naming both ends. An indirect path is not reported: `scanner`
 //! calling `storage` which calls `catalog` is a `storage` → `catalog`
 //! violation, not a `scanner` → `catalog` one, because the fix belongs at the
-//! edge that is actually illegal. That is also what the source-text tests
-//! this rule replaces measured, since they compared the `use crate::…`
-//! statements of one module.
+//! edge that is actually illegal. The retired source-text tests compared
+//! *imports* — the first segment of every `use crate::…` in a module — and a
+//! call is a strict subset of them: a `storage` item that imported `catalog`
+//! only for a type in a signature or a field violated the old test and is not
+//! an edge here.
 
 use rustc_hir::def_id::LocalDefId;
 use rustc_lint::{LateContext, LateLintPass, LintStore};
@@ -52,7 +54,7 @@ declare_lint! {
     /// ```
     pub SUBSYSTEM_DEPENDENCY_DENY,
     Deny,
-    "a subsystem must not depend on the orchestration layer, the presentation layer or the cli"
+    "a module must not call into the layers the subsystem table forbids"
 }
 
 declare_lint! {
@@ -216,11 +218,7 @@ fn incomplete_message(unreadable: usize) -> Option<String> {
     if unreadable == 0 {
         return None;
     }
-    let bodies = if unreadable == 1 {
-        "body".to_string()
-    } else {
-        "bodies".to_string()
-    };
+    let bodies: &'static str = if unreadable == 1 { "body" } else { "bodies" };
     Some(format!(
         "`subsystem_dependency_deny` could not read {unreadable} MIR {bodies}; \
          its verdict is incomplete"

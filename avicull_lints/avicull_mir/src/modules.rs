@@ -88,4 +88,34 @@ mod tests {
         assert_eq!(known_module("helpers"), None);
         assert_eq!(known_module(""), None);
     }
+
+    /// Both rule tables are looked up through [`known_module`]: an item is
+    /// only attributed to a module in [`super::KNOWN_MODULES`], and a callee
+    /// whose module is unknown is dropped. A name that a rule table mentions
+    /// but the module table does not would therefore disable that part of the
+    /// rule silently.
+    #[test]
+    fn every_name_in_a_rule_table_is_a_known_module() {
+        for forbidden in crate::types_is_pure_leaf::FORBIDDEN_MODULES {
+            assert!(
+                known_module(forbidden).is_some(),
+                "`types_is_pure_leaf` forbids `{forbidden}`, which is not in `KNOWN_MODULES`, \
+                 so no item would ever be attributed to it"
+            );
+        }
+        for (caller, forbidden) in crate::deny::DENY {
+            assert!(
+                known_module(caller).is_some(),
+                "`{caller}` has a `deny::DENY` row but is not in `KNOWN_MODULES`, so no item \
+                 would ever be attributed to it"
+            );
+            for callee in *forbidden {
+                assert!(
+                    known_module(callee).is_some(),
+                    "`{caller}` forbids `{callee}`, which is not in `KNOWN_MODULES`, so a call \
+                     into that module would never be reported"
+                );
+            }
+        }
+    }
 }

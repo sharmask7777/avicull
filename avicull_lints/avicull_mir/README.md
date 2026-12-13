@@ -90,8 +90,11 @@ The rule is an **edge** rule, not a reachability rule:
   crosses a forbidden boundary, naming both ends. `scanner` calling `storage`
   which calls `catalog` is a `storage` → `catalog` violation, not a
   `scanner` → `catalog` one; the fix belongs at the edge that is actually
-  illegal. This is also what the source-text tests the rule replaces
-  measured, since they compared the `use crate::…` statements of one module.
+  illegal. The rule compares **calls**, which are a strict subset of the
+  imports the retired source scans compared: those scans took the first
+  segment of every `use crate::…`, so a `storage` item that imported `catalog`
+  for a type alone counted as a dependency. A type-position import produces
+  no MIR edge and is not reported; see "MIR limitations".
 * It only reports a boundary the table forbids. `types` is in no forbidden
   list, because every subsystem is supposed to depend on it.
 * An item outside every known module — a crate-root `fn`, a `main` — belongs
@@ -108,6 +111,12 @@ calling item. The table lives in `deny.rs`:
 
 A module with no row (`catalog`, `cli`) is placed nowhere in the layer order,
 so nothing it calls out of is reported.
+
+The `types` row overlaps `types_is_pure_leaf` on purpose: `types` calling
+`catalog` breaks both rules, so one such call produces two diagnostics. The
+table keeps the row because the union of the two rules is exactly what the
+retired tests asserted, and a table that dropped it would leave the
+subsystem rule's own coverage narrower than the tests it replaces.
 
 ### `subsystem_dependency_deny_incomplete` (`Warn`)
 
@@ -281,9 +290,17 @@ the only actionable information it carries.
 ## MIR limitations
 
 The rule reads the compiler's own lowered MIR, so a few kinds of dependency
-are invisible to it. All three are properties of the lowered MIR, not gaps
+are invisible to it. All four are properties of the lowered MIR, not gaps
 in the traversal:
 
+* **Type-position dependencies.** A `use crate::x::Y` that names a type only
+  in a signature, a struct field, a return type or a `dyn`/generic bound
+  lowers to no call and no const operand, so the rule never sees it. A
+  `storage` item that takes a `catalog::CatalogItem` parameter can depend on
+  `catalog` at the type level and stay clean here. The retired source scans
+  **did** report this: they took the first segment of every `use crate::…`
+  regardless of how the import was used, so the rule is narrower than they
+  were at exactly this margin.
 * **Function pointers.** A call through a `fn(..)` pointer has no callee
   `DefId`: the operand carries a `fn(..)` type rather than a `FnDef`, so the
   callee is not statically known.
@@ -324,7 +341,9 @@ The same fixture drives `subsystem_dependency_deny`. `storage::x` calls
 transitively — so it also pins the rule to direct edges, because a
 reachability rule would report it. `root_calls_catalog` makes the same call
 `storage::x` makes as a crate-root item, which belongs to no module and stays
-silent.
+silent. `storage::nested::w` repeats `storage::x`'s call one module deeper, so
+the fixture also pins nested modules to their top-level module: it fires once,
+as a `storage` → `catalog` edge, not as a `nested` → `catalog` one.
 
 The fixture needs `#![feature(core_intrinsics)]` for the `assume` case:
 `core::intrinsics::assume` is an unstable intrinsic, and the

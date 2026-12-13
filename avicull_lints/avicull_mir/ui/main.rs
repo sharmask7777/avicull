@@ -31,6 +31,9 @@
 //!   transitive traversal would report it.
 //! * `root_calls_catalog` makes the same call `storage::x` makes, from a
 //!   crate-root item, which belongs to no module and must stay silent.
+//! * `storage::nested::w` makes that call again from a nested module, which
+//!   maps to its top-level module, so it must fire once as a `storage` →
+//!   `catalog` edge rather than as a `nested` one.
 
 #![feature(core_intrinsics)]
 #![allow(internal_features)]
@@ -154,6 +157,7 @@ fn main() {
     scanner::scan();
     scanner::z();
     storage::x();
+    storage::nested::w();
     root_calls_catalog();
 }
 
@@ -168,6 +172,15 @@ mod storage {
     /// Must fire: `storage` must not depend on `catalog`.
     pub fn x() {
         crate::catalog::y();
+    }
+
+    /// A nested module belongs to its top-level module, so the call below is
+    /// a `storage` → `catalog` edge and not a `nested` → `catalog` one.
+    pub mod nested {
+        /// Must fire exactly once, as a `storage` → `catalog` violation.
+        pub fn w() {
+            crate::catalog::y();
+        }
     }
 }
 

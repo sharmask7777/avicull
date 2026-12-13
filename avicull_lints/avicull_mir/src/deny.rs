@@ -13,12 +13,15 @@
 //!   subsystems must not depend on the orchestration layer, the presentation
 //!   layer or the CLI.
 //!
-//! Those tests compared *imports*, which is what a direct call out of a module
-//! is: an item that calls into another module names it. The table therefore
-//! belongs to a rule over direct edges, not over transitive reachability, and
-//! it grants nothing the four tests did not require. The direction matters:
-//! `types` is not in any forbidden list, because every subsystem is supposed
-//! to depend on it.
+//! Those tests compared *imports*: their parser took the first segment of
+//! every `use crate::…` in the module. The rule compares *calls*, which are a
+//! strict subset of those imports — an item that calls into another module
+//! names it — so a `storage` item that imports `catalog` only for a type
+//! (`use crate::catalog::CatalogItem;` in a signature, a struct field or a
+//! return type) was a hard failure under the retired scan and produces no
+//! edge here. The table therefore belongs to a rule over direct edges, not
+//! over transitive reachability. The direction matters: `types` is not in any
+//! forbidden list, because every subsystem is supposed to depend on it.
 
 /// The forbidden set shared by every subsystem row: the orchestration layer,
 /// the presentation layer and the CLI.
@@ -56,42 +59,63 @@ pub fn forbidden_for(caller: &str) -> Option<&'static [&'static str]> {
 
 #[cfg(test)]
 mod tests {
-    use super::forbidden_for;
+    use std::collections::BTreeSet;
+
+    use super::{DENY, forbidden_for};
+
+    /// The rows that are not the shared orchestration triple: `storage` spells
+    /// its list out and `organizer` forbids only the CLI.
+    const EXCEPTIONS: [&str; 2] = ["organizer", "storage"];
+
+    fn as_set(modules: &[&'static str]) -> BTreeSet<&'static str> {
+        modules.iter().copied().collect()
+    }
+
+    fn orchestration() -> BTreeSet<&'static str> {
+        BTreeSet::from(["organizer", "catalog", "cli"])
+    }
 
     #[test]
-    fn storage_forbids_presentation_orchestration_and_cli() {
+    fn the_table_holds_exactly_one_row_per_retired_scan_module() {
         assert_eq!(
-            forbidden_for("storage"),
-            Some(["catalog", "organizer", "cli"].as_slice())
+            DENY.len(),
+            13,
+            "the table must hold one row per module the retired scans covered, got {:?}",
+            DENY.iter().map(|(caller, _)| *caller).collect::<Vec<_>>()
+        );
+        let callers: BTreeSet<&str> = DENY.iter().map(|(caller, _)| *caller).collect();
+        assert_eq!(
+            callers.len(),
+            DENY.len(),
+            "two rows for the same caller would make one of them unreachable"
         );
     }
 
     #[test]
-    fn organizer_forbids_only_the_cli() {
-        assert_eq!(forbidden_for("organizer"), Some(["cli"].as_slice()));
+    fn every_row_but_storage_and_organizer_forbids_the_orchestration_triple() {
+        for (caller, forbidden) in DENY {
+            if EXCEPTIONS.contains(caller) {
+                continue;
+            }
+            assert_eq!(
+                as_set(forbidden),
+                orchestration(),
+                "`{caller}` must forbid exactly the orchestration layer, the presentation \
+                 layer and the cli"
+            );
+        }
     }
 
     #[test]
-    fn every_subsystem_forbids_orchestration_presentation_and_cli() {
-        for module in [
-            "burst",
-            "classifier",
-            "dataset",
-            "db",
-            "detector",
-            "geo",
-            "location",
-            "manifest",
-            "scanner",
-            "types",
-            "update",
-        ] {
-            assert_eq!(
-                forbidden_for(module),
-                Some(["organizer", "catalog", "cli"].as_slice()),
-                "`{module}` must forbid the orchestration layer, the presentation layer and the cli"
-            );
-        }
+    fn storage_forbids_presentation_orchestration_and_cli() {
+        let storage = forbidden_for("storage").expect("`storage` must have a row");
+        assert_eq!(as_set(storage), orchestration());
+    }
+
+    #[test]
+    fn organizer_forbids_only_the_cli() {
+        let organizer = forbidden_for("organizer").expect("`organizer` must have a row");
+        assert_eq!(as_set(organizer), BTreeSet::from(["cli"]));
     }
 
     #[test]
@@ -103,7 +127,7 @@ mod tests {
 
     #[test]
     fn no_module_forbids_depending_on_types() {
-        for (caller, forbidden) in super::DENY {
+        for (caller, forbidden) in DENY {
             assert!(
                 !forbidden.contains(&"types"),
                 "`{caller}` must be allowed to depend on `types`, which every subsystem reads"
