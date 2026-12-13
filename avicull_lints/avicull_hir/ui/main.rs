@@ -42,30 +42,6 @@ mod types {
     }
 }
 
-mod scanner {
-    /// Must not fire: `scanner` is an allowed module for sentinel literals.
-    pub fn hierarchy_dir() -> &'static str {
-        "birds_hierarchy"
-    }
-
-    /// Must not fire: `scanner` is an allowed module for sentinel literals.
-    pub fn library_dir() -> &'static str {
-        "vacation.photoslibrary"
-    }
-}
-
-mod location {
-    /// Must not fire: `location` is an allowed module for sentinel literals.
-    pub fn hierarchy_dir() -> &'static str {
-        "birds_hierarchy"
-    }
-
-    /// Must not fire: `location` is an allowed module for sentinel literals.
-    pub fn library_dir() -> &'static str {
-        "vacation.photoslibrary"
-    }
-}
-
 mod organizer {
     /// Must fire: a sentinel literal outside the allowed modules.
     pub fn hierarchy_dir() -> &'static str {
@@ -142,10 +118,6 @@ fn main() {
     });
     let _ = types::DEFAULT_OUTPUT_DIR;
     let _ = types::library_dir();
-    let _ = scanner::hierarchy_dir();
-    let _ = scanner::library_dir();
-    let _ = location::hierarchy_dir();
-    let _ = location::library_dir();
     let _ = organizer::hierarchy_dir();
     let _ = organizer::library_dir();
     let _ = organizer::default_dir();

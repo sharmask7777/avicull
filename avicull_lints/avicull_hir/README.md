@@ -52,13 +52,12 @@ targets.
 ### `sentinel_literal` (`Deny`)
 
 Requires that a sentinel directory name is spelled as a string literal only
-inside `types`, `scanner`, or `location` — the allow table in
-`src/sentinel_literal.rs`. The exact sentinels are `birds_hierarchy`,
-`avicull_catalog_files`, `.avicull`, and `@eaDir`; any literal ending in
-`.photoslibrary` is also a sentinel. Elsewhere the name must be referenced
-through a const owned by an allowed module. Only whole `LitKind::Str` values
-match, so const references and longer strings containing a sentinel as a
-substring stay silent.
+inside `types` — the allow table in `src/sentinel_literal.rs`. The exact
+sentinels are `birds_hierarchy`, `avicull_catalog_files`, `.avicull`, and
+`@eaDir`; any literal ending in `.photoslibrary` is also a sentinel. Elsewhere
+the name must be referenced through a const owned by `types`. Only whole
+`LitKind::Str` values match, so const references and longer strings containing
+a sentinel as a substring stay silent.
 
 ### `is_user_reviewed_contract` (`Deny`)
 

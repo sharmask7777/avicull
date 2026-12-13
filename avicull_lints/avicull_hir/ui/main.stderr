@@ -1,22 +1,22 @@
-error: sentinel `birds_hierarchy` must come from `types`, `scanner`, or `location`
-  --> $DIR/main.rs:72:9
+error: sentinel `birds_hierarchy` must come from the `types` module
+  --> $DIR/main.rs:48:9
    |
 LL |         "birds_hierarchy"
    |         ^^^^^^^^^^^^^^^^^
    |
-   = help: define the sentinel once as a const in an allowed module and reference that const
+   = help: define the sentinel once as a const in the sentinel module and reference that const
    = note: `#[deny(sentinel_literal)]` on by default
 
-error: sentinel `vacation.photoslibrary` must come from `types`, `scanner`, or `location`
-  --> $DIR/main.rs:77:9
+error: sentinel `vacation.photoslibrary` must come from the `types` module
+  --> $DIR/main.rs:53:9
    |
 LL |         "vacation.photoslibrary"
    |         ^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = help: define the sentinel once as a const in an allowed module and reference that const
+   = help: define the sentinel once as a const in the sentinel module and reference that const
 
 error: `BundleDecision::is_user_override` is read outside `types`; use `is_human_reviewed()` or `has_user_override()`
-  --> $DIR/main.rs:96:15
+  --> $DIR/main.rs:72:15
    |
 LL |     i32::from(d.is_user_override)
    |               ^^^^^^^^^^^^^^^^^^

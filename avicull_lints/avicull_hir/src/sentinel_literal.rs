@@ -23,7 +23,7 @@ use crate::scope;
 /// data in its path parser. Attribution is by top-level module, matching
 /// `is_user_reviewed_contract`: the first segment of the owner's definition
 /// path.
-pub const ALLOWED_MODULES: &[&str] = &["types", "scanner", "location"];
+pub const ALLOWED_MODULES: &[&str] = &["types"];
 
 /// Directory sentinel names matched by exact equality.
 const SENTINELS: &[&str] = &[
@@ -40,11 +40,11 @@ const PHOTOS_LIBRARY_SUFFIX: &str = ".photoslibrary";
 declare_lint! {
     /// ### What it does
     /// Requires that a sentinel directory name is spelled as a string
-    /// literal only inside `types`, `scanner`, or `location`. The exact
+    /// literal only inside the sentinel module. The exact
     /// sentinels are `birds_hierarchy`, `avicull_catalog_files`, `.avicull`
     /// and `@eaDir`; any literal ending in `.photoslibrary` is also a
     /// sentinel. Everywhere else the sentinel must be referenced through a
-    /// const owned by an allowed module.
+    /// const owned by `types`.
     ///
     /// Only `LitKind::Str` literals are matched, comparing the whole value:
     /// a const reference is not a literal and stays silent, and a longer
@@ -70,7 +70,7 @@ declare_lint! {
     /// path as expressions.
     pub SENTINEL_LITERAL,
     Deny,
-    "sentinel literal spelled outside `types`, `scanner`, or `location`"
+    "sentinel literal spelled outside the sentinel module"
 }
 
 pub fn register(store: &mut LintStore) {
@@ -106,10 +106,15 @@ impl<'tcx> LateLintPass<'tcx> for SentinelLiteral {
             cx,
             SENTINEL_LITERAL,
             lit.span,
-            format!("sentinel `{value}` must come from `types`, `scanner`, or `location`"),
+            // Built from the table so the diagnostic cannot drift from the
+            // modules the rule actually allows.
+            format!(
+                "sentinel `{value}` must come from the `{}` module",
+                ALLOWED_MODULES.join("` or `")
+            ),
             |diag| {
                 diag.help(
-                    "define the sentinel once as a const in an allowed module \
+                    "define the sentinel once as a const in the sentinel module \
                      and reference that const",
                 );
             },
@@ -118,7 +123,7 @@ impl<'tcx> LateLintPass<'tcx> for SentinelLiteral {
 }
 
 /// Returns `true` when the item that owns the literal is defined in an
-/// allowed module.
+/// sentinel module.
 ///
 /// The module is derived from the owner's definition path, never from the
 /// span's file: a local item's definition path starts with its top-level
@@ -148,10 +153,13 @@ mod tests {
     use super::{ALLOWED_MODULES, is_allowed_module, is_sentinel};
 
     #[test]
-    fn the_allow_table_holds_types_scanner_and_location_only() {
-        assert_eq!(ALLOWED_MODULES, &["types", "scanner", "location"]);
-        for module in ["types", "scanner", "location"] {
-            assert!(is_allowed_module(module), "`{module}` must be allowed");
+    fn only_the_sentinel_module_may_spell_a_sentinel() {
+        assert_eq!(ALLOWED_MODULES, &["types"]);
+        for module in ["scanner", "location", "organizer"] {
+            assert!(
+                !is_allowed_module(module),
+                "`{module}` must not spell a sentinel literal"
+            );
         }
         assert!(
             !is_allowed_module("organizer"),
