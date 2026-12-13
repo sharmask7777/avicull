@@ -128,13 +128,56 @@ The copy step makes every diagnostic change explicit in the diff.
 ## Public API baseline
 
 `ci/lint/public-api/lib.public-api.txt` is the `cargo public-api` rendering of
-the `avicull` library surface, added by a later task. The baseline is
-regenerated deliberately, never as a side effect of a refactor:
+the `avicull` library (lib target) surface — one file, currently 3216 lines.
+The `[[bin]]` target has no surface worth pinning and is not included. The
+baseline gates the public API: a fresh regeneration must be byte-identical
+to the committed file, and any diff fails the gate.
+
+Regenerate only on a deliberate API change, in the same commit as the change,
+never to silence a diff:
 
 ```bash
-cargo public-api --simplified --omit blanket-impls --color never \
+RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -sss \
   > ci/lint/public-api/lib.public-api.txt
 ```
 
-CI diffs the regenerated output against the committed baseline; an intentional
-API change must update the file in the same commit.
+The gate regenerates to a temporary file and diffs against the committed
+baseline (`cargo public-api diff` compares against a published crate version
+or a git range, not a file, so it is not used here):
+
+```bash
+tmp="$(mktemp)"
+RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -sss > "$tmp" \
+  && diff -u ci/lint/public-api/lib.public-api.txt "$tmp"
+```
+
+A non-zero `diff` exit fails the gate. Notes on the flags:
+
+- The nightly is pinned (`nightly-2026-12-12`, set per-invocation above, not
+  exported) for rustdoc JSON stability: `cargo-public-api` consumes rustdoc
+  JSON, whose format changes between nightlies, so the baseline is only
+  reproducible with the pinned toolchain. Two consecutive runs on this
+  nightly are byte-identical.
+- `-sss` is intentional: it omits blanket impls, auto-trait impls and
+  auto-derived impls, so a dependency bump cannot churn an unchanged surface.
+- Function parameter names are not included, so renaming a parameter does
+  not churn the baseline.
+
+There is a single baseline file, so two API-changing PRs conflict by design:
+whoever lands second regenerates and resolves the conflict explicitly. That
+friction is the point — an API change is supposed to be a conscious decision.
+
+## Declared dependency graph
+
+`scripts/assert_crate_module_edges.py` pins the root crate's declared
+*normal* dependencies (dev/build excluded; names only, no versions, so a
+patch bump cannot fail it) against the `FROZEN` set in that script:
+
+```bash
+uv run python scripts/assert_crate_module_edges.py
+```
+
+It prints sorted additions/removals to stderr and exits 1 on any drift.
+Adding or removing a dependency requires updating `FROZEN` in the same
+commit. The lint crates under `avicull_lints/` are a separate workspace and
+are out of scope.
