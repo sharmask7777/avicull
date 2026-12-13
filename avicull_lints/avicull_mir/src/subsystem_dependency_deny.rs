@@ -79,7 +79,7 @@ declare_lint! {
     /// warning: `subsystem_dependency_deny` could not read 1 MIR body; its verdict is incomplete
     /// ```
     pub SUBSYSTEM_DEPENDENCY_DENY_INCOMPLETE,
-    Warn,
+    Deny,
     "`subsystem_dependency_deny` could not read some MIR bodies, so its verdict is incomplete"
 }
 

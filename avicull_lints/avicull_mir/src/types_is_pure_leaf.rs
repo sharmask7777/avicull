@@ -100,7 +100,7 @@ declare_lint! {
     /// warning: `types_is_pure_leaf` could not read 1 MIR body; its verdict is incomplete
     /// ```
     pub TYPES_IS_PURE_LEAF_INCOMPLETE,
-    Warn,
+    Deny,
     "`types_is_pure_leaf` could not read some MIR bodies, so its verdict is incomplete"
 }
 

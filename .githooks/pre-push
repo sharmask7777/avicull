@@ -106,7 +106,9 @@ fi
 
 # 3a. Compiler-grade lints (dylint, module graph, public API diff)
 echo -e "${BOLD}[3a/9] Running compiler-grade lints (dylint, module graph, public API diff)…${NC}"
-DYLINT_TARGET="--lib"
+# `--bins` matters: `src/main.rs` is a separate target, so a `--lib`-only run
+# would never lint it. Word-split deliberately when passed below.
+DYLINT_TARGET="--lib --bins"
 if [ -f avicull_lints/Cargo.toml ] && command -v cargo-dylint >/dev/null 2>&1; then
     # The lint crates are whatever the lint workspace's members are, so a new
     # crate cannot escape the gate by not being named here, including a member
@@ -115,7 +117,8 @@ if [ -f avicull_lints/Cargo.toml ] && command -v cargo-dylint >/dev/null 2>&1; t
         --format-version 1 \
         | python3 -c 'import json,sys,os;m=json.load(sys.stdin);print("\n".join(p["name"]+" "+os.path.dirname(p["manifest_path"]) for p in m["packages"]))')" || exit 1
     printf '%s\n' "$lint_crates" | while read -r lint_crate lint_dir; do
-        cargo dylint --path "$lint_dir" -- "$DYLINT_TARGET" || exit 1
+        # shellcheck disable=SC2086 # DYLINT_TARGET is a deliberate multi-word flag set
+        cargo dylint --path "$lint_dir" -- $DYLINT_TARGET || exit 1
     done || exit 1
     printf '%s\n' "$lint_crates" | while read -r lint_crate lint_dir; do
         (cd avicull_lints && cargo test -p "$lint_crate") || exit 1

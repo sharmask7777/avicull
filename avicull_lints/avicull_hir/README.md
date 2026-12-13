@@ -40,12 +40,15 @@ driver is rebuilt for the pinned nightly on demand and cached under
 Per-task workflow, from the repository root:
 
 ```bash
-cargo dylint list --manifest-path avicull_lints/Cargo.toml --path avicull_lints/avicull_hir
-cargo dylint --manifest-path avicull_lints/Cargo.toml --path avicull_lints/avicull_hir --lib
+cargo dylint list --path avicull_lints/avicull_hir
+cargo dylint --path avicull_lints/avicull_hir -- --lib --bins
 ```
 
-`--lib` is deliberate: lints only inspect the library crate, never test
-targets.
+`--path` names the lint crate; the crate that gets *checked* is the repository
+root, so no `--manifest-path` is passed. `--lib --bins` is deliberate: the
+library and the binary entry point are linted, never test targets. See
+[`ci/lint/README.md`](../../ci/lint/README.md) for the normative commands and
+the snapshot-refresh recipe.
 
 ## Lints
 

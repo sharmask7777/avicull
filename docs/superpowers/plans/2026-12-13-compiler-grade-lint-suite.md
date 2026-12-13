@@ -10,6 +10,11 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-13-compiler-grade-lint-suite-design.md`
 
+
+> **Status: implemented; this plan is a historical record.** The commands below were the intent at
+> authoring time and several were corrected during execution (notably the `cargo public-api` flags,
+> the `cargo dylint` invocation form, and the `dylint`/`rustdoc` install lines). Where this document
+> disagrees with [`ci/lint/README.md`](../../ci/lint/README.md), the README is normative.
 ## Global Constraints
 
 - **`--lib` only.** No dylint invocation may pass `--all-targets`; tests, examples and benches are out of scope.

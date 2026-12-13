@@ -18,9 +18,10 @@ use crate::scope;
 
 /// The top-level modules allowed to spell a sentinel as a literal.
 ///
-/// `types` owns the directory-name consts, `scanner` owns the
-/// directory-skip predicate, and `location` owns the sentinel token list as
-/// data in its path parser. Attribution is by top-level module, matching
+/// `types` owns the directory-name consts, and it is the only place a sentinel
+/// is defined rather than referenced: `scanner`'s skip predicate and
+/// `location`'s noise-token list now reference those consts, so neither needs
+/// an allowance. Attribution is by top-level module, matching
 /// `is_user_reviewed_contract`: the first segment of the owner's definition
 /// path.
 pub const ALLOWED_MODULES: &[&str] = &["types"];

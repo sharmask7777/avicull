@@ -4,6 +4,13 @@
 **Status:** approved (approach C)
 **Related:** commits `01971f2` (modularization + strict guardrails) and `b3aa45c` (validation playbook + parity harness)
 
+> **Status: superseded in places.** This design was approved before the tooling was exercised.
+> Three mechanisms it describes were never built (`fs_mutation_requires_allowlist`, a
+> `workspace.metadata.dylint` library table, and a stage-3a guard on the dylint target), and the
+> `cargo public-api` / `cargo dylint` invocations differ from what shipped. The gate that actually
+> exists is described normatively in [`ci/lint/README.md`](../../ci/lint/README.md); the per-rule
+> limits are in each crate's `README.md`.
+
 ## Intent
 
 Commits `01971f2` and `b3aa45c` encode a large set of architectural rules —

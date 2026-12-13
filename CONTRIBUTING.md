@@ -29,7 +29,7 @@ Every contributor and AI agent must adhere strictly to these core invariants:
 8. **No Agent Meta-Artifacts**:
    Never check in procedural AI planning comments (e.g. `// Step 1: ...`, `// Phase X`). All code comments must instruct the human reader on domain logic, invariants, and algorithms.
 9. **Lint Ownership**:
-   Each rule has exactly one owner: a `src/`-shape rule lives in a dylint lint under `avicull_lints/` (`avicull_hir`, `avicull_mir`, `avicull_ast`), a behavioural rule lives in a Rust test, and a Python/TypeScript rule lives in its own tooling. Do not re-add `str::contains` source-text guards in `tests/` for a rule a dylint owns; the only intentionally text-based exceptions are `test_unsafe_code_allow_attribute_strictly_scoped` and `test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog`. See [`ci/lint/README.md`](ci/lint/README.md).
+   Each rule has exactly one owner: a `src/`-shape rule lives in a dylint lint under `avicull_lints/` (`avicull_hir`, `avicull_mir`, `avicull_ast`), a behavioural rule lives in a Rust test, and a Python/TypeScript rule lives in its own tooling. Do not re-add `str::contains` source-text guards in `tests/` for a rule a dylint owns; text-based guards remain only where no compiler-grade rule can express the invariant: `test_unsafe_code_allow_attribute_strictly_scoped`, `test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog`, `test_guardrail_source_code_view_rendering_never_imports_image_scanners`, and `test_types_module_does_not_use_clap` (an external-crate derive is invisible to a same-crate MIR rule). Do not delete those for being text-based. See [`ci/lint/README.md`](ci/lint/README.md).
 
 ---
 

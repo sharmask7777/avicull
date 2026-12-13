@@ -74,8 +74,10 @@ jobs:
           lint_crates="$(cargo metadata --manifest-path avicull_lints/Cargo.toml --no-deps \
             --format-version 1 \
             | python3 -c 'import json,sys,os;m=json.load(sys.stdin);print("\n".join(p["name"]+" "+os.path.dirname(p["manifest_path"]) for p in m["packages"]))')"
+          # `--bins` matters: `src/main.rs` is a separate target, so a
+          # `--lib`-only run would never lint it.
           printf '%s\n' "$lint_crates" | while read -r crate dir; do
-            cargo dylint --path "$dir" -- --lib
+            cargo dylint --path "$dir" -- --lib --bins
           done
           printf '%s\n' "$lint_crates" | while read -r crate dir; do
             (cd avicull_lints && cargo test -p "$crate")
