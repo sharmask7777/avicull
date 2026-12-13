@@ -72,7 +72,9 @@ def normal_dependency_names(metadata: dict[str, object]) -> frozenset[str]:
 
 def main(argv: list[str]) -> int:
     """Compare declared normal dependencies against ``FROZEN``."""
-    del argv
+    if argv:
+        print(f"unexpected arguments: {' '.join(argv)}", file=sys.stderr)
+        return 2
     completed = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         check=True,

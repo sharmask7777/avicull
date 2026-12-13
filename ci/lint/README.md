@@ -128,7 +128,7 @@ The copy step makes every diagnostic change explicit in the diff.
 ## Public API baseline
 
 `ci/lint/public-api/lib.public-api.txt` is the `cargo public-api` rendering of
-the `avicull` library (lib target) surface — one file, currently 3216 lines.
+the `avicull` library (lib target) surface — one file, currently 5142 lines.
 The `[[bin]]` target has no surface worth pinning and is not included. The
 baseline gates the public API: a fresh regeneration must be byte-identical
 to the committed file, and any diff fails the gate.

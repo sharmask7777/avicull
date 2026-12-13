@@ -51,9 +51,9 @@ byte-matched span rule for a chain-shape rule rustc cannot express, and
   `types.rs:1026` definition, replacement of `"birds_hierarchy"` literals with
   it, one new `#[must_use] pub fn has_user_override(&self) -> bool` on
   `BundleDecision`, and the call-site reading it.
-- No `cargo-semver-checks`. Baseline diffing is private-item aware
-  (`--document-private-items`), which matters because most pub items are
-  consumed only by `tests/test_suite`.
+- No `cargo-semver-checks`. The baseline pins the **public** surface
+  (`cargo public-api -ss`); `cargo-public-api` 0.53.0 has no
+  `--document-private-items`, and private items are not API.
 - No new CI job. The lints ride the existing `lint-and-format` job.
 - No `--all-targets`: lints run over the lib target only, so `tests/`,
   `examples/` and `benches/` never need `#[allow]`.
@@ -343,7 +343,7 @@ the SQL layer.
     `rust-toolchain.toml` in that directory already selects nightly +
     `rustc-dev`, so the `+nightly` is documentation, not a second pin). UI
     tests are `-j1`-safe and are gated on `AVICULL_REQUIRE_LINTS` the same way.
-- Then `cargo public-api --manifest-path Cargo.toml --document-private-items --diff-target ci/lint/public-api/lib.public-api.txt`. A **lib-only** baseline: the `[[bin]]` target (`src/main.rs`) has no pub surface worth pinning, and `cargo public-api` defaults to `--lib` anyway; there is exactly one baseline file.
+- Then regenerate the surface to a temp file and `diff -u` it against `ci/lint/public-api/lib.public-api.txt`: `RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp" && diff -u ci/lint/public-api/lib.public-api.txt "$tmp"`. A **lib-only** baseline: the `[[bin]]` target (`src/main.rs`) has no pub surface worth pinning, and there is exactly one baseline file. `-ss` omits blanket and auto-trait impls (dependency-decided) while keeping auto-derived impls (crate-authored).
 - Then `uv run python scripts/assert_crate_module_edges.py`.
 
 **Formatting and linting of the lint crates themselves.**
@@ -392,9 +392,10 @@ later task guesses.
 
 ### 6. Public API baseline and module-edge assertion
 
-**API baseline.** `cargo public-api --document-private-items` over the lib
-target writes `ci/lint/public-api/lib.public-api.txt` on a clean `main`
-checkout. `--diff-target` fails on any added, removed, or re-signed item. The
+**API baseline.** `RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss`
+over the lib target writes `ci/lint/public-api/lib.public-api.txt` on a clean
+`main` checkout, and a fresh regeneration `diff -u`d against it fails on any
+added, removed, or re-signed item. The
 workflow is **regenerate-and-commit** for a deliberate API change (that is the
 review gate: a reviewer sees the baseline hunk) and **never regenerate** to
 silence an unexpected diff. Because the file is one file, two PRs that both

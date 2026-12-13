@@ -660,12 +660,12 @@ git commit -m "refactor(types): route hierarchy directory literals through DEFAU
 
 - [ ] **Step 1: Generate the baseline**
 
-Run: `cargo public-api --document-private-items > ci/lint/public-api/lib.public-api.txt`
+Run: `RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > ci/lint/public-api/lib.public-api.txt`
 Expected: a non-empty file whose first lines list `pub` items of `avicull`.
 
 - [ ] **Step 2: Verify the diff gate is clean and then detects a change**
 
-Run: `cargo public-api --document-private-items --diff-target ci/lint/public-api/lib.public-api.txt && echo CLEAN` → prints `CLEAN`.
+Run: `RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp" && diff -u ci/lint/public-api/lib.public-api.txt "$tmp" && echo CLEAN` → prints `CLEAN`.
 Then temporarily rename a `pub fn` in `src/types.rs`, run the same command, confirm a non-zero exit and a diff hunk, and revert.
 
 - [ ] **Step 3: Write the failing Python test**
@@ -738,7 +738,8 @@ echo -e "${BOLD}[3a/9] Running compiler-grade lints (dylint, module graph, publi
 if command -v cargo-dylint >/dev/null 2>&1; then
     cargo dylint --manifest-path avicull_lints/Cargo.toml --all -- --lib || exit 1
     cargo +nightly test --manifest-path avicull_lints/Cargo.toml || exit 1
-    cargo public-api --document-private-items --diff-target ci/lint/public-api/lib.public-api.txt || exit 1
+    RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp" || exit 1
+    diff -u ci/lint/public-api/lib.public-api.txt "$tmp" || exit 1
     uv run python scripts/assert_crate_module_edges.py || exit 1
     echo -e "${GREEN}✓ Compiler-grade lints passed.${NC}\n"
 elif [ -n "${AVICULL_REQUIRE_LINTS:-}" ]; then
@@ -794,7 +795,8 @@ In `lint-and-format`, after the clippy step:
         run: |
           cargo dylint --manifest-path avicull_lints/Cargo.toml --all -- --lib
           cargo test --manifest-path avicull_lints/Cargo.toml
-          cargo public-api --document-private-items --diff-target ci/lint/public-api/lib.public-api.txt
+          RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > /tmp/api.txt
+          diff -u ci/lint/public-api/lib.public-api.txt /tmp/api.txt
           python3 scripts/assert_crate_module_edges.py
 ```
 
