@@ -64,7 +64,7 @@ declare_lint! {
 }
 
 pub fn register(store: &mut LintStore) {
-    store.register_lints(&[&WALKDIR_CHAIN]);
+    store.register_lints(&[WALKDIR_CHAIN]);
     store.register_late_lint_pass(Box::new(|_| Box::new(WalkdirChain)));
 }
 
@@ -83,7 +83,7 @@ impl<'tcx> LateLintPass<'tcx> for WalkdirChain {
         }
         span_lint_and_then(
             cx,
-            &WALKDIR_CHAIN,
+            WALKDIR_CHAIN,
             expr.span.source_callsite(),
             "`WalkDir` chain must call `.filter_entry`",
             |diag| {

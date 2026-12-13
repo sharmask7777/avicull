@@ -2,7 +2,9 @@ fn main() {
     let root = std::path::Path::new(".");
 
     // Should fire: the chain never prunes with `.filter_entry`.
-    let entries = walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok);
+    let entries = walkdir::WalkDir::new(root)
+        .into_iter()
+        .filter_map(Result::ok);
     for entry in entries {
         println!("{:?}", entry.path());
     }

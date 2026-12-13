@@ -1,7 +1,7 @@
 error: `WalkDir` chain must call `.filter_entry`
   --> $DIR/main.rs:5:19
    |
-LL |     let entries = walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok);
+LL |     let entries = walkdir::WalkDir::new(root)
    |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
    = help: install a pruning hook with `.filter_entry(...)`; which directories it excludes is up to the predicate
