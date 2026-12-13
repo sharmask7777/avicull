@@ -3,7 +3,6 @@ resolver = "3"
 members = ["avicull_ast", "avicull_hir"]
 
 [workspace.dependencies]
-dylint_internal = "6.6.0"
 dylint_linting = "6.6.0"
 dylint_testing = "6.6.0"
 clippy_utils = { git = "https://github.com/rust-lang/rust-clippy", rev = "76e7e12df56cef14c5a15106c4462afc9a878d2e" }
