@@ -385,6 +385,19 @@ fn test_has_user_override_tracks_the_raw_field() {
 }
 
 #[test]
+fn test_default_output_dir_is_single_source() {
+    assert_eq!(avicull::types::DEFAULT_OUTPUT_DIR, "birds_hierarchy");
+    assert_eq!(
+        RoutingTier::DEFAULT_OUTPUT_DIR,
+        avicull::types::DEFAULT_OUTPUT_DIR
+    );
+    assert_eq!(avicull::types::EA_DIR_METADATA, "@eaDir");
+    assert_eq!(avicull::types::PHOTOS_LIBRARY_SUFFIX, ".photoslibrary");
+    assert_eq!(avicull::types::CATALOG_FILES_DIR, "avicull_catalog_files");
+    assert_eq!(avicull::types::LEGACY_CATALOG_FILES_DIR, ".avicull");
+}
+
+#[test]
 fn test_taxonomy_index_and_mode_from_str() {
     assert!(!canonical_bird_common_names().is_empty());
     assert!(is_known_bird_slug("paisto1"));

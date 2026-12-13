@@ -1,6 +1,8 @@
 //! Path resolution helpers for catalog roots, manifest databases, and relative asset paths.
 
-use crate::types::{OrganizationMode, CATALOG_FILES_DIR, LEGACY_CATALOG_FILES_DIR};
+use crate::types::{
+    OrganizationMode, CATALOG_FILES_DIR, DEFAULT_OUTPUT_DIR, LEGACY_CATALOG_FILES_DIR,
+};
 use std::path::{Path, PathBuf};
 
 /// * `db_path` - Path to manifest.sqlite database file.
@@ -65,10 +67,10 @@ pub fn resolve_manifest_db_path(
     let (hier_unhidden, hier_legacy, inplace_unhidden, inplace_legacy) =
         if let Some(inp) = input_arg {
             (
-                inp.join("birds_hierarchy")
+                inp.join(DEFAULT_OUTPUT_DIR)
                     .join(CATALOG_FILES_DIR)
                     .join("manifest.sqlite"),
-                inp.join("birds_hierarchy")
+                inp.join(DEFAULT_OUTPUT_DIR)
                     .join(LEGACY_CATALOG_FILES_DIR)
                     .join("manifest.sqlite"),
                 inp.join(CATALOG_FILES_DIR).join("manifest.sqlite"),
@@ -76,10 +78,10 @@ pub fn resolve_manifest_db_path(
             )
         } else {
             (
-                PathBuf::from("birds_hierarchy")
+                PathBuf::from(DEFAULT_OUTPUT_DIR)
                     .join(CATALOG_FILES_DIR)
                     .join("manifest.sqlite"),
-                PathBuf::from("birds_hierarchy")
+                PathBuf::from(DEFAULT_OUTPUT_DIR)
                     .join(LEGACY_CATALOG_FILES_DIR)
                     .join("manifest.sqlite"),
                 PathBuf::from(CATALOG_FILES_DIR).join("manifest.sqlite"),

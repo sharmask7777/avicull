@@ -22,6 +22,15 @@ pub const DEFAULT_CATALOG_FILENAME: &str = "catalog.html";
 /// Backward-compatible legacy hidden directory name for catalog manifests.
 pub const LEGACY_CATALOG_FILES_DIR: &str = ".avicull";
 
+/// Default output hierarchy root directory sentinel.
+pub const DEFAULT_OUTPUT_DIR: &str = "birds_hierarchy";
+
+/// Synology NAS metadata directory sentinel.
+pub const EA_DIR_METADATA: &str = "@eaDir";
+
+/// Apple Photos library bundle suffix sentinel.
+pub const PHOTOS_LIBRARY_SUFFIX: &str = ".photoslibrary";
+
 /// Darwin BSD `st_flags` bit marking an unhydrated macOS FileProvider / iCloud Drive dataless placeholder.
 pub const SF_DATALESS: u32 = 0x4000_0000;
 
@@ -1035,7 +1044,7 @@ impl RoutingTier {
     pub const DIR_CORRUPTED: &'static str = "_Corrupted_Images";
 
     /// Default output hierarchy root directory name.
-    pub const DEFAULT_OUTPUT_DIR: &'static str = "birds_hierarchy";
+    pub const DEFAULT_OUTPUT_DIR: &'static str = crate::types::DEFAULT_OUTPUT_DIR;
 
     /// Sentinel species slug for assets where no bird or focal subject was detected.
     pub const SENTINEL_NO_BIRD_DETECTED: &'static str = "_No_Bird_Detected";

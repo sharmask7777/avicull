@@ -23,7 +23,9 @@ use crate::geo::resolve_locations;
 use crate::location::gazetteer::GazetteerEngine;
 use crate::organizer::{clean_run_hardlinks, clean_run_operations, materialize_bundle_hardlinks};
 use crate::scanner::{scan_input_tree_with_skip, validate_volume_and_disjointness};
-use crate::types::{AssetBundle, BundleDecision, OrganizationMode, RoutingTier};
+use crate::types::{
+    AssetBundle, BundleDecision, OrganizationMode, RoutingTier, DEFAULT_OUTPUT_DIR,
+};
 use anyhow::{anyhow, Result};
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -127,7 +129,7 @@ fn run_scan(args: &ScanArgs) -> Result<()> {
     println!("== avicull scan ==");
     let output_dir = match &args.output {
         Some(dir) => Cow::Borrowed(dir.as_path()),
-        None => Cow::Owned(args.input.join("birds_hierarchy")),
+        None => Cow::Owned(args.input.join(DEFAULT_OUTPUT_DIR)),
     };
     validate_volume_and_disjointness(&args.input, &output_dir)?;
     println!("✓ APFS same-volume and path validation succeeded.");
@@ -170,8 +172,8 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
         .io
         .output
         .clone()
-        .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
-        .unwrap_or_else(|| PathBuf::from("birds_hierarchy"));
+        .or_else(|| args.io.input.as_ref().map(|p| p.join(DEFAULT_OUTPUT_DIR)))
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_OUTPUT_DIR));
     let (db_path, db) = open_manifest(
         args.io.db.as_deref(),
         args.io.output.as_deref(),
@@ -436,7 +438,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
         m
     } else if let Ok(Some(m)) = db.get_latest_run_mode() {
         m
-    } else if args.io.output.is_some() || db_path.to_string_lossy().contains("birds_hierarchy") {
+    } else if args.io.output.is_some() || db_path.to_string_lossy().contains(DEFAULT_OUTPUT_DIR) {
         OrganizationMode::HierarchicalHardlinkHierarchy
     } else {
         OrganizationMode::InPlace
@@ -447,7 +449,7 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             .io
             .output
             .clone()
-            .or_else(|| args.io.input.as_ref().map(|p| p.join("birds_hierarchy")))
+            .or_else(|| args.io.input.as_ref().map(|p| p.join(DEFAULT_OUTPUT_DIR)))
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
         OrganizationMode::InPlace | OrganizationMode::InPlaceRename => args
             .io

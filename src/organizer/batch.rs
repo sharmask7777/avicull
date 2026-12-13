@@ -16,7 +16,7 @@ use crate::catalog::{
 use crate::db::ManifestDb;
 use crate::organizer::run_organize;
 use crate::types::OrganizationMode;
-use crate::types::{OrganizeAllConfig, OrganizeConfig};
+use crate::types::{OrganizeAllConfig, OrganizeConfig, DEFAULT_OUTPUT_DIR};
 use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -328,7 +328,7 @@ pub fn run_parent_rollup<'a>(
     let operating_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
         args.output
             .clone()
-            .unwrap_or_else(|| args.input.join("birds_hierarchy"))
+            .unwrap_or_else(|| args.input.join(DEFAULT_OUTPUT_DIR))
     } else {
         args.input.clone()
     };
@@ -436,7 +436,7 @@ pub fn run_parent_rollup<'a>(
         }
 
         let child_op_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
-            child_output.unwrap_or_else(|| child_dir.join("birds_hierarchy"))
+            child_output.unwrap_or_else(|| child_dir.join(DEFAULT_OUTPUT_DIR))
         } else {
             operating_root.clone()
         };
