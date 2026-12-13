@@ -28,6 +28,8 @@ Every contributor and AI agent must adhere strictly to these core invariants:
    Never hardcode specific trip names, photographer personal directories, or ad-hoc regional heuristics. All spatial and regional behavior must be data-driven (e.g. via eBird regional checklists and embedded gazetteers).
 8. **No Agent Meta-Artifacts**:
    Never check in procedural AI planning comments (e.g. `// Step 1: ...`, `// Phase X`). All code comments must instruct the human reader on domain logic, invariants, and algorithms.
+9. **Lint Ownership**:
+   Each rule has exactly one owner: a `src/`-shape rule lives in a dylint lint under `avicull_lints/` (`avicull_hir`, `avicull_mir`, `avicull_ast`), a behavioural rule lives in a Rust test, and a Python/TypeScript rule lives in its own tooling. Do not re-add `str::contains` source-text guards in `tests/` for a rule a dylint owns; the only intentionally text-based exceptions are `test_unsafe_code_allow_attribute_strictly_scoped` and `test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog`. See [`ci/lint/README.md`](ci/lint/README.md).
 
 ---
 
@@ -46,6 +48,11 @@ Every contributor and AI agent must adhere strictly to these core invariants:
   ```bash
   brew install cargo-deny
   # or: cargo install --locked cargo-deny
+  ```
+- **Compiler-Grade Lints** (stage 3a of `./scripts/verify.sh`; the separate `avicull_lints/` workspace builds on the nightly pinned in `avicull_lints/rust-toolchain.toml`, with its components — see [`ci/lint/README.md`](ci/lint/README.md) for the pin and why it exists):
+  ```bash
+  cargo install cargo-dylint dylint-link --version 6.6.0
+  cargo install cargo-public-api --version 0.53.0
   ```
 - **Node.js & Playwright** (for visual catalog tests):
   ```bash
@@ -100,7 +107,7 @@ We follow strict **Test-Driven Development (TDD)**:
 ## 4. Verification & Testing Tiers
 
 ### Fast Verification Pipeline (`scripts/verify.sh`)
-For rapid local checks during development, run the canonical 8-stage verification script:
+For rapid local checks during development, run the canonical 9-stage verification script:
 ```bash
 ./scripts/verify.sh
 ```
@@ -108,11 +115,14 @@ This executes:
 1. `cargo fmt --check`
 2. `cargo check --all-targets`
 3. `cargo clippy --all-targets --all-features -- -D warnings` (including `clippy::cognitive_complexity`)
+3a. Compiler-grade lints (`cargo dylint --path avicull_lints/<crate> -- --lib` for each crate in `avicull_lints/`, UI fixture tests inside `avicull_lints/`, the public-API diff against `ci/lint/public-api/lib.public-api.txt`, and the frozen dependency graph via `scripts/assert_crate_module_edges.py`)
 4. `cargo test --lib --test test_suite --test test_mock_directory_structure_e2e`
 5. Python verification suite (`./scripts/verify_python.sh`: ruff check, ruff format --check, mypy, pytest with $\ge 95\%$ coverage gate)
 6. `cargo deny check`
 7. Playwright E2E UI smoke test (`npm --prefix tests/e2e test -- bird_catalog.spec.ts --project=chromium`)
 8. `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`
+
+Stage 3a is skipped with a warning when `cargo-dylint` is not installed, unless `AVICULL_REQUIRE_LINTS` is set — `.githooks/pre-push` exports `1` and PR CI sets it in the `lint-and-format` job, so a missing tool fails there instead of silently passing. [`ci/lint/README.md`](ci/lint/README.md) is the normative reference for the pinned nightly, the public-API baseline, snapshot refresh, and `DYLINT_LIBRARIES_DIR`.
 
 ### Full Pre-Push Verification Suite (`.githooks/pre-push`)
 Before pushing code or submitting a Pull Request, all verification tiers must pass:
@@ -123,6 +133,7 @@ Before pushing code or submitting a Pull Request, all verification tiers must pa
 | **1** | Formatting | `cargo fmt --check` |
 | **2** | Clippy Linter | `cargo clippy --all-targets --all-features -- -D warnings` |
 | **3** | Unit & Integration Tests (Coverage) | `AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e` |
+| **3a** | Compiler-grade lints | Stage 3a of `./scripts/verify.sh`: `cargo dylint --path avicull_lints/<crate> -- --lib`, UI fixture tests, public-API diff, module graph (`AVICULL_REQUIRE_LINTS=1` is exported by this hook) |
 | **4** | Python Verification & Coverage Gate | `./scripts/verify_python.sh` (ruff, mypy, pytest $\ge 95\%$ coverage) |
 | **5** | Mock Directory Structure E2E | `cargo test --test test_mock_directory_structure_e2e` |
 | **6** | Release Binary E2E (if present) | Tested automatically if binary exists in `dist/` or `target/release/` |
@@ -164,9 +175,10 @@ When submitting a pull request:
 - [ ] Tests added for new functionality or bug fixes.
 - [ ] Code formatted with `cargo fmt`.
 - [ ] No clippy warnings (`cargo clippy --all-targets --all-features -- -D warnings`).
+- [ ] Compiler-grade lints pass (`cargo dylint --path avicull_lints/<crate> -- --lib` for the crate touched; see [`ci/lint/README.md`](ci/lint/README.md)).
 - [ ] Dependency audit passes (`cargo deny check`).
 - [ ] Rustdoc passes without warnings (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`).
-- [ ] Local `./.githooks/pre-push` passes all 8 checks.
+- [ ] Local `./.githooks/pre-push` passes all 9 stages.
 - [ ] Code coverage remains above the blocking gates (Rust lines $\ge 84.1\%$, regions $\ge 78.6\%$, functions $\ge 79.8\%$; Python $\ge 95\%$). Raise the thresholds whenever a change improves coverage.
 - [ ] Clear PR title and description outlining the changes and test evidence.
 
@@ -188,7 +200,7 @@ When submitting a pull request:
 ## 9. Continuous Integration & Creating a Release
 
 ### CI Sanity Checks
-Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-14`), running formatting, Clippy, Rust tests (`cargo test --locked`), Python/gazetteer checks, and `cargo build --release --locked`.
+Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-14`), running formatting, Clippy, the stage 3a compiler-grade lints (`lint-and-format` job, `AVICULL_REQUIRE_LINTS=1`), Rust tests (`cargo test --locked`), Python/gazetteer checks, and `cargo build --release --locked`.
 
 ### Automated Releases on Merge to `main` (Recommended)
 [`.github/workflows/release_on_merge.yml`](.github/workflows/release_on_merge.yml) automatically extracts `version` from `Cargo.toml`, auto-increments the patch version if tag `v${VERSION}` exists, builds on `macos-14`, packages `avicull-v${VERSION}-aarch64-apple-darwin.tar.gz` with its `.sha256`, and publishes a GitHub Release.
