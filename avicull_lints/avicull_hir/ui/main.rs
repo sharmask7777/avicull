@@ -1,9 +1,88 @@
-//! Scenarios exercised by the scope smoke test. A fixture compiled with
-//! `cfg(dylint_lib = "avicull_hir")` must be considered in scope; the
-//! harness itself proves the crate-name path works on `avicull`.
+//! Scenarios exercised by `is_user_reviewed_contract`.
+//!
+//! The fixture holds both sides of the rule in one crate: reads of the raw
+//! `BundleDecision::is_user_override` field outside the `types` module, which
+//! must fire, and every case that must stay silent — the field read inside
+//! `types`, a direct assignment to it, and an assignment reached through a
+//! `&mut` borrow.
+//!
+//! The write cases sit outside `types` on purpose: were they only inside
+//! `types`, the module exemption alone would explain their silence and the
+//! read/write distinction would be untested.
+//!
+//! A type with the same shape but no relation to the fixture's `types` module
+//! guards the attribution: the rule names the type, not the field spelling.
+
+mod types {
+    /// The fixture's stand-in for `avicull::types::BundleDecision`.
+    pub struct BundleDecision {
+        pub is_user_override: bool,
+        pub review_state: u8,
+    }
+
+    impl BundleDecision {
+        /// Must not fire: the accessor is defined in `types`.
+        pub fn has_user_override(&self) -> bool {
+            self.is_user_override
+        }
+
+        /// Must not fire: `types` owns the field, and this is a write.
+        pub fn set_override(&mut self) {
+            self.is_user_override = true;
+        }
+    }
+}
+
+use crate::types::BundleDecision;
+
+/// Must fire: a raw read outside `types`, the shape of the SQLite persistence
+/// path that should call `has_user_override()` instead.
+fn persist(d: &BundleDecision) -> i32 {
+    i32::from(d.is_user_override)
+}
+
+/// Must not fire: the accessor is the sanctioned way to read the flag.
+fn decision(d: &BundleDecision) -> bool {
+    d.has_user_override()
+}
+
+/// Must not fire: the field is the left-hand side of an assignment, so this is
+/// a write and not a read.
+fn reset(d: &mut BundleDecision) {
+    d.is_user_override = false;
+}
+
+/// Must not fire: the assignment reaches the field through a `&mut` borrow, so
+/// this is a write too. The `*&mut` spelling is the only way to put a `&mut`
+/// borrow on the left-hand side of an assignment, which is the shape the rule
+/// has to exempt.
+#[allow(clippy::deref_addrof)]
+fn borrow_then_write(d: &mut BundleDecision) {
+    *&mut d.is_user_override = true;
+}
+
+/// Must not fire: the field belongs to another type with the same field name.
+struct OtherDecision {
+    is_user_override: bool,
+}
+
+fn unrelated(other: &OtherDecision) -> bool {
+    other.is_user_override
+}
 
 fn main() {
-    // No lint is registered yet; this fixture exists to prove the workspace
-    // and harness build. Task 5 replaces it with lint scenarios.
-    println!("scope fixture");
+    let mut d = BundleDecision {
+        is_user_override: false,
+        review_state: 0,
+    };
+    let _ = types::BundleDecision::has_user_override(&d);
+    types::BundleDecision::set_override(&mut d);
+    let _ = persist(&d);
+    let _ = decision(&d);
+    reset(&mut d);
+    borrow_then_write(&mut d);
+    let _ = d.review_state;
+    let _ = unrelated(&OtherDecision {
+        is_user_override: false,
+    });
 }

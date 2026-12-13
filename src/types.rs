@@ -948,6 +948,18 @@ impl BundleDecision {
         self.is_user_override || self.review_state != ReviewState::None
     }
 
+    /// Returns the raw `is_user_override` flag, for persistence paths that store
+    /// the column verbatim.
+    ///
+    /// This is the stored column, not the decision-level predicate: a bundle
+    /// validated by a human without being overridden reads `false` here and
+    /// `true` from [`Self::is_human_reviewed`]. Use that predicate for
+    /// decisions and this accessor only where the column itself is written.
+    #[must_use]
+    pub fn has_user_override(&self) -> bool {
+        self.is_user_override
+    }
+
     /// Returns the primary domain category.
     ///
     /// # Returns

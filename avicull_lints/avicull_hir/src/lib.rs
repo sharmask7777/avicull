@@ -1,23 +1,27 @@
+//! Compiler-driven HIR lints for the `avicull` library crate.
+
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]
 
 extern crate rustc_hir;
 extern crate rustc_lint;
+extern crate rustc_middle;
 extern crate rustc_session;
 
 use rustc_lint::LintStore;
 
+mod is_user_reviewed_contract;
 mod scope;
 
 dylint_linting::dylint_library!();
 
-// Lints are registered into `_lint_store` here via `LintStore::register_lints`
-// or `impl_late_lint!`; the body stays empty until the first lint exists.
 #[unsafe(no_mangle)]
-pub fn register_lints(_session: &rustc_session::Session, _lint_store: &mut LintStore) {}
+pub fn register_lints(_session: &rustc_session::Session, lint_store: &mut LintStore) {
+    is_user_reviewed_contract::register(lint_store);
+}
 
 #[cfg(test)]
 #[test]
 fn ui() {
-    dylint_testing::ui_test(env!("CARGO_PKG_NAME"), "ui");
+    dylint_testing::ui_test_example(env!("CARGO_PKG_NAME"), "main");
 }

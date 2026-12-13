@@ -11,6 +11,10 @@ crate-type = ["cdylib"]
 clippy_utils = { workspace = true }
 dylint_linting = { workspace = true }
 
+[[example]]
+name = "main"
+path = "ui/main.rs"
+
 [dev-dependencies]
 dylint_testing = { workspace = true }
 

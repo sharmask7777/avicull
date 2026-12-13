@@ -356,6 +356,29 @@ fn test_write_file_atomically_and_dataless_primitives() {
 }
 
 #[test]
+fn test_has_user_override_tracks_the_raw_field() {
+    let mut decision = BundleDecision {
+        bundle_id: "test-bundle-123".to_string(),
+        burst_id: None,
+        detection_confidence: 0.9,
+        bbox_xyxy_norm: None,
+        top_predictions: Vec::new(),
+        frame_confidence: 0.9,
+        final_confidence: 0.9,
+        classification: Classification::from_slug("Painted_Stork"),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    assert!(!decision.has_user_override());
+    decision.is_user_override = true;
+    assert!(decision.has_user_override());
+    decision.review_state = ReviewState::HumanValidated;
+    assert!(decision.has_user_override());
+    assert!(decision.is_human_reviewed());
+}
+
+#[test]
 fn test_taxonomy_index_and_mode_from_str() {
     assert!(!canonical_bird_common_names().is_empty());
     assert!(is_known_bird_slug("paisto1"));

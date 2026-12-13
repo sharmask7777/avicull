@@ -169,7 +169,7 @@ impl ManifestDb {
                         routing_tier_str,
                         top5_json,
                         bundle_json,
-                        i32::from(dec.is_user_override),
+                        i32::from(dec.has_user_override()),
                         dec.review_state.as_str(),
                         bundle.relative_path.as_ref().map(|p| p.to_string_lossy().to_string()),
                         was_dataless_val,
