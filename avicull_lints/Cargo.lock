@@ -93,6 +93,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "avicull_mir"
+version = "0.0.1"
+dependencies = [
+ "clippy_utils",
+ "dylint_linting",
+ "dylint_testing",
+]
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

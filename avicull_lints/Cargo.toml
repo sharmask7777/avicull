@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["avicull_ast", "avicull_hir"]
+members = ["avicull_ast", "avicull_hir", "avicull_mir"]
 
 [workspace.dependencies]
 dylint_linting = "6.6.0"

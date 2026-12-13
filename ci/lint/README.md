@@ -74,10 +74,13 @@ From the repository root:
 ```bash
 cargo dylint list --path avicull_lints/avicull_hir
 cargo dylint list --path avicull_lints/avicull_ast
+cargo dylint list --path avicull_lints/avicull_mir
 cargo dylint --path avicull_lints/avicull_hir -- --lib
 cargo dylint --path avicull_lints/avicull_ast -- --lib
+cargo dylint --path avicull_lints/avicull_mir -- --lib
 cd avicull_lints && cargo test -p avicull_hir
 cd avicull_lints && cargo test -p avicull_ast
+cd avicull_lints && cargo test -p avicull_mir
 ```
 
 `--path` points at the lint crate's directory so `cargo-dylint` discovers the
@@ -98,10 +101,11 @@ The actual stderr differed from the expected stderr.
 Actual stderr saved to /var/folders/.../main.stage-id.stderr
 ```
 
-Copy that file over the committed `.stderr` and review the diff. Both lint
-crates have UI fixtures, and each fixture produces its own saved file, so
-refresh every `.stderr` under the crate whose fixture changed — `main.stderr`
-and `for_head.stderr` for `avicull_ast`, `main.stderr` for `avicull_hir`:
+Copy that file over the committed `.stderr` and review the diff. All three
+lint crates have UI fixtures, and each fixture produces its own saved file, so
+refresh every `.stderr` under the crate whose fixture changed —
+`main.stderr` and `for_head.stderr` for `avicull_ast`, `main.stderr` for
+`avicull_hir` and for `avicull_mir`:
 
 ```bash
 cd avicull_lints
@@ -113,6 +117,10 @@ cargo test -p avicull_ast 2>&1 | tail -40
 cp "$TMPDIR"/main.stage-id.stderr avicull_ast/ui/main.stderr
 cp "$TMPDIR"/for_head.stage-id.stderr avicull_ast/ui/for_head.stderr
 cargo test -p avicull_ast
+
+cargo test -p avicull_mir 2>&1 | tail -40
+cp "$TMPDIR"/main.stage-id.stderr avicull_mir/ui/main.stderr
+cargo test -p avicull_mir
 ```
 
 The copy step makes every diagnostic change explicit in the diff.

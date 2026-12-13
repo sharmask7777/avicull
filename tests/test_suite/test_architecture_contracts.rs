@@ -244,38 +244,6 @@ fn parse_crate_imports(file_path: &Path) -> Vec<String> {
 }
 
 #[test]
-fn test_types_module_is_pure_leaf() {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let types_path = manifest_dir.join("src/types.rs");
-    let imports = parse_crate_imports(&types_path);
-
-    // types.rs must never import higher-level subsystem crates
-    let forbidden = [
-        "scanner",
-        "storage",
-        "organizer",
-        "catalog",
-        "db",
-        "geo",
-        "cli",
-    ];
-    for imp in &imports {
-        assert!(
-            !forbidden.contains(&imp.as_str()),
-            "Architecture contract violated: src/types.rs must not depend on '{}'",
-            imp
-        );
-    }
-
-    let raw_types = fs::read_to_string(&types_path).expect("read src/types.rs");
-    let stripped_types = strip_comments_and_strings(&raw_types);
-    assert!(
-        !stripped_types.contains("clap"),
-        "Architecture contract violated: src/types.rs must not import or derive from `clap`"
-    );
-}
-
-#[test]
 fn test_sf_dataless_defined_in_single_source_file() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let src_dir = manifest_dir.join("src");

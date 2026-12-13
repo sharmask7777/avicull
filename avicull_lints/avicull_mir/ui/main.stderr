@@ -1,0 +1,27 @@
+error: `types` must not depend on `scanner`
+  --> $DIR/main.rs:10:5
+   |
+LL |     pub fn calls_scanner() {
+   |     ^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: `types` is the crate's shared vocabulary and must stay a leaf; move the dependency out of `types`
+   = note: `#[deny(types_is_pure_leaf)]` on by default
+
+error: `types` must not depend on `scanner`
+  --> $DIR/main.rs:16:5
+   |
+LL |     pub fn calls_helper() {
+   |     ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: `types` is the crate's shared vocabulary and must stay a leaf; move the dependency out of `types`
+
+error: `types` must not depend on `scanner`
+  --> $DIR/main.rs:33:5
+   |
+LL |     fn helper() {
+   |     ^^^^^^^^^^^
+   |
+   = help: `types` is the crate's shared vocabulary and must stay a leaf; move the dependency out of `types`
+
+error: aborting due to 3 previous errors
+
