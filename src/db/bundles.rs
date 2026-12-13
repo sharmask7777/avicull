@@ -603,7 +603,7 @@ impl ManifestDb {
                         e.insert((dec.clone(), bundle.clone()));
                     }
                     std::collections::hash_map::Entry::Occupied(mut e) => {
-                        if dec.is_user_override && !e.get().0.is_user_override {
+                        if dec.has_user_override() && !e.get().0.has_user_override() {
                             e.insert((dec.clone(), bundle.clone()));
                         }
                     }
@@ -618,7 +618,7 @@ impl ManifestDb {
                     e.insert((dec, bundle));
                 }
                 std::collections::hash_map::Entry::Occupied(mut e) => {
-                    if dec.is_user_override && !e.get().0.is_user_override {
+                    if dec.has_user_override() && !e.get().0.has_user_override() {
                         e.insert((dec, bundle));
                     }
                 }
