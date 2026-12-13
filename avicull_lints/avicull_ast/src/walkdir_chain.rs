@@ -1,0 +1,147 @@
+//! `avicull_walkdir_chain`: a `WalkDir` chain that never calls
+//! `.filter_entry` descends into catalog directories.
+//!
+//! The rule is structural, not textual. The lint anchors on the resolved
+//! `walkdir::WalkDir::new` call and then walks *upward* through the HIR,
+//! following the receiver of every enclosing method call, until it either
+//! finds a `.filter_entry` (the walk is pruned) or runs out of parents (the
+//! walk is not pruned). Multi-line chains, `let` bindings, and inline `for`
+//! heads are all covered by the same traversal, because the traversal follows
+//! the type-checked expression tree rather than the source text.
+
+use clippy_utils::diagnostics::span_lint_and_then;
+use rustc_hir::def::Res;
+use rustc_hir::{Expr, ExprKind, Node};
+use rustc_lint::{LateContext, LateLintPass, LintStore};
+use rustc_session::{declare_lint, impl_lint_pass};
+
+use crate::scope;
+
+/// Resolved definition path of the constructor the lint guards against.
+const WALKDIR_NEW: &str = "walkdir::WalkDir::new";
+
+/// The only `WalkDir` method that prunes descent into a directory.
+const PRUNING_METHOD: &str = "filter_entry";
+
+declare_lint! {
+    /// ### What it does
+    /// Rejects a `WalkDir` chain that never calls `.filter_entry`, so catalog
+    /// directories (`avicull_catalog_files`, `.avicull`, `birds_hierarchy`, …)
+    /// are never descended into.
+    ///
+    /// ### Why is this bad?
+    /// Walking a catalog directory either re-reads the tool's own previews and
+    /// hierarchy hardlinks as if they were source photos, or recurses into a
+    /// nested archive. `filter_entry` is the only pruning hook a `WalkDir`
+    /// offers, and it must appear on the chain that is actually consumed.
+    ///
+    /// ### Example
+    /// ```ignore
+    /// for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {}
+    /// ```
+    /// Use instead:
+    /// ```ignore
+    /// for entry in WalkDir::new(root)
+    ///     .into_iter()
+    ///     .filter_entry(|e| !should_skip_dir(&e.file_name().to_string_lossy()))
+    ///     .filter_map(Result::ok)
+    /// {}
+    /// ```
+    pub WALKDIR_CHAIN,
+    Deny,
+    "`WalkDir` chains that descend into every directory instead of pruning with `filter_entry`"
+}
+
+pub fn register(store: &mut LintStore) {
+    store.register_lints(&[&WALKDIR_CHAIN]);
+    store.register_late_lint_pass(Box::new(|_| Box::new(WalkdirChain)));
+}
+
+#[derive(Default)]
+pub struct WalkdirChain;
+
+impl_lint_pass!(WalkdirChain => [WALKDIR_CHAIN]);
+
+impl<'tcx> LateLintPass<'tcx> for WalkdirChain {
+    fn check_expr(&mut self, cx: &LateContext<'tcx>, expr: &'tcx Expr<'tcx>) {
+        if !scope::in_scope(cx) || !is_walkdir_new(cx, expr) {
+            return;
+        }
+        if chain_is_pruned(cx, expr) {
+            return;
+        }
+        span_lint_and_then(
+            cx,
+            &WALKDIR_CHAIN,
+            expr.span.source_callsite(),
+            "`WalkDir` chain must call `.filter_entry`",
+            |diag| {
+                diag.help(
+                    "prune catalog and archive directories inside \
+                     `.filter_entry(...)` with `crate::scanner::should_skip_dir`",
+                );
+            },
+        );
+    }
+}
+
+/// Resolves `WalkDir::new` through its `DefId`, so a local `fn new`, a
+/// re-export, or a same-named inherent constructor never matches.
+fn is_walkdir_new(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+    let ExprKind::Call(callee, _) = expr.kind else {
+        return false;
+    };
+    let ExprKind::Path(qpath) = callee.kind else {
+        return false;
+    };
+    matches!(
+        cx.qpath_res(&qpath, callee.hir_id),
+        Res::Def(_, def_id) if cx.tcx.def_path_str(def_id) == WALKDIR_NEW
+    )
+}
+
+/// Reports whether the chain that consumes `expr` prunes with
+/// `.filter_entry`.
+///
+/// The walk starts at the `WalkDir::new` call and climbs through the HIR
+/// parents. A parent belongs to the same chain only when the expression the
+/// climb arrived from is that parent's receiver — the receiver of a method
+/// call, or the callee of a plain call. That keeps the traversal inside one
+/// chain and stops it at, say, a `let` binding or a `for` head. If any
+/// climbed node is a method call named `filter_entry`, the chain prunes and
+/// the walk returns `true`.
+fn chain_is_pruned(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
+    let mut current = expr.hir_id;
+    loop {
+        let Node::Expr(parent) = cx.tcx.parent_hir_node(current) else {
+            return false;
+        };
+        match parent.kind {
+            ExprKind::MethodCall(segment, receiver, _, _) => {
+                if segment.ident.name.as_str() == PRUNING_METHOD {
+                    return true;
+                }
+                if receiver.hir_id != current {
+                    return false;
+                }
+            }
+            ExprKind::Call(callee, _) => {
+                if callee.hir_id != current {
+                    return false;
+                }
+                let ExprKind::Path(qpath) = callee.kind else {
+                    return false;
+                };
+                // `filter_entry` is a builder method, never a free function,
+                // so a path callee ends the chain without pruning.
+                if let Res::Def(_, def_id) = cx.qpath_res(&qpath, callee.hir_id)
+                    && cx.tcx.item_name(def_id).as_str() == PRUNING_METHOD
+                {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+        current = parent.hir_id;
+    }
+}

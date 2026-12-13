@@ -72,31 +72,42 @@ libraries are linked.
 From the repository root:
 
 ```bash
-cargo dylint list --manifest-path avicull_lints/Cargo.toml --path avicull_lints/avicull_hir
-cargo dylint --manifest-path avicull_lints/Cargo.toml --path avicull_lints/avicull_hir --lib
+cargo dylint list --path avicull_lints/avicull_hir
+cargo dylint list --path avicull_lints/avicull_ast
+cargo dylint --path avicull_lints/avicull_hir -- --lib
+cargo dylint --path avicull_lints/avicull_ast -- --lib
 cd avicull_lints && cargo test -p avicull_hir
+cd avicull_lints && cargo test -p avicull_ast
 ```
+
+`--path` points at the lint crate's directory so `cargo-dylint` discovers the
+library; the crate that gets *checked* is the repository root, so no
+`--manifest-path` is given. Passing `--manifest-path avicull_lints/Cargo.toml`
+instead makes `cargo-dylint` check the lint workspace itself, not `src/`.
 
 ## Snapshot refresh
 
-UI fixtures in `avicull_lints/avicull_hir/ui/` are compared byte-for-byte
-against their `.stderr` files. There is no `--bless` flag: the libtest
-harness rejects extra arguments and `dylint_testing` hard-codes
-`bless: false`. When a test fails, the harness prints the actual `stderr` below
-`---- [ui] ui/<fixture>.rs stdout ----` and the compiler writes the extended
-view to `avicull_lints/target/debug/build/avicull_hir-*/out/ui/<fixture>.stderr`.
+UI fixtures under `avicull_lints/*/ui/` are compared byte-for-byte against
+their `.stderr` files. There is no `--bless` flag: the libtest harness
+rejects extra arguments and `dylint_testing` hard-codes `bless: false`. When a
+test fails, the harness prints the actual `stderr` below
+`---- [ui] ui/<fixture>.rs stdout ----` and names the file it wrote:
+
+```
+The actual stderr differed from the expected stderr.
+Actual stderr saved to /var/folders/.../main.stage-id.stderr
+```
+
 Copy that file over the committed `.stderr` and review the diff:
 
 ```bash
 cd avicull_lints
 cargo test -p avicull_hir 2>&1 | tail -40
-cp target/debug/build/avicull_hir-*/out/ui/main.stderr avicull_hir/ui/main.stderr
+cp "$TMPDIR"/main.stage-id.stderr avicull_hir/ui/main.stderr
 cargo test -p avicull_hir
 ```
 
-The copy step makes every diagnostic change explicit in the diff. The current
-fixture (`ui/main.rs`) has no lint registered yet, so its expected stderr is
-empty; Task 5 replaces it with lint scenarios.
+The copy step makes every diagnostic change explicit in the diff.
 
 ## Public API baseline
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["avicull_hir"]
+members = ["avicull_ast", "avicull_hir"]
 
 [workspace.dependencies]
 dylint_internal = "6.6.0"

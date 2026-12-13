@@ -1,0 +1,31 @@
+[package]
+name = "avicull_ast"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clippy_utils = { workspace = true }
+dylint_internal = { workspace = true }
+dylint_linting = { workspace = true }
+
+[[example]]
+name = "main"
+path = "ui/main.rs"
+
+[[example]]
+name = "for_head"
+path = "ui/for_head.rs"
+
+[dev-dependencies]
+dylint_testing = { workspace = true, features = ["deny_warnings"] }
+walkdir = "2.5"
+
+[lints]
+workspace = true
+
+[package.metadata.rust-analyzer]
+rustc_private = true
