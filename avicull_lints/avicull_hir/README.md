@@ -18,11 +18,8 @@ types (`GenericArgsRef` → `GenericArgs`), removed `ConstExt` and the
 `box_patterns` feature — `clippy_utils` 0.1.99 no longer compiles against them.
 Every later task uses this toolchain; do not bump it in isolation.
 
-`clippy_utils` is pinned by git revision rather than by version:
-publishing the mirror lags the tagged Rust release, so `clippy_utils = "0.1.99"`
-would resolve to a newer crate. The same applies to `filetime`, which is
-pinned to `0.2.29` in `Cargo.lock` because `0.2.30` uses `fs::set_times`
-before that API stabilised.
+`clippy_utils` is pinned by git revision and `filetime` to `0.2.29`; see
+[`ci/lint/README.md`](../../ci/lint/README.md) § *Pinned nightly* for why.
 
 `.cargo/config.toml` pins `RUSTUP_TOOLCHAIN` to the same nightly. `rustup`
 does not export the selected channel to child processes, and the

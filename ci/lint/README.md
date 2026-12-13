@@ -39,6 +39,11 @@ Two guardrails keep the pin honest:
 
 Bumping the nightly means re-checking the `clippy_utils` revision in
 `avicull_lints/Cargo.toml` and re-running both commands in *Verification*.
+The nightly string is also written literally in two files that must move
+together: `avicull_lints/rust-toolchain.toml` and the `RUSTUP_TOOLCHAIN`
+entry in `avicull_lints/.cargo/config.toml`. TOML cannot reference the other
+file, so bumping only one builds against the wrong compiler without failing
+loudly.
 
 ## Tooling install
 
