@@ -21,10 +21,10 @@ Every later task uses this toolchain; do not bump it in isolation.
 `clippy_utils` is pinned by git revision and `filetime` to `0.2.29`; see
 [`ci/lint/README.md`](../../ci/lint/README.md) § *Pinned nightly* for why.
 
-`.cargo/config.toml` pins `RUSTUP_TOOLCHAIN` to the same nightly. `rustup`
-does not export the selected channel to child processes, and the
-`dylint_testing` harness reads `env!("RUSTUP_TOOLCHAIN")` at compile time to
-locate the driver.
+The channel is selected by `rust-toolchain.toml` alone. `dylint_testing` reads
+`env!("RUSTUP_TOOLCHAIN")` at compile time to locate its driver, so an exported
+`RUSTUP_TOOLCHAIN` from a different channel overrides the file and breaks the
+harness; `.cargo/config.toml` documents why it cannot pin the variable itself.
 
 ## Setup
 

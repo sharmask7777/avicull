@@ -37,13 +37,10 @@ Two guardrails keep the pin honest:
 - `filetime` is pinned to `0.2.29` in `avicull_lints/Cargo.lock`; `0.2.30`
   uses `fs::set_times`, which is unstable on this nightly.
 
-Bumping the nightly means re-checking the `clippy_utils` revision in
-`avicull_lints/Cargo.toml` and re-running both commands in *Verification*.
-The nightly string is also written literally in two files that must move
-together: `avicull_lints/rust-toolchain.toml` and the `RUSTUP_TOOLCHAIN`
-entry in `avicull_lints/.cargo/config.toml`. TOML cannot reference the other
-file, so bumping only one builds against the wrong compiler without failing
-loudly.
+Bumping the nightly means editing `avicull_lints/rust-toolchain.toml`
+(the single channel pin), updating the `clippy_utils` revision in
+`avicull_lints/Cargo.toml` if the new compiler moved `rustc_middle` types, and
+re-running both commands in *Verification*.
 
 ## Tooling install
 
@@ -57,12 +54,12 @@ libraries are linked.
 
 ## Environment
 
-- `RUSTUP_TOOLCHAIN=nightly-2026-08-10` is set in
-  `avicull_lints/.cargo/config.toml`. `rustup` does not export the selected
-  channel to child processes, and `dylint_testing` bakes
-  `env!("RUSTUP_TOOLCHAIN")` at compile time to find the driver. Without it,
-  `cargo test -p avicull_hir` fails to locate the driver or rebuilds one for
-  `stable`.
+- The channel comes from `avicull_lints/rust-toolchain.toml`. `dylint_testing`
+  bakes `env!("RUSTUP_TOOLCHAIN")` at compile time to locate its driver, so a
+  *different* rustup channel exported in the shell overrides the file and
+  breaks the harness. Do not set `RUSTUP_TOOLCHAIN` in your shell while
+  working here; `.cargo/config.toml` cannot pin it (`[env]` rejects the
+  reserved name and `[build.env]` is not a Cargo key).
 - `DYLINT_LIBRARIES_DIR` (default `<target dir>/dylint/libraries`) is an
   absolute path where dylint builds lint libraries, one subdirectory per
   `<package>-<hash>`. Point it at a shared location (for example
