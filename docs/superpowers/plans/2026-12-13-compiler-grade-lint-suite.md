@@ -513,7 +513,7 @@ Expected: FAIL (no diagnostic).
 
 - [ ] **Step 8: Implement `is_user_reviewed_contract.rs`**
 
-`check_field`: if not `in_scope`, return. Resolve the field's `DefId`; if its parent is not the type named `BundleDecision`, return. Read the enclosing item's module (`cx.tcx.def_path_str`), and skip when it is `types`. Skip assignments (`cx.tcx.hir_node(parent).kind` is `ExprKind::Assign` with the field as lhs, or the parent is `ExprKind::AddrOf(Mutability::Mut)` inside such an assignment). Emit the warning with the fix suggestion text from Interfaces.
+`check_expr`: if not `in_scope`, return. Match a field expression whose name is `is_user_override` and whose base type is `BundleDecision`, then skip it when `is_write` (a place assigned directly or through `&mut`/`*`) says it is a write. The pinned nightly has no `check_field`/field-`DefId` API, so the match is name-plus-type based. Read the enclosing item's module (`cx.tcx.def_path_str`), and skip when it is `types`. Skip assignments (`cx.tcx.hir_node(parent).kind` is `ExprKind::Assign` with the field as lhs, or the parent is `ExprKind::AddrOf(Mutability::Mut)` inside such an assignment). Emit the warning with the fix suggestion text from Interfaces.
 
 - [ ] **Step 9: Generate the snapshot and prove it is not blind**
 

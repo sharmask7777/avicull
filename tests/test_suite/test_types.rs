@@ -376,6 +376,12 @@ fn test_has_user_override_tracks_the_raw_field() {
     decision.review_state = ReviewState::HumanValidated;
     assert!(decision.has_user_override());
     assert!(decision.is_human_reviewed());
+    // The two predicates must stay distinguishable: a validated bundle is
+    // human-reviewed but carries no override flag, so persisting a decision
+    // must read the raw flag rather than the wider predicate.
+    decision.is_user_override = false;
+    assert!(!decision.has_user_override());
+    assert!(decision.is_human_reviewed());
 }
 
 #[test]

@@ -5,8 +5,6 @@
 //! - `src/types.rs` must not import or derive from `clap` — CLI concerns belong in
 //!   `cli.rs`.
 //! - The `SF_DATALESS` constant and its magic literal must be defined in exactly one file.
-//! - `src/organizer/` must ask `BundleDecision::is_human_reviewed()` instead of reading
-//!   `.is_user_override` directly.
 //! - `#[allow(unsafe_code)]` must stay scoped to the audited macOS FFI.
 //!
 //! The layering contracts that are a statement about the dependency graph —

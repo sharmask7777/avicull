@@ -22,7 +22,9 @@ use rustc_session::{declare_lint, impl_lint_pass};
 
 use crate::scope;
 
-/// The module that defines the field, and the only module allowed to read it.
+/// The top-level module that owns the field, and the only one allowed to read
+/// it. A nested module of the same name (`organizer::types`) is a different
+/// module and gets no exemption.
 const TYPES_MODULE: &str = "types";
 
 /// The type that owns the field.
@@ -58,6 +60,14 @@ declare_lint! {
     ///     i32::from(dec.is_user_override) // use `dec.has_user_override()`
     /// }
     /// ```
+    ///
+    /// ### Known problems
+    /// A struct-pattern destructure
+    /// (`let BundleDecision { is_user_override, .. } = d`) binds the field
+    /// without naming it through a place expression, so it is not reported.
+    /// A read behind a smart pointer (`Box`/`Arc`/`Rc`) is not peeled either.
+    /// No such site exists in `src/` today, and the retired source-text scan
+    /// had the same blind spots.
     pub IS_USER_REVIEWED_CONTRACT,
     Deny,
     "`BundleDecision::is_user_override` is read outside `types`"
@@ -132,7 +142,10 @@ fn is_write(cx: &LateContext<'_>, field: HirId) -> bool {
             return false;
         };
         match parent.kind {
-            ExprKind::Assign(lhs, _, _) | ExprKind::AssignOp(_, lhs, _) => {
+            // `AssignOp` (`d.flag |= other`) consumes its left operand before
+            // storing, so it is a read as well as a write; only plain
+            // assignments are exempt.
+            ExprKind::Assign(lhs, _, _) => {
                 return lhs.hir_id == place;
             }
             ExprKind::AddrOf(BorrowKind::Ref, Mutability::Mut, inner)

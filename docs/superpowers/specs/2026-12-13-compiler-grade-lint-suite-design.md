@@ -118,7 +118,8 @@ byte-matched span rule for a chain-shape rule rustc cannot express, and
 4. **`is_user_override` is only reachable via HIR typing.**
    `src/db/bundles.rs:172` (`i32::from(dec.is_user_override)`) and
    `src/types.rs:948` are real field reads; 25 further textual hits are SQL
-   string literals. A HIR `check_field` on `DefId` separates them exactly.
+   string literals. A HIR place-expression check over the adjusted base type separates
+them exactly (the pinned nightly has no `check_field`/field-`DefId` API).
 5. **Some old checks are not source-text matchers at all.**
    `test_guardrail_reclassify_mode_default_is_fast` compares two enum values
    and stays. The `catalog::template` "no `image::open`" check *is* a text
@@ -142,9 +143,9 @@ avicull_lints/
 │   ├── Cargo.toml                # crate-type = ["cdylib"]
 │   ├── .dylint.toml              # sentinel_literal allow table
 │   ├── README.md                 # each lint: what / why / example / known problems
-│   ├── src/lib.rs                # register_lints! { fs_mutation_requires_allowlist, is_human_reviewed_contract, sentinel_literal }
+│   ├── src/lib.rs                # register_lints! { fs_mutation_requires_allowlist, is_user_reviewed_contract, sentinel_literal }
 │   ├── src/fs_mutation_requires_allowlist.rs
-│   ├── src/is_human_reviewed_contract.rs
+│   ├── src/is_user_reviewed_contract.rs
 │   ├── src/sentinel_literal.rs
 │   ├── src/scope.rs              # crate_name guard + cfg(test) ancestor check, shared
 │   └── ui/                       # ui/main.rs + ui/main.stderr (+ main.fixed)
@@ -220,7 +221,7 @@ is the exception: it fires everywhere, since a test that walks with
 | Lint | Tier | Behaviour | Replaces |
 |---|---|---|---|
 | `fs_mutation_requires_allowlist` | HIR | Calls resolving to `std::fs::{rename, remove_file, remove_dir, remove_dir_all, create_dir, create_dir_all, write, hard_link, copy, set_permissions}` are denied outside `src/{organizer,catalog,db,storage,dataset,types}/**`; `update.rs`, `cli_runtime.rs`, `classifier/`, `main.rs` denied outright. Deletion additionally denied under `organizer/engine.rs`. An `image::open` call under `catalog/template/` is denied (the view-rendering zero-image-I/O contract). `src/types.rs` is a *provider* (everyone calls `write_file_atomically`), hence in the allow set. | nothing (new: `src/` only) |
-| `is_human_reviewed_contract` | HIR | `check_field` on `BundleDecision.is_user_override`: a *read* outside `src/types.rs` fires; assignment (`lhs of =`, `&mut` receiver) passes. Suggestion for the boolean purpose is `BundleDecision::is_human_reviewed()`; for the SQL-persist purpose it is `has_user_override()` (see "The `is_user_override` field split" below). | `test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override` (`test_architecture_contracts.rs:483`), widened from `src/organizer/` to all of `src/` |
+| `is_user_reviewed_contract` | HIR | `check_expr` on a `BundleDecision.is_user_override` place expression: a *read* outside `src/types.rs` fires; assignment (`lhs of =`, `&mut` receiver) passes. Suggestion for the boolean purpose is `BundleDecision::is_human_reviewed()`; for the SQL-persist purpose it is `has_user_override()` (see "The `is_user_override` field split" below). | `test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override` (`test_architecture_contracts.rs:483`), widened from `src/organizer/` to all of `src/` |
 | `sentinel_literal` | HIR | `LitKind::Str` equal to `birds_hierarchy` or `avicull_catalog_files` outside `src/types.rs`; `@eaDir` or `*.photoslibrary` outside `src/scanner.rs`; `.avicull` outside `src/types.rs`/`src/location/path_parser.rs`. Const references never fire (they are not literals). | nothing (new: closes the 11 literal sites the recon found) |
 | `types_is_pure_leaf` | MIR | From each reachable `LocalDefId` whose module path starts with `types` (covers both `src/types.rs` and a later `src/types/` split), no same-crate MIR edge reaches a `LocalDefId` under `src/{scanner,storage,organizer,catalog,db,geo,cli,classifier,detector,location,burst,manifest,dataset,update}`. | `test_types_module_is_pure_leaf` (`test_architecture_contracts.rs:247`) |
 | `subsystem_dependency_deny` | MIR | Intra-crate call edges filtered by a **deny table** (`const DENY: &[(&str, &[&str])]` = caller module prefix → forbidden callee module prefixes), encoding: `storage` → nothing of `{catalog, organizer, cli}`; `classifier\|burst\|geo\|db\|scanner` → nothing of `catalog`; `organizer` → nothing of `cli`; `{types, db, geo, …, location}` → nothing of `{organizer, catalog, cli}`. The diagnostic names caller module, callee module, and the calling `fn`. | `test_storage_does_not_depend_on_catalog_or_cli`, `test_classification_and_burst_and_scanner_do_not_depend_on_catalog`, `test_organizer_does_not_depend_on_cli`, `test_subsystems_do_not_depend_on_orchestration_or_cli` (`test_architecture_contracts.rs:329,363,399,429`) |
@@ -236,7 +237,7 @@ is the exception: it fires everywhere, since a test that walks with
 | `test_classification_and_burst_and_scanner_do_not_depend_on_catalog` | `:363` | `subsystem_dependency_deny` |
 | `test_organizer_does_not_depend_on_cli` | `:399` | `subsystem_dependency_deny` |
 | `test_subsystems_do_not_depend_on_orchestration_or_cli` | `:429` | `subsystem_dependency_deny` |
-| `test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override` | `:483` | `is_human_reviewed_contract` |
+| `test_organizer_uses_is_human_reviewed_instead_of_raw_is_user_override` | `:483` | `is_user_reviewed_contract` |
 | `test_parse_crate_imports_handles_multiline_and_inline_paths` + `parse_crate_imports*` helpers | `:515` | dead once the four tests above go |
 | `test_every_walkdir_in_src_filters_with_should_skip_dir` | `:552` | `walkdir_chain` |
 | `test_guardrail_directory_walkers_never_omit_catalog_dirs` (walkdir half; `Instant` half stays) | `test_static_architecture_guardrails.rs:27` | `walkdir_chain` |
