@@ -92,6 +92,10 @@ cp target/debug/build/avicull_hir-*/out/ui/main.stderr avicull_hir/ui/main.stder
 cargo test -p avicull_hir
 ```
 
+The copy step makes every diagnostic change explicit in the diff. The current
+fixture (`ui/main.rs`) has no lint registered yet, so its expected stderr is
+empty; Task 5 replaces it with lint scenarios.
+
 ## Public API baseline
 
 `ci/lint/public-api/lib.public-api.txt` is the `cargo public-api` rendering of

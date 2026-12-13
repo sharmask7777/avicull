@@ -8,6 +8,8 @@ use rustc_hir::def_id::LOCAL_CRATE;
 use rustc_lint::LateContext;
 
 /// Returns `true` when the crate being linted is `avicull` or this crate's UI fixture.
+// Lints are added by later tasks; until then the helper has no caller.
+#[allow(dead_code)]
 pub fn in_scope(cx: &LateContext<'_>) -> bool {
     cx.tcx.crate_name(LOCAL_CRATE).as_str() == "avicull" || cfg!(dylint_lib = "avicull_hir")
 }
