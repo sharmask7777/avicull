@@ -44,7 +44,10 @@ jobs:
       - name: Install dylint and cargo-public-api
         uses: taiki-e/install-action@v2
         with:
-          tool: dylint,cargo-public-api
+          # `dylint` is a library-only crate; the binaries are `cargo-dylint`
+          # and `dylint-link`, and `cargo dylint` cannot link a lint without
+          # the latter on PATH.
+          tool: cargo-dylint,dylint-link,cargo-public-api
 
       - name: Rust Cache (dylint)
         uses: Swatinem/rust-cache@v2
@@ -53,22 +56,34 @@ jobs:
 
       - name: Install lint workspace toolchain
         run: |
-          rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' avicull_lints/rust-toolchain.toml)" --component rustc-dev,llvm-tools,rustfmt,clippy
-          rustup toolchain install nightly-2026-12-12 --component rustdoc
+          channel="$(sed -En 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' avicull_lints/rust-toolchain.toml)"
+          [ -n "$channel" ] || { echo "no channel in avicull_lints/rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --component rustc-dev,llvm-tools,rustfmt,clippy
+          # `cargo-public-api` consumes rustdoc JSON; the channel below is the
+          # one its output is deterministic on. rustdoc itself ships inside
+          # the `rustc` component, so there is nothing extra to install.
+          rustup toolchain install nightly-2026-12-12
 
       - name: Compiler-grade lints
         env:
           AVICULL_REQUIRE_LINTS: "1"
         run: |
           (cd avicull_lints && cargo fmt --check && cargo clippy --workspace -- -D warnings)
-          cargo dylint --path avicull_lints/avicull_hir -- --lib
-          cargo dylint --path avicull_lints/avicull_mir -- --lib
-          cargo dylint --path avicull_lints/avicull_ast -- --lib
-          (cd avicull_lints && cargo test -p avicull_hir && cargo test -p avicull_mir && cargo test -p avicull_ast)
+          # The lint crates are whatever the lint workspace lists, so a new
+          # crate cannot escape the gate by not being named here.
+          for manifest in avicull_lints/*/Cargo.toml; do
+            cargo dylint --path "$(dirname "$manifest")" -- --lib
+          done
+          for manifest in avicull_lints/*/Cargo.toml; do
+            crate="$(basename "$(dirname "$manifest")")"
+            (cd avicull_lints && cargo test -p "$crate")
+          done
           tmp="$(mktemp)"
           RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp"
           diff -u ci/lint/public-api/lib.public-api.txt "$tmp"
           rm -f "$tmp"
+          # The assertion script is stdlib-only, so plain python3 avoids
+          # pulling a uv environment into this job.
           python3 scripts/assert_crate_module_edges.py
 
       - name: Install cargo-deny

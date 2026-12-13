@@ -107,14 +107,19 @@ fi
 # 3a. Compiler-grade lints (dylint, module graph, public API diff)
 echo -e "${BOLD}[3a/9] Running compiler-grade lints (dylint, module graph, public API diff)…${NC}"
 DYLINT_TARGET="--lib"
-if command -v cargo-dylint >/dev/null 2>&1; then
-    cargo dylint --path avicull_lints/avicull_hir -- "$DYLINT_TARGET" || exit 1
-    cargo dylint --path avicull_lints/avicull_mir -- "$DYLINT_TARGET" || exit 1
-    cargo dylint --path avicull_lints/avicull_ast -- "$DYLINT_TARGET" || exit 1
-    if ! (cd avicull_lints && cargo test -p avicull_hir && cargo test -p avicull_mir && cargo test -p avicull_ast); then
-        echo -e "${RED}✗ avicull_lints UI tests failed.${NC}\n"
-        exit 1
-    fi
+if [ -f avicull_lints/Cargo.toml ] && command -v cargo-dylint >/dev/null 2>&1; then
+    # The lint crates are whatever the lint workspace lists, so a new crate
+    # cannot escape the gate by not being named here.
+    for lint_manifest in avicull_lints/*/Cargo.toml; do
+        cargo dylint --path "$(dirname "$lint_manifest")" -- "$DYLINT_TARGET" || exit 1
+    done
+    for lint_manifest in avicull_lints/*/Cargo.toml; do
+        lint_crate="$(basename "$(dirname "$lint_manifest")")"
+        if ! (cd avicull_lints && cargo test -p "$lint_crate"); then
+            echo -e "${RED}✗ avicull_lints UI tests failed for '${lint_crate}'.${NC}\n"
+            exit 1
+        fi
+    done
     public_api_tmp="$(mktemp)"
     if ! RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$public_api_tmp"; then
         echo -e "${RED}✗ cargo public-api failed to generate the public API surface.${NC}\n"
@@ -129,6 +134,8 @@ if command -v cargo-dylint >/dev/null 2>&1; then
     rm -f "$public_api_tmp"
     uv run python scripts/assert_crate_module_edges.py || exit 1
     echo -e "${GREEN}✓ Compiler-grade lints passed.${NC}\n"
+elif [ ! -f avicull_lints/Cargo.toml ]; then
+    echo -e "${YELLOW}⚠ avicull_lints/ not present; compiler-grade lints skipped.${NC}\n"
 elif [ -n "${AVICULL_REQUIRE_LINTS:-}" ]; then
     echo -e "${RED}✗ cargo-dylint is required (AVICULL_REQUIRE_LINTS set).${NC}"
     echo -e "${RED}  Install via: cargo install cargo-dylint dylint-link --version 6.6.0${NC}\n"
