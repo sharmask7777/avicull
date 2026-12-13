@@ -3,7 +3,8 @@
 //! The traversal answers one question: starting from a set of root items,
 //! which other items of the same crate can the compiler's own control flow
 //! reach? It walks the lowered MIR of every visited body and follows the
-//! callees of `Call` terminators whose target is a local definition.
+//! callees of `Call` terminators whose target is a local definition, as
+//! well as the local constants that the body reads as plain values.
 //!
 //! Two properties make the traversal useful for architecture rules:
 //!
@@ -28,7 +29,7 @@
 use rustc_data_structures::fx::FxHashSet;
 use rustc_hir::def_id::LocalDefId;
 use rustc_lint::LateContext;
-use rustc_middle::mir::TerminatorKind;
+use rustc_middle::mir::{Const, Operand, Rvalue, StatementKind, TerminatorKind};
 
 /// Returns every item of the local crate that is reachable from `roots`.
 ///
@@ -115,7 +116,8 @@ pub fn direct_callees(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<Vec<Lo
         // recoverable: `mir_for_ctfe` memoizes a readable copy of it.
         return const_init_callees(cx, def_id);
     }
-    Some(callees_in(&body.borrow()))
+    let body = body.borrow();
+    Some(callees_in(&body))
 }
 
 /// Returns the local callees of a const or static initializer's body.
@@ -127,35 +129,54 @@ pub fn direct_callees(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<Vec<Lo
 /// copy carries the same `Call` terminators, so the edges are the same ones
 /// the stolen body would have shown.
 ///
-/// `None` means the body is not a const or static initializer, or it is a
-/// *trivial* const with no MIR to speak of. `mir_for_ctfe` aborts the
-/// compiler on a non-const item, so the const context is checked before the
-/// query is touched.
+/// `None` means the body is not a const or static initializer, so there is
+/// nothing this accessor can read. A *trivial* const is a const whose
+/// initializer is a literal: it provably contains no call and no constant
+/// read, so it yields an empty callee list rather than an unreadable body.
+/// The two verdicts are distinct — an empty list is a readable body that
+/// reaches nothing, while `None` is a body whose edges are unknown — and a
+/// trivial const must not be reported as unreadable.
 fn const_init_callees(cx: &LateContext<'_>, def_id: LocalDefId) -> Option<Vec<LocalDefId>> {
     match cx.tcx.hir_body_const_context(def_id) {
         Some(rustc_hir::ConstContext::Const { .. } | rustc_hir::ConstContext::Static(_)) => {}
         _ => return None,
     }
     if cx.tcx.is_trivial_const(def_id) {
-        return None;
+        return Some(Vec::new());
     }
     Some(callees_in(cx.tcx.mir_for_ctfe(def_id)))
 }
 
 /// Returns the local items that a MIR body calls directly.
 ///
-/// A `Call` terminator contributes two kinds of edge. The **callee** is the
-/// obvious one: the function the body invokes. The **const operands** are
-/// the less obvious one: a call argument that is an unevaluated constant
-/// names a `const` or `static` item, and that item's own initializer is
-/// part of what the caller drags in. A `types` item that passes
-/// `scanner::SOME_CONST` to a function depends on `scanner` through that
-/// constant, so the constant's `DefId` is followed as well. The constant's
-/// initializer is a body of its own, and the traversal walks it like any
-/// other reached node.
-fn callees_in(body: &rustc_middle::mir::Body<'_>) -> Vec<LocalDefId> {
+/// A body has two kinds of dependency edges, and both are followed.
+///
+/// The **call edges** come from the `Call` terminators: the callee is the
+/// obvious one — the function the body invokes — and the **const operands**
+/// are the less obvious one. A call argument that is an unevaluated constant
+/// names a `const` or `static` item, and that item's own initializer is part
+/// of what the caller drags in. A `types` item that passes `scanner::SOME_CONST`
+/// to a function depends on `scanner` through that constant, so the
+/// constant's `DefId` is followed as well.
+///
+/// The **value edges** come from the `Assign` statements: a body that reads a
+/// constant as a plain value — `_0 = const scanner::SCANNER_COUNT;` — never
+/// calls into `scanner` at all, and it still depends on `scanner`, because
+/// the constant's initializer is part of what the caller drags in. Only the
+/// `Assign` statement carries operands among the statement kinds: `FakeRead`
+/// and `SetDiscriminant` carry a `Place`, and a place names no constant.
+fn callees_in<'tcx>(body: &rustc_middle::mir::Body<'tcx>) -> Vec<LocalDefId> {
     let mut callees = Vec::new();
     for block in body.basic_blocks.iter() {
+        for statement in block.statements.iter() {
+            let StatementKind::Assign(assign) = &statement.kind else {
+                continue;
+            };
+            let (_, rvalue) = &**assign;
+            for operand in rvalue_operands(rvalue) {
+                push_const_operand(&mut callees, operand);
+            }
+        }
         let Some(terminator) = &block.terminator else {
             continue;
         };
@@ -168,17 +189,44 @@ fn callees_in(body: &rustc_middle::mir::Body<'_>) -> Vec<LocalDefId> {
             callees.push(local);
         }
         for arg in args.iter() {
-            let rustc_middle::mir::Operand::Constant(const_operand) = &arg.node else {
-                continue;
-            };
-            let rustc_middle::mir::Const::Unevaluated(unevaluated, _) = &const_operand.const_
-            else {
-                continue;
-            };
-            if let Some(local) = unevaluated.def.as_local() {
-                callees.push(local);
-            }
+            push_const_operand(&mut callees, &arg.node);
         }
     }
     callees
+}
+
+/// Returns the operands an rvalue reads.
+///
+/// The rvalue variants that carry operands are the ones that can name a
+/// constant, so the other variants contribute nothing.
+fn rvalue_operands<'a, 'tcx>(rvalue: &'a Rvalue<'tcx>) -> Vec<&'a Operand<'tcx>> {
+    match rvalue {
+        Rvalue::Use(operand, _) => vec![operand],
+        Rvalue::Repeat(operand, _) => vec![operand],
+        Rvalue::Cast(_, operand, _) => vec![operand],
+        Rvalue::BinaryOp(_, operands) => vec![&operands.0, &operands.1],
+        Rvalue::UnaryOp(_, operand) => vec![operand],
+        Rvalue::Aggregate(_, operands) => operands.iter().collect(),
+        Rvalue::WrapUnsafeBinder(operand, _) => vec![operand],
+        _ => Vec::new(),
+    }
+}
+
+/// Adds the local item an operand names, if it names one at all.
+///
+/// An operand is a dependency only when it is an *unevaluated* constant that
+/// names a local item: the constant's initializer is a body of its own, and
+/// the traversal walks it like any other reached node. An evaluated constant
+/// names a value, not an item, and a constant from another crate is not a
+/// dependency on one of this crate's modules.
+fn push_const_operand(callees: &mut Vec<LocalDefId>, operand: &Operand<'_>) {
+    let Operand::Constant(const_operand) = operand else {
+        return;
+    };
+    let Const::Unevaluated(unevaluated, _) = &const_operand.const_ else {
+        return;
+    };
+    if let Some(local) = unevaluated.def.as_local() {
+        callees.push(local);
+    }
 }

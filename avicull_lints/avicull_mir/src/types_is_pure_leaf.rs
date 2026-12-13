@@ -15,7 +15,7 @@
 //! leave the crate — `std`, `serde`, `anyhow` — are not edges at all: the
 //! rule is about this crate's own subsystems.
 
-use rustc_hir::def_id::{CRATE_DEF_ID, LocalDefId};
+use rustc_hir::def_id::LocalDefId;
 use rustc_lint::{LateContext, LateLintPass, LintStore};
 use rustc_session::{declare_lint, impl_lint_pass};
 
@@ -165,7 +165,7 @@ impl<'tcx> LateLintPass<'tcx> for TypesIsPureLeaf {
             clippy_utils::diagnostics::span_lint_and_then(
                 cx,
                 TYPES_IS_PURE_LEAF_INCOMPLETE,
-                cx.tcx.def_span(CRATE_DEF_ID),
+                rustc_span::DUMMY_SP,
                 message,
                 |diag| {
                     diag.help(

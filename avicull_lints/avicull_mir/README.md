@@ -93,7 +93,9 @@ The comparison is on the module *name*, so `cli_runtime` is not `cli` and
 
 ### Which edges the traversal follows
 
-A `Call` terminator contributes two kinds of edge:
+A body contributes edges from two places.
+
+**The call terminators** contribute two kinds of edge:
 
 * **The callee.** The function the body invokes. A method call lowers to a
   direct call with the receiver as the first argument, so it shows up here
@@ -103,6 +105,49 @@ A `Call` terminator contributes two kinds of edge:
   what the caller drags in. A `types` item that passes `scanner::SOME_CONST`
   to a function depends on `scanner` through that constant, so the
   constant's `DefId` is followed as well.
+
+**The `Assign` statements** contribute one kind of edge:
+
+* **The plain-value const reads.** A body that reads a constant as a value
+  — `_0 = const scanner::SCANNER_COUNT;` — never calls into `scanner` at
+  all, and it still depends on `scanner`, because the constant's
+  initializer is part of what the caller drags in. Every operand of every
+  rvalue is inspected for an unevaluated constant naming a local item, so
+  the read is followed whether it is an assignment, an arithmetic operand,
+  an aggregate field or a cast.
+
+`Assign` is the only statement kind that carries operands: `FakeRead` and
+`SetDiscriminant` carry a `Place`, and a place names no constant, so
+neither can hide a constant read.
+
+The fixture covers both halves of the const story, and keeps the operands
+and the callee in **different modules** so that neither edge can fire on
+its own:
+
+| Fixture case | Callee | Constant | Edge that fires |
+|---|---|---|---|
+| `passes_const_operand` | `types::passes` | `scanner::SCANNER_COUNT` | the const operand alone |
+| `reads_scanner_const` | none | `scanner::SCANNER_COUNT` | the plain-value read alone |
+| `reads_types_const` | none | `types::TYPES_COUNT` | none — `types` → `types` is legal |
+
+### What is still not followed
+
+The traversal follows a constant that the body *names*. A constant that the
+body reaches some other way is still out of reach:
+
+* **A constant behind an associated const in a generic instantiation.** The
+  operand names the *generic* associated const, and the `DefId` it carries
+  is the trait's declaration, not the implementation's item in the
+  implementing module. The implementor's module is not caught.
+* **A constant read only inside a closure body.** A closure body is not a
+  `definitions()` node, and it is invoked through an external
+  `FnOnce::call_once`, so the traversal never enters it — the same blind
+  spot as the calls it makes. `src/types.rs` has five
+  `LazyLock::new(|| …)` initializers, so a `types` item that reads a
+  foreign constant only inside a closure is not caught.
+* **A constant reached through a promoted or a widened value.** The operand
+  carries the promoted body rather than the original item's `DefId`, so
+  there is no local `DefId` to follow.
 
 ### Which MIR the traversal reads
 
@@ -140,12 +185,22 @@ rule checks `cx.tcx.hir_body_const_context(def_id)` and
 initializer whose body hides a call into another module is therefore still
 caught; `ui/main.rs` holds one such case.
 
+A *trivial* const — one whose initializer is a literal — provably contains
+no call and no constant read, so it yields an empty callee list rather
+than an unreadable body. The two verdicts are distinct, and a trivial const
+must not be counted as unreadable.
+
 A body that is stolen *and* not recoverable is an **unreadable body**. The
 rule counts them and reports the count through the
 `types_is_pure_leaf_incomplete` warning, because a verdict that silently
 dropped the edges through such a body would read as "this module depends on
 nothing" when it only means "nothing was found". On the current `src/` tree
 the count is zero.
+
+The `types_is_pure_leaf_incomplete` warning is anchored on a dummy span, so
+it renders as a single line with no source excerpt. The crate root's span
+would drag the whole crate-level doc comment into the diagnostic, which
+says nothing about the rule that fired.
 
 ## MIR limitations
 
@@ -164,7 +219,7 @@ in the traversal:
   and is invoked through an external `FnOnce::call_once`, so the traversal
   never enters it. `src/types.rs` has five `LazyLock::new(|| …)`
   initializers, so "types is clean" does not cover what those five closures
-  do today.
+  do today — neither the calls they make nor the constants they read.
 
 ## Tests
 
@@ -177,8 +232,12 @@ UI fixtures live in `avicull_mir/ui/` and are compared against their
 module that reaches a `scanner` module (which fires) and a `scanner` module
 that reaches a `types` module (which stays silent). It also holds a const
 initializer whose body calls into `scanner`, which covers the
-`mir_for_ctfe` fallback, and a call whose argument is a `scanner` constant,
-which covers the const-operand edge.
+`mir_for_ctfe` fallback, a call whose argument is a `scanner` constant,
+which covers the const-operand edge, and a plain-value read of a `scanner`
+constant, which covers the `Assign` edge. The const-operand case puts the
+callee in `types` and the constant in `scanner` on purpose, so the constant
+is the only edge into `scanner`; without that split, the direct call edge
+would fire on its own and the constant edge would never be exercised.
 
 Refresh the expected output after an intentional message change.
 `dylint_testing` has no `--bless` flag (the libtest harness rejects extra

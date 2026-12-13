@@ -8,6 +8,12 @@
 //! It also holds a const initializer, because a const item's MIR is stolen
 //! by the const-evaluation machinery before the lint runs. The rule has to
 //! read such a body through `mir_for_ctfe` to see the edge inside it.
+//!
+//! The two const-reading cases live in different modules on purpose. The
+//! callee of `passes_const_operand` is a `types` function, and the constant
+//! it is handed comes from `scanner`, so the only edge into `scanner` is the
+//! constant itself. Were the callee in `scanner`, the direct call edge
+//! would fire on its own and the constant edge would never be exercised.
 
 mod types {
     /// Must fire: `types` calls `scanner` directly.
@@ -42,9 +48,23 @@ mod types {
 
     /// Must fire: the dependency hides inside a const *operand*. The call
     /// argument names a `scanner` constant, and that constant's initializer
-    /// is part of what `types` drags in.
+    /// is part of what `types` drags in. The callee is a `types` function, so
+    /// the constant is the only edge into `scanner`.
     pub fn passes_const_operand() -> u32 {
-        crate::scanner::takes_const(crate::scanner::SCANNER_COUNT)
+        crate::types::passes(crate::scanner::SCANNER_COUNT)
+    }
+
+    /// Must fire: the dependency is a plain-value read of a `scanner`
+    /// constant. The body never calls into `scanner`; the constant's
+    /// initializer is what `types` drags in.
+    pub fn reads_scanner_const() -> u32 {
+        crate::scanner::SCANNER_COUNT
+    }
+
+    /// Must not fire: reading a `types` constant as a plain value is a
+    /// `types` → `types` dependency, which is the legal direction.
+    pub fn reads_types_const() -> u32 {
+        crate::types::TYPES_COUNT
     }
 
     /// Must fire: `helper` reaches `scanner` on its own.
@@ -57,6 +77,15 @@ mod types {
 
     /// Must fire: the const initializer calls `scanner`.
     pub const SCANNER_COUNT: u32 = crate::scanner::count();
+
+    /// Must not fire: the const initializer stays inside `types`.
+    pub const TYPES_COUNT: u32 = 1;
+
+    /// Must not fire: the callee is a `types` function, so the call itself
+    /// is a `types` → `types` edge.
+    pub fn passes(value: u32) -> u32 {
+        value
+    }
 }
 
 mod scanner {
@@ -70,13 +99,8 @@ mod scanner {
         1
     }
 
-    /// Must fire when reached through the const operand.
+    /// Must fire when reached through the const operand or a plain-value read.
     pub const SCANNER_COUNT: u32 = crate::scanner::count();
-
-    /// Must fire when reached through the const operand.
-    pub fn takes_const(value: u32) -> u32 {
-        value
-    }
 }
 
 fn main() {
@@ -86,5 +110,7 @@ fn main() {
     types::calls_std();
     let _ = types::reads_const();
     let _ = types::passes_const_operand();
+    let _ = types::reads_scanner_const();
+    let _ = types::reads_types_const();
     scanner::scan();
 }
