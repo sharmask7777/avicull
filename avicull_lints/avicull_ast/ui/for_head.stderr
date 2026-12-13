@@ -4,7 +4,7 @@ error: `WalkDir` chain must call `.filter_entry`
 LL |     for entry in walkdir::WalkDir::new(root).into_iter().filter_map(Result::ok) {
    |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    |
-   = help: prune catalog and archive directories inside `.filter_entry(...)` with `crate::scanner::should_skip_dir`
+   = help: install a pruning hook with `.filter_entry(...)`; which directories it excludes is up to the predicate
    = note: `#[deny(walkdir_chain)]` on by default
 
 error: aborting due to 1 previous error

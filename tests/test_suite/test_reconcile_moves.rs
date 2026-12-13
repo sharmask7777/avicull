@@ -1371,3 +1371,115 @@ fn test_reconcile_inplace_manual_renames_non_hijacking_companion_and_dedups_reco
         "IMG_1_edit.JPG must be left untouched and not hijacked"
     );
 }
+
+#[test]
+fn test_reconcile_walkers_skip_catalog_directories() {
+    let dir = tempdir().expect("create temp dir");
+    let output_root = dir.path().join("birds_hierarchy");
+    let db_path = output_root
+        .join(avicull::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+
+    // The one real bundle, living outside every catalog directory.
+    let real_dir = output_root.join("Mallard");
+    fs::create_dir_all(&real_dir).unwrap();
+    let real_photo = real_dir.join("DSC_0001.JPG");
+    fs::write(&real_photo, b"real image bytes").unwrap();
+    let real_ino = fs::metadata(&real_photo).unwrap().ino();
+
+    // Decoys inside the catalog directories. Each carries the real bundle's
+    // stem so that a walker which descends matches it to the bundle by stem,
+    // and each carries a species suffix so that both walkers would classify
+    // the match as a manual move away from `Mallard`.
+    let decoy_stem = "DSC_0001_Northern_Pintail";
+    let decoy_photo = decoy_stem.to_string() + ".JPG";
+    let decoy_dirs = [
+        output_root
+            .join(avicull::CATALOG_FILES_DIR)
+            .join("previews"),
+        output_root.join(".avicull").join("previews"),
+    ];
+    for decoy_dir in &decoy_dirs {
+        fs::create_dir_all(decoy_dir).unwrap();
+        fs::write(decoy_dir.join(&decoy_photo), b"decoy image bytes").unwrap();
+    }
+
+    let bundle = AssetBundle {
+        bundle_id: "DSC_0001_bundle".to_string(),
+        primary_image: real_photo.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        source_inode: real_ino,
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        original_stem: "DSC_0001".to_string(),
+        trip_folder_name: "trip1".to_string(),
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from("Mallard/DSC_0001.JPG")),
+    };
+
+    let decision = BundleDecision {
+        bundle_id: "DSC_0001_bundle".to_string(),
+        burst_id: None,
+        detection_confidence: 0.90,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.75,
+        final_confidence: 0.75,
+        classification: avicull::types::Classification::from_slug("Mallard"),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: Default::default(),
+    };
+
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let run_id = "run-walker-skip";
+    db.record_run(run_id, &output_root, &output_root, false, "{}")
+        .unwrap();
+    db.record_bundles(
+        run_id,
+        std::slice::from_ref(&decision),
+        std::slice::from_ref(&bundle),
+    )
+    .unwrap();
+
+    // The map must be populated: both walkers early-return `Ok(0)` on an
+    // empty map, which would make the assertions below vacuous.
+    let mut map = db.get_existing_bundle_map().unwrap();
+    assert_eq!(
+        map.len(),
+        1,
+        "the existing bundle map must hold the seeded bundle"
+    );
+
+    let disk_move_count = reconcile_manual_disk_moves(&output_root, &db, &mut map).unwrap();
+    assert_eq!(
+        disk_move_count,
+        0,
+        "the disk-move walker must not descend into `{}` or `.avicull/`",
+        avicull::CATALOG_FILES_DIR
+    );
+
+    let mut map = db.get_existing_bundle_map().unwrap();
+    let inplace_count = reconcile_inplace_manual_renames(&output_root, &db, &mut map).unwrap();
+    assert_eq!(
+        inplace_count,
+        0,
+        "the in-place rename walker must not descend into `{}` or `.avicull/`",
+        avicull::CATALOG_FILES_DIR
+    );
+
+    // The real bundle is untouched: no override was recorded for it.
+    let fresh_map = db.get_existing_bundle_map().unwrap();
+    let (db_dec, _) = fresh_map.get("DSC_0001_bundle").unwrap();
+    assert_eq!(
+        db_dec.assigned_species_slug(),
+        "Mallard",
+        "a decoy inside a catalog directory must not change the bundle's species"
+    );
+    assert!(
+        !db_dec.is_user_override,
+        "a decoy inside a catalog directory must not mark the bundle as user-overridden"
+    );
+}

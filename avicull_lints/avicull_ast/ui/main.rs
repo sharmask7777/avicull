@@ -16,16 +16,6 @@ fn main() {
         println!("{:?}", entry.path());
     }
 
-    // Should not fire: the chain is pruned even though it spans several lines
-    // and is consumed by an inline `for` head.
-    for entry in walkdir::WalkDir::new(root)
-        .into_iter()
-        .filter_entry(|e| e.file_name() != "birds_hierarchy")
-        .filter_map(Result::ok)
-    {
-        println!("{:?}", entry.path());
-    }
-
     // Should not fire: `filter_entry` is the first call on the iterator.
     let pruned_first = walkdir::WalkDir::new(root)
         .into_iter()

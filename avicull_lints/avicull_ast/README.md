@@ -44,17 +44,25 @@ discovers the library; the checked crate is the repository root.
 
 Rejects a `walkdir::WalkDir::new` chain that never calls `.filter_entry`.
 
-`filter_entry` is the only pruning hook a `WalkDir` offers. Without it a walk
-descends into `avicull_catalog_files/`, `.avicull/`, `birds_hierarchy/`, and
-`@eaDir/`, so the tool re-reads its own previews and hierarchy hardlinks as if
-they were source photos.
+`filter_entry` is the only pruning hook a `WalkDir` offers. A chain that
+installs none cannot exclude any directory, so the walk re-reads the tool's
+own previews and hierarchy hardlinks as if they were source photos, or
+recurses into a nested archive.
+
+What the lint proves is narrow: a `WalkDir` chain **installs a pruning
+hook**. Which directories that hook prunes is the predicate's own
+responsibility — a chain whose predicate keeps every directory still
+satisfies this lint. The behaviour of the predicate is covered separately by
+`scanner::should_skip_dir`'s own tests.
 
 The rule is structural rather than textual. The lint anchors on the resolved
 `walkdir::WalkDir::new` call and then walks **upward** through the HIR,
 following the receiver of every enclosing method call. The climb stops at the
 first parent that is not a method call on the expression it arrived from, so
-the traversal stays inside a single chain. If any climbed node is a method call
-named `filter_entry`, the chain prunes and the lint stays silent.
+the traversal stays inside a single chain. If a climbed node is a method call
+resolving to `walkdir::IntoIter::filter_entry`, the chain prunes and the lint
+stays silent. The comparison is on the resolved `DefId`, so a local
+`filter_entry` method never satisfies the rule.
 
 Because the traversal follows the type-checked expression tree, multi-line
 chains, `let` bindings, and inline `for` heads are all covered by the same

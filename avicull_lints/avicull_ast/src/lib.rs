@@ -1,9 +1,8 @@
 //! Compiler-driven AST lint replacing the source-text walkdir guardrails.
 //!
 //! The library scans the type-checked HIR of the `avicull` crate for
-//! `WalkDir` chains that never call `.filter_entry`, which is what lets a
-//! walk descend into `avicull_catalog_files/`, `.avicull/`, or
-//! `birds_hierarchy/`.
+//! `WalkDir` chains that never call `.filter_entry`, and therefore install
+//! no pruning hook at all.
 
 #![feature(rustc_private)]
 #![warn(unused_extern_crates)]

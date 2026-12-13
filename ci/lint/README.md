@@ -98,13 +98,21 @@ The actual stderr differed from the expected stderr.
 Actual stderr saved to /var/folders/.../main.stage-id.stderr
 ```
 
-Copy that file over the committed `.stderr` and review the diff:
+Copy that file over the committed `.stderr` and review the diff. Both lint
+crates have UI fixtures, and each fixture produces its own saved file, so
+refresh every `.stderr` under the crate whose fixture changed — `main.stderr`
+and `for_head.stderr` for `avicull_ast`, `main.stderr` for `avicull_hir`:
 
 ```bash
 cd avicull_lints
 cargo test -p avicull_hir 2>&1 | tail -40
 cp "$TMPDIR"/main.stage-id.stderr avicull_hir/ui/main.stderr
 cargo test -p avicull_hir
+
+cargo test -p avicull_ast 2>&1 | tail -40
+cp "$TMPDIR"/main.stage-id.stderr avicull_ast/ui/main.stderr
+cp "$TMPDIR"/for_head.stage-id.stderr avicull_ast/ui/for_head.stderr
+cargo test -p avicull_ast
 ```
 
 The copy step makes every diagnostic change explicit in the diff.

@@ -1,17 +1,17 @@
-//! `avicull_walkdir_chain`: a `WalkDir` chain that never calls
-//! `.filter_entry` descends into catalog directories.
+//! `walkdir_chain`: a `WalkDir` chain that never calls `.filter_entry`.
 //!
 //! The rule is structural, not textual. The lint anchors on the resolved
 //! `walkdir::WalkDir::new` call and then walks *upward* through the HIR,
 //! following the receiver of every enclosing method call, until it either
-//! finds a `.filter_entry` (the walk is pruned) or runs out of parents (the
-//! walk is not pruned). Multi-line chains, `let` bindings, and inline `for`
-//! heads are all covered by the same traversal, because the traversal follows
-//! the type-checked expression tree rather than the source text.
+//! finds a `.filter_entry` (the walk installs a pruning hook) or runs out of
+//! parents (the walk installs none). Multi-line chains, `let` bindings, and
+//! inline `for` heads are all covered by the same traversal, because the
+//! traversal follows the type-checked expression tree rather than the source
+//! text.
 
 use clippy_utils::diagnostics::span_lint_and_then;
 use rustc_hir::def::Res;
-use rustc_hir::{Expr, ExprKind, Node};
+use rustc_hir::{Expr, ExprKind, Node, PathSegment};
 use rustc_lint::{LateContext, LateLintPass, LintStore};
 use rustc_session::{declare_lint, impl_lint_pass};
 
@@ -20,20 +20,31 @@ use crate::scope;
 /// Resolved definition path of the constructor the lint guards against.
 const WALKDIR_NEW: &str = "walkdir::WalkDir::new";
 
-/// The only `WalkDir` method that prunes descent into a directory.
+/// Name of the only `WalkDir` method that installs a pruning hook.
 const PRUNING_METHOD: &str = "filter_entry";
+
+/// Resolved definition path of the `filter_entry` method a `WalkDir` chain
+/// installs its pruning hook on. `walkdir` exposes it on the iterator a
+/// `WalkDir` yields, so a chain reaches it through `.into_iter()`.
+const PRUNING_METHOD_PATH: &str = "walkdir::IntoIter::filter_entry";
 
 declare_lint! {
     /// ### What it does
-    /// Rejects a `WalkDir` chain that never calls `.filter_entry`, so catalog
-    /// directories (`avicull_catalog_files`, `.avicull`, `birds_hierarchy`, …)
-    /// are never descended into.
+    /// Requires every `walkdir::WalkDir::new` chain to call `.filter_entry`.
+    ///
+    /// The rule proves only that a pruning hook is *installed*. Which
+    /// directories that hook prunes is the predicate's own responsibility:
+    /// the predicate decides what to exclude, and its behaviour is covered by
+    /// `scanner::should_skip_dir`'s tests. A chain that calls
+    /// `.filter_entry` satisfies this lint even if its predicate keeps every
+    /// directory.
     ///
     /// ### Why is this bad?
-    /// Walking a catalog directory either re-reads the tool's own previews and
-    /// hierarchy hardlinks as if they were source photos, or recurses into a
-    /// nested archive. `filter_entry` is the only pruning hook a `WalkDir`
-    /// offers, and it must appear on the chain that is actually consumed.
+    /// `filter_entry` is the only pruning hook a `WalkDir` offers. A walk that
+    /// installs none cannot exclude any directory, so it re-reads the tool's
+    /// own previews and hierarchy hardlinks as if they were source photos, or
+    /// recurses into a nested archive. The hook has to appear on the chain
+    /// that is actually consumed.
     ///
     /// ### Example
     /// ```ignore
@@ -49,7 +60,7 @@ declare_lint! {
     /// ```
     pub WALKDIR_CHAIN,
     Deny,
-    "`WalkDir` chains that descend into every directory instead of pruning with `filter_entry`"
+    "`WalkDir` chains that install no pruning hook instead of calling `filter_entry`"
 }
 
 pub fn register(store: &mut LintStore) {
@@ -77,8 +88,8 @@ impl<'tcx> LateLintPass<'tcx> for WalkdirChain {
             "`WalkDir` chain must call `.filter_entry`",
             |diag| {
                 diag.help(
-                    "prune catalog and archive directories inside \
-                     `.filter_entry(...)` with `crate::scanner::should_skip_dir`",
+                    "install a pruning hook with `.filter_entry(...)`; \
+                     which directories it excludes is up to the predicate",
                 );
             },
         );
@@ -100,16 +111,16 @@ fn is_walkdir_new(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     )
 }
 
-/// Reports whether the chain that consumes `expr` prunes with
-/// `.filter_entry`.
+/// Reports whether the chain that consumes `expr` installs a pruning hook
+/// through `.filter_entry`.
 ///
 /// The walk starts at the `WalkDir::new` call and climbs through the HIR
 /// parents. A parent belongs to the same chain only when the expression the
 /// climb arrived from is that parent's receiver — the receiver of a method
 /// call, or the callee of a plain call. That keeps the traversal inside one
-/// chain and stops it at, say, a `let` binding or a `for` head. If any
-/// climbed node is a method call named `filter_entry`, the chain prunes and
-/// the walk returns `true`.
+/// chain and stops it at, say, a `let` binding or a `for` head. If a climbed
+/// node is a method call resolving to the `walkdir` `filter_entry` method,
+/// the chain prunes and the walk returns `true`.
 fn chain_is_pruned(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
     let mut current = expr.hir_id;
     loop {
@@ -118,30 +129,44 @@ fn chain_is_pruned(cx: &LateContext<'_>, expr: &Expr<'_>) -> bool {
         };
         match parent.kind {
             ExprKind::MethodCall(segment, receiver, _, _) => {
-                if segment.ident.name.as_str() == PRUNING_METHOD {
-                    return true;
-                }
                 if receiver.hir_id != current {
                     return false;
+                }
+                if is_pruning_method(cx, segment, receiver) {
+                    return true;
                 }
             }
             ExprKind::Call(callee, _) => {
                 if callee.hir_id != current {
                     return false;
                 }
-                let ExprKind::Path(qpath) = callee.kind else {
-                    return false;
-                };
-                // `filter_entry` is a builder method, never a free function,
-                // so a path callee ends the chain without pruning.
-                if let Res::Def(_, def_id) = cx.qpath_res(&qpath, callee.hir_id)
-                    && cx.tcx.item_name(def_id).as_str() == PRUNING_METHOD
-                {
-                    return true;
-                }
             }
             _ => return false,
         }
         current = parent.hir_id;
     }
+}
+
+/// Returns `true` when the method call resolves to the `walkdir`
+/// `filter_entry` method.
+///
+/// A method call's `PathSegment` carries no resolved `DefId`: name resolution
+/// leaves a method name unresolved (`Res::Err`) and the binding is settled
+/// later, during type checking. The method is therefore resolved here from
+/// the receiver's type, and the *resolved* definition path is compared. A
+/// local `filter_entry` method, or a same-named method on an unrelated type,
+/// never satisfies the rule.
+fn is_pruning_method(cx: &LateContext<'_>, segment: &PathSegment<'_>, receiver: &Expr<'_>) -> bool {
+    if segment.ident.name.as_str() != PRUNING_METHOD {
+        return false;
+    }
+    let Some(receiver_ty) = cx.typeck_results().expr_ty_opt(receiver) else {
+        return false;
+    };
+    let Some(item) = clippy_utils::ty::get_adt_inherent_method(cx, receiver_ty, segment.ident.name)
+    else {
+        return false;
+    };
+    let def_id = item.def_id;
+    cx.tcx.def_path_str(def_id) == PRUNING_METHOD_PATH
 }

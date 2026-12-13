@@ -78,7 +78,6 @@ name = "avicull_ast"
 version = "0.0.1"
 dependencies = [
  "clippy_utils",
- "dylint_internal",
  "dylint_linting",
  "dylint_testing",
  "walkdir",
@@ -89,7 +88,6 @@ name = "avicull_hir"
 version = "0.0.1"
 dependencies = [
  "clippy_utils",
- "dylint_internal",
  "dylint_linting",
  "dylint_testing",
 ]
