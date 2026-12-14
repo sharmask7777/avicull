@@ -80,7 +80,7 @@ declare_lint! {
 
 declare_lint! {
     /// ### What it does
-    /// Warns that the `types_is_pure_leaf` verdict could not be completed
+    /// Fails the build when the `types_is_pure_leaf` verdict could not be completed
     /// because the rule could not read some MIR bodies.
     ///
     /// ### Why is this bad?
@@ -97,7 +97,7 @@ declare_lint! {
     ///
     /// ### Example
     /// ```ignore
-    /// warning: `types_is_pure_leaf` could not read 1 MIR body; its verdict is incomplete
+    /// error: `types_is_pure_leaf` could not read 1 MIR body; its verdict is incomplete
     /// ```
     pub TYPES_IS_PURE_LEAF_INCOMPLETE,
     Deny,

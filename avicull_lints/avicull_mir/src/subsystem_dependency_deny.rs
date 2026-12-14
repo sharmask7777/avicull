@@ -59,7 +59,7 @@ declare_lint! {
 
 declare_lint! {
     /// ### What it does
-    /// Warns that the `subsystem_dependency_deny` verdict could not be
+    /// Fails the build when the `subsystem_dependency_deny` verdict could not be
     /// completed because the rule could not read some MIR bodies.
     ///
     /// ### Why is this bad?
@@ -76,7 +76,7 @@ declare_lint! {
     ///
     /// ### Example
     /// ```ignore
-    /// warning: `subsystem_dependency_deny` could not read 1 MIR body; its verdict is incomplete
+    /// error: `subsystem_dependency_deny` could not read 1 MIR body; its verdict is incomplete
     /// ```
     pub SUBSYSTEM_DEPENDENCY_DENY_INCOMPLETE,
     Deny,
