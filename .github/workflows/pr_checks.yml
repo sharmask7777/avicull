@@ -47,7 +47,7 @@ jobs:
           # `dylint` is a library-only crate; the binaries are `cargo-dylint`
           # and `dylint-link`, and `cargo dylint` cannot link a lint without
           # the latter on PATH.
-          tool: cargo-dylint,dylint-link,cargo-public-api
+          tool: cargo-dylint@6.6.0,dylint-link@6.6.0,cargo-public-api@0.53.0
 
       - name: Rust Cache (dylint)
         uses: Swatinem/rust-cache@v2

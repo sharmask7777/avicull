@@ -115,7 +115,7 @@ This executes:
 1. `cargo fmt --check`
 2. `cargo check --all-targets`
 3. `cargo clippy --all-targets --all-features -- -D warnings` (including `clippy::cognitive_complexity`)
-3a. Compiler-grade lints (`cargo dylint --path avicull_lints/<crate> -- --lib` for each crate in `avicull_lints/`, UI fixture tests inside `avicull_lints/`, the public-API diff against `ci/lint/public-api/lib.public-api.txt`, and the frozen dependency graph via `scripts/assert_crate_module_edges.py`)
+3a. Compiler-grade lints (`cargo dylint --path avicull_lints/<crate> -- --lib --bins` for each crate in `avicull_lints/`, UI fixture tests inside `avicull_lints/`, the public-API diff against `ci/lint/public-api/lib.public-api.txt`, and the frozen dependency graph via `scripts/assert_crate_module_edges.py`)
 4. `cargo test --lib --test test_suite --test test_mock_directory_structure_e2e`
 5. Python verification suite (`./scripts/verify_python.sh`: ruff check, ruff format --check, mypy, pytest with $\ge 95\%$ coverage gate)
 6. `cargo deny check`
@@ -133,7 +133,7 @@ Before pushing code or submitting a Pull Request, all verification tiers must pa
 | **1** | Formatting | `cargo fmt --check` |
 | **2** | Clippy Linter | `cargo clippy --all-targets --all-features -- -D warnings` |
 | **3** | Unit & Integration Tests (Coverage) | `AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e` |
-| **3a** | Compiler-grade lints | Stage 3a of `./scripts/verify.sh`: `cargo dylint --path avicull_lints/<crate> -- --lib`, UI fixture tests, public-API diff, module graph (`AVICULL_REQUIRE_LINTS=1` is exported by this hook) |
+| **3a** | Compiler-grade lints | Stage 3a of `./scripts/verify.sh`: `cargo dylint --path avicull_lints/<crate> -- --lib --bins`, UI fixture tests, public-API diff, module graph (`AVICULL_REQUIRE_LINTS=1` is exported by this hook) |
 | **4** | Python Verification & Coverage Gate | `./scripts/verify_python.sh` (ruff, mypy, pytest $\ge 95\%$ coverage) |
 | **5** | Mock Directory Structure E2E | `cargo test --test test_mock_directory_structure_e2e` |
 | **6** | Release Binary E2E (if present) | Tested automatically if binary exists in `dist/` or `target/release/` |
@@ -175,7 +175,7 @@ When submitting a pull request:
 - [ ] Tests added for new functionality or bug fixes.
 - [ ] Code formatted with `cargo fmt`.
 - [ ] No clippy warnings (`cargo clippy --all-targets --all-features -- -D warnings`).
-- [ ] Compiler-grade lints pass (`cargo dylint --path avicull_lints/<crate> -- --lib` for the crate touched; see [`ci/lint/README.md`](ci/lint/README.md)).
+- [ ] Compiler-grade lints pass (`cargo dylint --path avicull_lints/<crate> -- --lib --bins` for the crate touched; see [`ci/lint/README.md`](ci/lint/README.md)).
 - [ ] Dependency audit passes (`cargo deny check`).
 - [ ] Rustdoc passes without warnings (`RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`).
 - [ ] Local `./.githooks/pre-push` passes all 9 stages.

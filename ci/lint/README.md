@@ -8,7 +8,8 @@ artifacts CI compares against.
 ## Pinned nightly: `nightly-2026-08-10`
 
 `avicull_lints/rust-toolchain.toml` pins `nightly-2026-08-10`
-(rustc 1.99.0-nightly, 2026-08-09) with `rustc-dev` and `llvm-tools`.
+(rustc 1.99.0-nightly, 2026-08-09) with `rustc-dev`, `llvm-tools`,
+`rustfmt` and `clippy`.
 
 The plan originally used `nightly-2026-12-01`. That nightly ships `rustc-dev`
 for `aarch64-apple-darwin`, so it installs, but the lint library cannot build
@@ -45,12 +46,13 @@ re-running both commands in *Verification*.
 ## Tooling install
 
 ```bash
-rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools
+rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools,rustfmt,clippy
 cargo install cargo-dylint dylint-link --version 6.6.0
 ```
 
 Both crates are pinned to `6.6.0`; `dylint-link` must be on `PATH` when lint
-libraries are linked.
+libraries are linked. `rustfmt` and `clippy` are included so the lint
+workspace's own fmt/clippy stage works.
 
 ## Environment
 
@@ -65,7 +67,8 @@ libraries are linked.
   `<package>-<hash>`. Point it at a shared location (for example
   `$HOME/.dylint/libraries`) to reuse compiled `.dylib`s across checkouts and
   CI jobs on the same toolchain.
-- Lints run with `--lib` only. Test targets are never linted.
+- Lints run with `--lib --bins`: the library and the binary entry point
+  are linted; test targets never are.
 
 ## Verification
 
@@ -75,9 +78,9 @@ From the repository root:
 cargo dylint list --path avicull_lints/avicull_hir
 cargo dylint list --path avicull_lints/avicull_ast
 cargo dylint list --path avicull_lints/avicull_mir
-cargo dylint --path avicull_lints/avicull_hir -- --lib
-cargo dylint --path avicull_lints/avicull_ast -- --lib
-cargo dylint --path avicull_lints/avicull_mir -- --lib
+cargo dylint --path avicull_lints/avicull_hir -- --lib --bins
+cargo dylint --path avicull_lints/avicull_ast -- --lib --bins
+cargo dylint --path avicull_lints/avicull_mir -- --lib --bins
 cd avicull_lints && cargo test -p avicull_hir
 cd avicull_lints && cargo test -p avicull_ast
 cd avicull_lints && cargo test -p avicull_mir
@@ -131,7 +134,11 @@ The copy step makes every diagnostic change explicit in the diff.
 the `avicull` library (lib target) surface — one file, currently 5142 lines.
 The `[[bin]]` target has no surface worth pinning and is not included. The
 baseline gates the public API: a fresh regeneration must be byte-identical
-to the committed file, and any diff fails the gate.
+to the committed file, and any diff fails the gate. Many items appear twice
+— once under their declared path (`avicull::types::…`) and once under a
+crate-root re-export (`avicull::…`) — and that duplication is deterministic
+`cargo public-api` output: it is expected, so the baseline must not be
+hand-edited to remove it.
 
 Regenerate only on a deliberate API change, in the same commit as the change,
 never to silence a diff:

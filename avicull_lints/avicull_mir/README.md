@@ -11,9 +11,10 @@ while the application builds on stable.
 ## Toolchain
 
 `rust-toolchain.toml` pins `nightly-2026-08-10` (rustc 1.99.0-nightly) with
-the `rustc-dev` and `llvm-tools` components. That date is the newest nightly
-whose compiler still matches the `clippy_utils` revision dylint 6.6.0 tracks
-(`76e7e12d`, `clippy_utils` 0.1.99). Do not bump it in isolation.
+the `rustc-dev`, `llvm-tools`, `rustfmt` and `clippy` components. That date
+is the newest nightly whose compiler still matches the `clippy_utils`
+revision dylint 6.6.0 tracks (`76e7e12d`, `clippy_utils` 0.1.99). Do not
+bump it in isolation.
 
 The channel is selected by `rust-toolchain.toml` alone. `dylint_testing` reads
 `env!("RUSTUP_TOOLCHAIN")` at compile time to locate its driver, so an exported
@@ -23,7 +24,7 @@ harness; `.cargo/config.toml` documents why it cannot pin the variable itself.
 ## Setup
 
 ```bash
-rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools
+rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools,rustfmt,clippy
 cargo install cargo-dylint dylint-link --version 6.6.0
 ```
 
@@ -31,12 +32,13 @@ Per-task workflow, from the repository root:
 
 ```bash
 cargo dylint list --path avicull_lints/avicull_mir
-cargo dylint --path avicull_lints/avicull_mir -- --lib
+cargo dylint --path avicull_lints/avicull_mir -- --lib --bins
 ```
 
-`--lib` is deliberate: lints only inspect the library crate, never test
-targets. The `--path` flag points at this crate's directory so `cargo-dylint`
-discovers the library; the checked crate is the repository root.
+`--lib --bins` is deliberate: the library and the binary entry point are
+linted; test targets never are. The `--path` flag points at this crate's
+directory so `cargo-dylint` discovers the library; the checked crate is the
+repository root.
 
 ## Lints
 
@@ -62,16 +64,16 @@ The rule is a **reachability** rule, not an import rule:
 * The direction matters. `scanner` calling `types` is the legal direction and
   never fires; only what `types` reaches is reported.
 
-### `types_is_pure_leaf_incomplete` (`Warn`)
+### `types_is_pure_leaf_incomplete` (`Deny`)
 
-Warns that the `types_is_pure_leaf` verdict is **incomplete**: the rule
+Errors that the `types_is_pure_leaf` verdict is **incomplete**: the rule
 could not read some MIR bodies, so it cannot rule out a dependency through
-them. One warning per crate, naming how many bodies were unread.
+them. One error per crate, naming how many bodies were unread.
 
-A guardrail that quietly degrades to a no-op is worse than one that says it
-could not decide, so this warning exists to make the difference between
-"no dependency was found" and "no dependency was *found among the bodies
-that could be read*" visible.
+It is `Deny`, so a degraded MIR read fails the gate: a guardrail that
+degrades silently is worse than one that fails, and this error keeps
+"no dependency was found" distinct from "no dependency was *found among
+the bodies that could be read*".
 
 ### `subsystem_dependency_deny` (`Deny`)
 
@@ -100,7 +102,7 @@ The rule is an **edge** rule, not a reachability rule:
 * An item outside every known module — a crate-root `fn`, a `main` — belongs
   to no layer and is never reported, even when it calls a higher layer.
 
-One warning per offending `(item, callee module)` pair, anchored on the
+One error per offending `(item, callee module)` pair, anchored on the
 calling item. The table lives in `deny.rs`:
 
 | Caller | Must not call into |
@@ -121,14 +123,16 @@ equivalence: both rules miss type-position dependencies, and
 `types_is_pure_leaf` additionally forbids pairs the retired tests never
 asserted (`types` reaching `burst`, `classifier`, and the rest).
 
-### `subsystem_dependency_deny_incomplete` (`Warn`)
+### `subsystem_dependency_deny_incomplete` (`Deny`)
 
-Warns that the `subsystem_dependency_deny` verdict is **incomplete**: the
+Errors that the `subsystem_dependency_deny` verdict is **incomplete**: the
 rule could not read some caller bodies, so it cannot rule out a forbidden
-edge through them. One warning per crate, naming how many bodies were unread.
+edge through them. One error per crate, naming how many bodies were unread.
 Only the bodies of modules that have a row in the table are counted: an
 unreadable body in a module the rule does not check cannot change the
-verdict.
+verdict. It is `Deny` for the same reason as
+`types_is_pure_leaf_incomplete`: a guardrail that degrades silently is
+worse than one that fails the gate.
 
 ### Module identity
 
@@ -277,12 +281,12 @@ must not be counted as unreadable.
 
 A body that is stolen *and* not recoverable is an **unreadable body**. The
 rule counts them and reports the count through the
-`types_is_pure_leaf_incomplete` warning, because a verdict that silently
+`types_is_pure_leaf_incomplete` error, because a verdict that silently
 dropped the edges through such a body would read as "this module depends on
 nothing" when it only means "nothing was found". On the current `src/` tree
 the count is zero.
 
-The `types_is_pure_leaf_incomplete` warning is anchored on a dummy span, so
+The `types_is_pure_leaf_incomplete` error is anchored on a dummy span, so
 it renders as a single line with no source excerpt. The crate root's span
 would drag the whole crate-level doc comment into the diagnostic, which
 says nothing about the rule that fired. The diagnostic is therefore

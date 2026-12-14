@@ -11,9 +11,10 @@ while the application builds on stable.
 ## Toolchain
 
 `rust-toolchain.toml` pins `nightly-2026-08-10` (rustc 1.99.0-nightly) with the
-`rustc-dev` and `llvm-tools` components. That date is the newest nightly whose
-compiler still matches the `clippy_utils` revision dylint 6.6.0 tracks
-(`76e7e12d`, `clippy_utils` 0.1.99). Newer nightlies renamed `rustc_middle::ty`
+`rustc-dev`, `llvm-tools`, `rustfmt` and `clippy` components. That date is
+the newest nightly whose compiler still matches the `clippy_utils` revision
+dylint 6.6.0 tracks (`76e7e12d`, `clippy_utils` 0.1.99). Newer nightlies
+renamed `rustc_middle::ty`
 types (`GenericArgsRef` → `GenericArgs`), removed `ConstExt` and the
 `box_patterns` feature — `clippy_utils` 0.1.99 no longer compiles against them.
 Every later task uses this toolchain; do not bump it in isolation.
@@ -29,7 +30,7 @@ harness; `.cargo/config.toml` documents why it cannot pin the variable itself.
 ## Setup
 
 ```bash
-rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools
+rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools,rustfmt,clippy
 cargo install cargo-dylint dylint-link --version 6.6.0
 ```
 
@@ -78,9 +79,11 @@ UI fixtures live in `avicull_hir/ui/`. Each fixture is compiled with
 `cfg(dylint_lib = "avicull_hir")` and compared against its `.stderr` file.
 
 Refresh expected output after an intentional message change: `dylint_testing`
-has no `--bless` flag, so copy the harness-generated snapshot from
-`target/debug/build/avicull_hir-*/out/ui/` over the fixture's `.stderr` and
-review the diff. See `ci/lint/README.md` for the full recipe.
+has no `--bless` flag, so copy the harness-generated snapshot — the file the
+harness names in its `Actual stderr saved to <path>` message, saved beside a
+temp copy as `<name>.stage-id.stderr` — over the fixture's `.stderr` and
+review the diff. See [`ci/lint/README.md`](../../ci/lint/README.md) §
+*Snapshot refresh* for the full recipe.
 
 ## Shared library cache
 

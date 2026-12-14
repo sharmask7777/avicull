@@ -11,9 +11,10 @@ while the application builds on stable.
 ## Toolchain
 
 `rust-toolchain.toml` pins `nightly-2026-08-10` (rustc 1.99.0-nightly) with
-the `rustc-dev` and `llvm-tools` components. That date is the newest nightly
-whose compiler still matches the `clippy_utils` revision dylint 6.6.0 tracks
-(`76e7e12d`, `clippy_utils` 0.1.99). Do not bump it in isolation.
+the `rustc-dev`, `llvm-tools`, `rustfmt` and `clippy` components. That date
+is the newest nightly whose compiler still matches the `clippy_utils`
+revision dylint 6.6.0 tracks (`76e7e12d`, `clippy_utils` 0.1.99). Do not
+bump it in isolation.
 
 The channel is selected by `rust-toolchain.toml` alone. `dylint_testing` reads
 `env!("RUSTUP_TOOLCHAIN")` at compile time to locate its driver, so an exported
@@ -23,7 +24,7 @@ harness; `.cargo/config.toml` documents why it cannot pin the variable itself.
 ## Setup
 
 ```bash
-rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools
+rustup toolchain install nightly-2026-08-10 --component rustc-dev,llvm-tools,rustfmt,clippy
 cargo install cargo-dylint dylint-link --version 6.6.0
 ```
 
@@ -31,12 +32,13 @@ Per-task workflow, from the repository root:
 
 ```bash
 cargo dylint list --path avicull_lints/avicull_ast
-cargo dylint --path avicull_lints/avicull_ast -- --lib
+cargo dylint --path avicull_lints/avicull_ast -- --lib --bins
 ```
 
-`--lib` is deliberate: lints only inspect the library crate, never test
-targets. The `--path` flag points at this crate's directory so `cargo-dylint`
-discovers the library; the checked crate is the repository root.
+`--lib --bins` is deliberate: the library and the binary entry point are
+linted; test targets never are. The `--path` flag points at this crate's
+directory so `cargo-dylint` discovers the library; the checked crate is the
+repository root.
 
 ## Lints
 
