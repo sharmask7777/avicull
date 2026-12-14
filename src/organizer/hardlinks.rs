@@ -10,7 +10,7 @@ use super::naming::{
     split_stem_and_compound_ext,
 };
 use crate::db::{HardlinkOperation, ManifestDb};
-use crate::types::{AssetBundle, BundleDecision, RoutingTier};
+use crate::types::{AssetBundle, BundleDecision, RoutingTier, DEFAULT_OUTPUT_DIR};
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use std::fs;
@@ -378,7 +378,7 @@ pub fn clean_run_hardlinks(db: &ManifestDb, run_id: &str) -> Result<usize> {
 
             let mut dir = op.dest_path.parent();
             while let Some(d) = dir {
-                if d.file_name().is_some_and(|n| n == "birds_hierarchy") {
+                if d.file_name().is_some_and(|n| n == DEFAULT_OUTPUT_DIR) {
                     break;
                 }
                 if fs::read_dir(d).is_ok_and(|mut r| r.next().is_none()) {

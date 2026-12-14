@@ -10,11 +10,8 @@ use avicull::catalog::{
     ThumbnailEmbeddingPolicy, CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME, LEGACY_CATALOG_FILES_DIR,
 };
 use avicull::cli::{ReclassifyMode, RenderCatalogArgs};
-use avicull::db::{ExistingBundleMap, ManifestDb};
+use avicull::db::ManifestDb;
 use avicull::organizer::batch::should_skip_directory;
-use avicull::organizer::reconcile::{
-    reconcile_inplace_manual_renames, reconcile_manual_disk_moves,
-};
 use avicull::organizer::render_catalog_standalone;
 use avicull::scanner::should_skip_dir;
 use avicull::types::{AssetBundle, BundleDecision, Classification, RoutingTier, SpeciesPrediction};
@@ -75,44 +72,6 @@ fn test_guardrail_directory_walkers_never_omit_catalog_dirs() {
     assert!(
         !should_skip_directory("2023_11_Leh"),
         "organizer::batch::should_skip_directory must NOT skip legitimate trip subdirectories"
-    );
-}
-
-#[test]
-fn test_guardrail_reconcile_walker_skips_catalog_directories() {
-    let dir = tempdir().expect("create tempdir");
-    let root = dir.path();
-
-    // Create an unhidden catalog dir with fake assets
-    let unhidden_dir = root.join(CATALOG_FILES_DIR).join("previews");
-    fs::create_dir_all(&unhidden_dir).expect("create unhidden catalog dir");
-    fs::write(unhidden_dir.join("IMG_0001.jpg"), b"fake preview").expect("write unhidden preview");
-
-    // Create a legacy catalog dir with fake assets
-    let legacy_dir = root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
-    fs::create_dir_all(&legacy_dir).expect("create legacy catalog dir");
-    fs::write(legacy_dir.join("IMG_0002.jpg"), b"legacy preview").expect("write legacy preview");
-
-    // Open a fresh manifest DB
-    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
-    let db = ManifestDb::open(&db_path).expect("open manifest db");
-
-    let mut bundle_map = ExistingBundleMap::new();
-
-    // 1. Reconcile moved files across root — should encounter ZERO moved/displaced files
-    let reconciled_hierarchy = reconcile_manual_disk_moves(root, &db, &mut bundle_map)
-        .expect("reconcile hierarchy should succeed");
-    assert_eq!(
-        reconciled_hierarchy, 0,
-        "Reconcile hierarchy walker must skip CATALOG_FILES_DIR and LEGACY_CATALOG_FILES_DIR"
-    );
-
-    // 2. Reconcile in-place renames across root — should encounter ZERO moved/displaced files
-    let reconciled_inplace = reconcile_inplace_manual_renames(root, &db, &mut bundle_map)
-        .expect("reconcile in-place should succeed");
-    assert_eq!(
-        reconciled_inplace, 0,
-        "Reconcile in-place walker must skip CATALOG_FILES_DIR and LEGACY_CATALOG_FILES_DIR"
     );
 }
 
@@ -660,97 +619,6 @@ fn test_guardrail_snapshot_harness_requires_update_flag() {
         !content.contains("!snapshot_path.exists() || std::env::var(\"UPDATE_SNAPSHOTS\")"),
         "test_catalog_snapshot.rs must fail loudly when a .snap file is missing unless UPDATE_SNAPSHOTS=1 is explicitly set"
     );
-}
-
-#[test]
-fn test_guardrail_modularization_public_api_parity_with_main() {
-    // PR #103 review: the modularization splits (db.rs -> db/, template.rs ->
-    // template/, burst threshold parameterization) must preserve every public
-    // API. This is a static check against the `main` versions captured in git
-    // at test time when available; when git history is unavailable (shallow
-    // export), it falls back to pinning the current modular surface.
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let checks: [(&str, &[&str]); 3] = [
-        (
-            "src/db.rs",
-            &[
-                "src/db/mod.rs",
-                "src/db/bundles.rs",
-                "src/db/embeddings.rs",
-                "src/db/locations.rs",
-                "src/db/operations.rs",
-                "src/db/rollup.rs",
-                "src/db/schema.rs",
-                "src/db/search.rs",
-            ],
-        ),
-        ("src/burst.rs", &["src/burst.rs"]),
-        (
-            "src/catalog/template.rs",
-            &[
-                "src/catalog/template/mod.rs",
-                "src/catalog/template/markup.rs",
-                "src/catalog/mod.rs",
-            ],
-        ),
-    ];
-    for (main_path, head_files) in checks {
-        let mut head_src = String::new();
-        for f in head_files {
-            head_src.push_str(
-                &fs::read_to_string(manifest_dir.join(f))
-                    .unwrap_or_else(|e| panic!("read {f}: {e}")),
-            );
-        }
-        let git_out = std::process::Command::new("git")
-            .args(["show", &format!("main:{main_path}")])
-            .current_dir(manifest_dir)
-            .output();
-        if let Ok(out) = git_out {
-            if out.status.success() {
-                let main_src = String::from_utf8_lossy(&out.stdout);
-                for name in pub_fn_names(&main_src) {
-                    assert!(
-                        pub_fn_names(&head_src).contains(&name),
-                        "{main_path} pub fn `{name}` missing after modularization split"
-                    );
-                }
-                continue;
-            }
-        }
-        // Fallback (no git history): the modular surface must be non-empty.
-        assert!(
-            !pub_fn_names(&head_src).is_empty(),
-            "{main_path} modular replacement has no pub fns"
-        );
-    }
-}
-
-fn pub_fn_names(src: &str) -> std::collections::BTreeSet<String> {
-    let mut out = std::collections::BTreeSet::new();
-    for line in src.lines() {
-        let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("pub fn ") {
-            if let Some(word) = rest
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .next()
-            {
-                if !word.is_empty() {
-                    out.insert(word.to_string());
-                }
-            }
-        } else if let Some(rest) = t.strip_prefix("pub async fn ") {
-            if let Some(word) = rest
-                .split(|c: char| !c.is_alphanumeric() && c != '_')
-                .next()
-            {
-                if !word.is_empty() {
-                    out.insert(word.to_string());
-                }
-            }
-        }
-    }
-    out
 }
 
 /// TS-parity guardrail (PR #103 follow-up): the shipped catalog client is

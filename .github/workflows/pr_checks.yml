@@ -41,6 +41,55 @@ jobs:
       - name: Run Clippy linter (cargo clippy)
         run: cargo clippy --all-targets --all-features -- -D warnings
 
+      - name: Install dylint and cargo-public-api
+        uses: taiki-e/install-action@v2
+        with:
+          # `dylint` is a library-only crate; the binaries are `cargo-dylint`
+          # and `dylint-link`, and `cargo dylint` cannot link a lint without
+          # the latter on PATH.
+          tool: cargo-dylint@6.6.0,dylint-link@6.6.0,cargo-public-api@0.53.0
+
+      - name: Rust Cache (dylint)
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: dylint
+
+      - name: Install lint workspace toolchain
+        run: |
+          channel="$(sed -En 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' avicull_lints/rust-toolchain.toml)"
+          [ -n "$channel" ] || { echo "no channel in avicull_lints/rust-toolchain.toml"; exit 1; }
+          rustup toolchain install "$channel" --component rustc-dev,llvm-tools,rustfmt,clippy
+          # `cargo-public-api` consumes rustdoc JSON; the channel below is the
+          # one its output is deterministic on. rustdoc itself ships inside
+          # the `rustc` component, so there is nothing extra to install.
+          rustup toolchain install nightly-2026-12-12
+
+      - name: Compiler-grade lints
+        env:
+          AVICULL_REQUIRE_LINTS: "1"
+        run: |
+          (cd avicull_lints && cargo fmt --check && cargo clippy --workspace -- -D warnings)
+          # The lint crates are whatever the lint workspace's members are, so
+          # a new crate cannot escape the gate, including a nested-path member.
+          lint_crates="$(cargo metadata --manifest-path avicull_lints/Cargo.toml --no-deps \
+            --format-version 1 \
+            | python3 -c 'import json,sys,os;m=json.load(sys.stdin);print("\n".join(p["name"]+" "+os.path.dirname(p["manifest_path"]) for p in m["packages"]))')"
+          # `--bins` matters: `src/main.rs` is a separate target, so a
+          # `--lib`-only run would never lint it.
+          printf '%s\n' "$lint_crates" | while read -r crate dir; do
+            cargo dylint --path "$dir" -- --lib --bins
+          done
+          printf '%s\n' "$lint_crates" | while read -r crate dir; do
+            (cd avicull_lints && cargo test -p "$crate")
+          done
+          tmp="$(mktemp)"
+          RUSTUP_TOOLCHAIN=nightly-2026-12-12 cargo public-api -ss > "$tmp"
+          diff -u ci/lint/public-api/lib.public-api.txt "$tmp"
+          rm -f "$tmp"
+          # The assertion script is stdlib-only, so plain python3 avoids
+          # pulling a uv environment into this job.
+          python3 scripts/assert_crate_module_edges.py
+
       - name: Install cargo-deny
         uses: taiki-e/install-action@cargo-deny
 

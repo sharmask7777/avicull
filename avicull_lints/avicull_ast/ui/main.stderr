@@ -1,0 +1,11 @@
+error: `WalkDir` chain must call `.filter_entry`
+  --> $DIR/main.rs:5:19
+   |
+LL |     let entries = walkdir::WalkDir::new(root)
+   |                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: install a pruning hook with `.filter_entry(...)`; which directories it excludes is up to the predicate
+   = note: `#[deny(walkdir_chain)]` on by default
+
+error: aborting due to 1 previous error
+

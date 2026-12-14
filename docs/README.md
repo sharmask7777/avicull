@@ -60,6 +60,8 @@ Each solution document includes YAML frontmatter (`module`, `tags`, `problem_typ
 - [`2026-11-10-fix-nfs-inference-and-reclassification/`](superpowers/sdd/2026-11-10-fix-nfs-inference-and-reclassification/progress.md) — Self-contained inference & NFS reclassification
 - [`2026-11-11-multi-category-override/`](superpowers/sdd/2026-11-11-multi-category-override/progress.md) — Multi-category override domain refactor
 - [`2026-11-17-maintainability-sensors/`](superpowers/sdd/2026-11-17-maintainability-sensors/progress.md) — Complexity, coverage, and contract sensors
+- [`2026-12-13-compiler-grade-lint-suite-design.md`](superpowers/specs/2026-12-13-compiler-grade-lint-suite-design.md) — Dylint lint suite in `avicull_lints/` (design)
+- [`2026-12-13-compiler-grade-lint-suite.md`](superpowers/plans/2026-12-13-compiler-grade-lint-suite.md) — Compiler-grade dylint lint suite implementation plan
 
 ### UI Brainstorms (`superpowers/brainstorm/`)
 - [`2026-11-11-multi-category-override/`](superpowers/brainstorm/2026-11-11-multi-category-override/interactive-design-spec.html) — Multi-category override UI options & interactive spec

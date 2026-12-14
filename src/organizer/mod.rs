@@ -36,6 +36,7 @@ use crate::scanner::decompose_filename;
 use crate::storage::{StorageBackend, StorageKind};
 use crate::types::{
     AssetBundle, AssetCategory, AvicullError, BundleDecision, OrganizationMode, RoutingTier,
+    DEFAULT_OUTPUT_DIR,
 };
 use anyhow::{Context, Result};
 use std::fs;
@@ -635,7 +636,7 @@ fn extract_hierarchy_tail_relative(dest: &Path) -> Option<PathBuf> {
             if is_hierarchy_bucket_dir(name) {
                 return Some(comps[idx..].iter().collect());
             }
-            if name == "birds_hierarchy" && idx + 1 < comps.len() {
+            if name == DEFAULT_OUTPUT_DIR && idx + 1 < comps.len() {
                 return Some(comps[idx + 1..].iter().collect());
             }
         }

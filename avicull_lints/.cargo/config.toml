@@ -1,0 +1,8 @@
+[build]
+target-dir = "target"
+# Empties the flag list so the root crate's `split-debuginfo` rustflag, which
+# rustc rejects while linking dylint libraries, does not leak into this workspace.
+rustflags = []
+# `RUSTUP_TOOLCHAIN` cannot live here: cargo rejects it in `[build.env]`
+# (unused key) and in `[env]` (reserved variable). `rust-toolchain.toml` in
+# this directory selects the channel instead; see ci/lint/README.md.

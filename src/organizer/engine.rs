@@ -29,7 +29,7 @@ use crate::scanner::{
 };
 use crate::types::{
     AssetBundle, AssetCategory, ConfidenceMode, GpsCoordinate, LocationSource, OrganizationMode,
-    RoutingTier,
+    RoutingTier, DEFAULT_OUTPUT_DIR,
 };
 use crate::types::{OrganizeConfig, ReclassifyMode};
 use anyhow::{anyhow, bail, Context, Result};
@@ -761,7 +761,7 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
         let output_dir = args
             .output
             .clone()
-            .unwrap_or_else(|| args.input.join("birds_hierarchy"));
+            .unwrap_or_else(|| args.input.join(DEFAULT_OUTPUT_DIR));
         validate_volume_and_disjointness(&args.input, &output_dir)?;
         let unhidden_db = output_dir
             .join(crate::catalog::CATALOG_FILES_DIR)
@@ -1489,7 +1489,7 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
                     decision
                         .top_predictions
                         .clone_from(&existing_dec.top_predictions);
-                    decision.is_user_override = existing_dec.is_user_override;
+                    decision.is_user_override = existing_dec.has_user_override();
                     decision.review_state = existing_dec.review_state;
                 }
             }
@@ -1891,7 +1891,7 @@ pub fn reclassify_from_cached_embeddings(
             decision
                 .top_predictions
                 .clone_from(&existing_dec.top_predictions);
-            decision.is_user_override = existing_dec.is_user_override;
+            decision.is_user_override = existing_dec.has_user_override();
             decision.review_state = existing_dec.review_state;
         }
     }

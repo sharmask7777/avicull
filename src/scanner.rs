@@ -233,9 +233,9 @@ pub fn scan_input_tree(input_dir: &Path) -> Result<Vec<AssetBundle>> {
 #[must_use]
 pub fn should_skip_dir(name: &str) -> bool {
     name.starts_with('.')
-        || name == "@eaDir"
-        || name == "birds_hierarchy"
-        || name.ends_with(".photoslibrary")
+        || name == crate::types::EA_DIR_METADATA
+        || name == crate::types::DEFAULT_OUTPUT_DIR
+        || name.ends_with(crate::types::PHOTOS_LIBRARY_SUFFIX)
         || name == crate::types::CATALOG_FILES_DIR
         || name == crate::types::LEGACY_CATALOG_FILES_DIR
 }
@@ -431,7 +431,7 @@ pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBu
             // skip the ROOT's own birds_hierarchy via the can_gp check below.
             name == crate::types::CATALOG_FILES_DIR
                 || name == crate::types::LEGACY_CATALOG_FILES_DIR
-                || name == "birds_hierarchy"
+                || name == crate::types::DEFAULT_OUTPUT_DIR
                 || !should_skip_dir(&name)
         })
         .filter_map(std::result::Result::ok)
@@ -447,14 +447,16 @@ pub fn discover_child_manifests(input_dir: &Path) -> Result<Vec<(PathBuf, PathBu
                         let can_gp = grandparent
                             .canonicalize()
                             .unwrap_or_else(|_| grandparent.to_path_buf());
-                        let can_root_hier = can_input.join("birds_hierarchy");
+                        let can_root_hier = can_input.join(crate::types::DEFAULT_OUTPUT_DIR);
                         // Skip root's own direct catalog files or birds_hierarchy catalog files
                         if can_gp == can_input || can_gp == can_root_hier {
                             continue;
                         }
 
                         // Determine the relative subdirectory corresponding to this child
-                        let rel_dir = if can_gp.file_name().is_some_and(|n| n == "birds_hierarchy")
+                        let rel_dir = if can_gp
+                            .file_name()
+                            .is_some_and(|n| n == crate::types::DEFAULT_OUTPUT_DIR)
                         {
                             can_gp.parent().unwrap_or(&can_gp)
                         } else {

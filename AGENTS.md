@@ -10,9 +10,10 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 |---|---|
 | [`CONCEPTS.md`](CONCEPTS.md) | Shared domain vocabulary (`AssetBundle`, `CatalogFilesDirectory`, `DecoupledViewProjection`, etc.) — consult before naming or refactoring types |
 | [`CODING_STANDARDS.md`](CODING_STANDARDS.md) | Mandatory Rust, Python, ML inference, build, and UI defect-prevention rules |
-| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, 8-tier testing strategy, CI checks, taxonomy/gazetteer updates, and release process |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Dev setup, 9-stage testing strategy, CI checks, taxonomy/gazetteer updates, and release process |
 | [`REVIEW.md`](REVIEW.md) | Code review severity definitions, evidence requirements, and explicit exclusions |
 | [`docs/README.md`](docs/README.md) | Index of designs, specs, plans, SDD ledgers, UI brainstorms, and [`docs/solutions/`](docs/solutions/) (check before debugging known issues) |
+| [`ci/lint/README.md`](ci/lint/README.md) | Normative reference for the compiler-grade lint suite (`avicull_lints/`): pinned nightly, public-API baseline, module graph, and snapshot refresh |
 | [`skills/avian-model-updater/SKILL.md`](skills/avian-model-updater/SKILL.md) | Workflow for upgrading neural backbones, detectors, taxonomies, and spatial priors |
 
 ## 2. Non-Negotiable Tripwires
@@ -21,7 +22,8 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 - **Opt-in `--mode in-place-rename` & `--mode hierarchy`**: Rename primary+sidecar pairs atomically with SQLite journaling (`avicull clean` rollback); in `hierarchy`, use zero-byte `std::fs::hard_link` (`dst_meta.ino() == src_ino`) supporting parent/child coexistence.
 - **Traversal & Dataless Guards**: Always skip `birds_hierarchy`, `avicull_catalog_files`, `.avicull`, `*.photoslibrary`, `@eaDir`, and `.*`; never eagerly open Darwin `SF_DATALESS` (`0x40000000`) files during pre-scans.
 - **Decoupled View & Performance Modes**: Keep `render-catalog` / `organize-all --view-only` pure SQLite->HTML with zero image I/O, honoring `DualThumbnailStrategy` (`CONCEPTS.md`), depth-8 directory-only NAS probes, incremental bundle caching, and `--reclassify-mode fast` as default.
-- **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by `test_architecture_contracts.rs`). UI modal/overlay changes in `src/catalog/template/markup.rs` + `src/catalog/template/styles.css` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
+- **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by the `is_user_reviewed_contract` dylint lint in `avicull_lints/avicull_hir/`). UI modal/overlay changes in `src/catalog/template/markup.rs` + `src/catalog/template/styles.css` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
+- **Compiler-Grade Lints Own `src/` Shape**: Each rule has exactly one owner — a `src/`-shape rule lives in a dylint lint under `avicull_lints/` (`avicull_hir`, `avicull_mir`, `avicull_ast`), a behavioural rule lives in a Rust test, and a Python/TypeScript rule lives in its own tooling. Do not re-add `str::contains` (or other source-text) guards in `tests/` for a rule a dylint owns; text-based guards remain only where no compiler-grade rule can express the invariant: `test_unsafe_code_allow_attribute_strictly_scoped`, `test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog`, `test_guardrail_source_code_view_rendering_never_imports_image_scanners`, and `test_types_module_does_not_use_clap` (an external-crate derive is invisible to a same-crate MIR rule). Do not delete those for being text-based. Run the lint for the crate you are touching, e.g. `cargo dylint --path avicull_lints/avicull_mir -- --lib --bins` (see [`ci/lint/README.md`](ci/lint/README.md)).
 - **Clean & Generic Code**: No hardcoded personal paths, trip names, or regional heuristics; no procedural AI meta-comments (`// Step 1: ...`).
 
 ## 3. Workflow & Verification Commands
@@ -30,12 +32,14 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 - **Inner-Loop Tests**:
   ```bash
   cargo test --test test_suite -- <test_name>
+  cargo dylint --path avicull_lints/avicull_mir -- --lib --bins
   uv run pytest <test_file>
   ```
+- **Compiler-Grade Lints**: Pick the `avicull_lints/` crate whose behaviour you are touching (`avicull_hir`, `avicull_mir`, `avicull_ast`) for the `cargo dylint` line above; run its UI fixtures from inside the lint workspace with `cd avicull_lints && cargo test -p <crate>` (from the repo root that form compiles against stable and fails). See [`ci/lint/README.md`](ci/lint/README.md) for the pinned nightly, snapshot refresh, and `DYLINT_LIBRARIES_DIR`.
 - **Language & Asset Rules**: Follow `CODING_STANDARDS.md` and `CONTRIBUTING.md` (`Cargo.toml` denies `unsafe_code`, `pedantic`, `unwrap_used`, `panic`, `todo`, `redundant_clone`, `cognitive_complexity`; Python via `uv run` with `ruff`, `mypy scripts/`, `lint-imports`, `pytest --cov-fail-under=95`; taxonomy/gazetteer via `uv run python scripts/build_gazetteer.py` & `uv run pytest tests/test_build_gazetteer.py`).
 - **Pre-Commit / Pre-Push Gates**:
   ```bash
-  ./scripts/verify.sh          # 8-stage Rust, Python, cargo-deny, Playwright, and rustdoc gate
+  ./scripts/verify.sh          # 9-stage Rust, Python, cargo-deny, Playwright, and rustdoc gate (stage 3a: compiler-grade lints)
   ./.githooks/pre-push         # Full gate including llvm-cov thresholds (lines 84.1%, regions 78.6%, functions 79.8%) and real/mock binary E2E
   ```
 
@@ -52,6 +56,7 @@ Large refactors can pass every unit test and still diverge from the SQLite manif
 |---|---|---|
 | Artifact sync | `./scripts/verify.sh` stage 7a | Committed `app.js` is byte-identical to a fresh `tsc` compile of `app.ts`. |
 | Static contracts | `cargo test --test test_suite -- test_guardrail_` | Tier↔category↔payload invariants (`test_catalog_db_parity.rs`), including `NoBirdDetected` + bird-slug demotions. |
+| Compiler-grade lints | `./scripts/verify.sh` stage 3a | Dylint rules in `avicull_lints/` hold, the public-API baseline (`ci/lint/public-api/lib.public-api.txt`) is unchanged, and the frozen dependency graph (`scripts/assert_crate_module_edges.py`) has no drift. See [`ci/lint/README.md`](ci/lint/README.md). |
 | Fixture parity | `./scripts/verify.sh` stage 7b | Rendered `catalog-data` matches `manifest.sqlite` per bundle on deterministic fixtures. |
 | Archive parity | `uv run python scripts/validate_archive_parity.py --input <archive>` | Same check on a real archive (read-only). See `--help` for `--shadow-db`, `--json`, `--conf-tolerance`, and exit codes (0 pass / 1 input error / 2 parity failure). |
 | Shadow classification | see recipe below | A fresh reclassification reproduces the manifest for machine-derived rows. |

@@ -1,0 +1,28 @@
+error: sentinel `birds_hierarchy` must come from the `types` module
+  --> $DIR/main.rs:48:9
+   |
+LL |         "birds_hierarchy"
+   |         ^^^^^^^^^^^^^^^^^
+   |
+   = help: define the sentinel once as a const in the sentinel module and reference that const
+   = note: `#[deny(sentinel_literal)]` on by default
+
+error: sentinel `vacation.photoslibrary` must come from the `types` module
+  --> $DIR/main.rs:53:9
+   |
+LL |         "vacation.photoslibrary"
+   |         ^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: define the sentinel once as a const in the sentinel module and reference that const
+
+error: `BundleDecision::is_user_override` is read outside `types`; use `is_human_reviewed()` or `has_user_override()`
+  --> $DIR/main.rs:72:15
+   |
+LL |     i32::from(d.is_user_override)
+   |               ^^^^^^^^^^^^^^^^^^
+   |
+   = help: `is_human_reviewed()` is the decision-level predicate; `has_user_override()` returns the raw flag for persistence paths
+   = note: `#[deny(is_user_reviewed_contract)]` on by default
+
+error: aborting due to 3 previous errors
+
