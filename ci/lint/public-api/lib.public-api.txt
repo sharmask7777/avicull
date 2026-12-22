@@ -225,6 +225,21 @@ impl serde_core::ser::Serialize for avicull::catalog::PayloadPrediction
 pub fn avicull::catalog::PayloadPrediction::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::catalog::PayloadPrediction
 pub fn avicull::catalog::PayloadPrediction::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct avicull::catalog::PreviewMigrationStats
+pub avicull::catalog::PreviewMigrationStats::converted: usize
+pub avicull::catalog::PreviewMigrationStats::failed: usize
+pub avicull::catalog::PreviewMigrationStats::skipped: usize
+impl core::clone::Clone for avicull::catalog::PreviewMigrationStats
+pub fn avicull::catalog::PreviewMigrationStats::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::PreviewMigrationStats
+impl core::cmp::PartialEq for avicull::catalog::PreviewMigrationStats
+pub fn avicull::catalog::PreviewMigrationStats::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::catalog::PreviewMigrationStats
+pub fn avicull::catalog::PreviewMigrationStats::default() -> Self
+impl core::fmt::Debug for avicull::catalog::PreviewMigrationStats
+pub fn avicull::catalog::PreviewMigrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::catalog::PreviewMigrationStats
+impl core::marker::StructuralPartialEq for avicull::catalog::PreviewMigrationStats
 pub const avicull::catalog::CATALOG_FILES_DIR: &str
 pub const avicull::catalog::DEFAULT_CATALOG_FILENAME: &str
 pub const avicull::catalog::LEGACY_CATALOG_FILES_DIR: &str
@@ -235,10 +250,13 @@ pub fn avicull::catalog::generate_base64_micro_thumbnail(&avicull::CatalogItem, 
 pub fn avicull::catalog::generate_html_catalog(&str, &[avicull::CatalogItem], avicull::OrganizationMode, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::catalog::generate_html_catalog_with_policy(&str, &[avicull::CatalogItem], avicull::OrganizationMode, &std::path::Path, avicull::ThumbnailEmbeddingPolicy) -> anyhow::Result<()>
 pub fn avicull::catalog::load_curated_multi_taxa() -> alloc::vec::Vec<avicull::catalog::CuratedTaxonEntry>
+pub fn avicull::catalog::migrate_legacy_jpg_previews(&std::path::Path) -> avicull::catalog::PreviewMigrationStats
 pub fn avicull::catalog::preview_path_and_name(&std::path::Path, &str) -> (alloc::string::String, std::path::PathBuf)
 pub fn avicull::catalog::resolve_manifest_db_path(core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>, core::option::Option<avicull::OrganizationMode>) -> std::path::PathBuf
 pub fn avicull::catalog::resolve_operating_root(&std::path::Path) -> std::path::PathBuf
 pub fn avicull::catalog::resolve_relative_preview_path(&std::path::Path, &str, core::option::Option<&str>, core::option::Option<&std::collections::hash::set::HashSet<alloc::string::String>>) -> alloc::string::String
+pub fn avicull::catalog::write_webp_preview_from_bytes(&[u8], &std::path::Path) -> core::io::error::Result<()>
+pub fn avicull::catalog::write_webp_preview_from_image(&image::images::dynimage::DynamicImage, &std::path::Path) -> core::io::error::Result<()>
 pub type avicull::catalog::ClassifiedBundleItem = avicull::CatalogItem
 pub mod avicull::chunk
 pub struct avicull::chunk::ChunkBudget

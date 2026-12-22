@@ -516,28 +516,31 @@ pub(super) fn build_catalog_payload_item(
                 )
             });
 
-            let (embedded_thumb_data_uri, new_thumb_entry) =
-                if let Some(cached_uri) = cached_thumbnails.get(&item.bundle_id) {
-                    (Some(cached_uri.clone()), None)
-                } else if item
-                    .relative_preview_path
-                    .as_deref()
-                    .is_some_and(|p| p.starts_with("data:image/"))
-                {
-                    (item.relative_preview_path.clone(), None)
-                } else if let Some(fresh_uri) = generate_base64_micro_thumbnail_with_previews(
-                    item,
-                    output_root,
-                    Some(existing_previews),
-                    is_local,
-                ) {
-                    (
-                        Some(fresh_uri.clone()),
-                        Some((item.bundle_id.clone(), fresh_uri)),
-                    )
-                } else {
-                    (None, None)
-                };
+            let (embedded_thumb_data_uri, new_thumb_entry) = if let Some(cached_uri) =
+                cached_thumbnails
+                    .get(&item.bundle_id)
+                    .filter(|uri| !uri.starts_with("data:image/jpeg;base64,"))
+            {
+                (Some(cached_uri.clone()), None)
+            } else if item
+                .relative_preview_path
+                .as_deref()
+                .is_some_and(|p| p.starts_with("data:image/"))
+            {
+                (item.relative_preview_path.clone(), None)
+            } else if let Some(fresh_uri) = generate_base64_micro_thumbnail_with_previews(
+                item,
+                output_root,
+                Some(existing_previews),
+                is_local,
+            ) {
+                (
+                    Some(fresh_uri.clone()),
+                    Some((item.bundle_id.clone(), fresh_uri)),
+                )
+            } else {
+                (None, None)
+            };
 
             (
                 preview_url,

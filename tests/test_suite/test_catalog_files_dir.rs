@@ -98,10 +98,10 @@ fn test_preview_target_path_defaults_to_unhidden_catalog_files() {
     let root = Path::new("/archive/trip1");
     let (preview_name, target_file) = preview_path_and_name(root, "IMG_5500");
 
-    assert_eq!(preview_name, "IMG_5500.jpg");
+    assert_eq!(preview_name, "IMG_5500.webp");
     assert_eq!(
         target_file,
-        PathBuf::from("/archive/trip1/avicull_catalog_files/previews/IMG_5500.jpg")
+        PathBuf::from("/archive/trip1/avicull_catalog_files/previews/IMG_5500.webp")
     );
 }
 

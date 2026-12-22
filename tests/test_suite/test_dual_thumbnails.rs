@@ -88,7 +88,7 @@ fn test_parent_rollup_item_resolves_thumb_src_and_preview_url() {
     assert_eq!(payload.items.len(), 1);
     let item = &payload.items[0];
 
-    let expected_rel_path = format!("2024_05_Kaziranga/{CATALOG_FILES_DIR}/previews/IMG_9999.jpg");
+    let expected_rel_path = format!("2024_05_Kaziranga/{CATALOG_FILES_DIR}/previews/IMG_9999.webp");
     assert_eq!(
         item.thumb_src, expected_rel_path,
         "Parent rollup item thumb_src must resolve to child preview path"
@@ -199,10 +199,10 @@ fn test_size_comparison_suppressed_vs_embedded_1000_items() {
     let forced_size_bytes = items_json_forced.len();
 
     // Spec Invariant:
-    // Suppressed JSON payload for 1,000 items is ~360 KB (< 375 KB) vs > 20 MB with base64 thumbnails
+    // Suppressed JSON payload for 1,000 items is ~375 KB (< 380 KB) vs > 20 MB with base64 thumbnails
     assert!(
-        suppressed_size_bytes < 375 * 1024,
-        "Suppressed JSON payload for 1,000 items must be < 375 KB, got {} bytes ({:.2} KB)",
+        suppressed_size_bytes < 380 * 1024,
+        "Suppressed JSON payload for 1,000 items must be < 380 KB, got {} bytes ({:.2} KB)",
         suppressed_size_bytes,
         suppressed_size_bytes as f64 / 1024.0
     );
@@ -412,5 +412,151 @@ fn test_child_subdirectory_trims_leading_and_trailing_slashes() {
     assert_eq!(
         payload.items[0].thumb_src, expected,
         "Leading/trailing slashes in subdirectory must be trimmed"
+    );
+}
+
+#[test]
+fn test_resolve_relative_preview_path_prefers_webp_over_jpg() {
+    let dir = tempdir().expect("create temp dir");
+    let previews = dir
+        .path()
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("previews");
+    fs::create_dir_all(&previews).expect("create previews dir");
+
+    // Only legacy .jpg exists -> fallback to .jpg
+    fs::write(previews.join("ONLY_JPG.jpg"), b"fake jpg").expect("write jpg");
+    let resolved_jpg =
+        avicull::catalog::resolve_relative_preview_path(dir.path(), "ONLY_JPG", None, None);
+    assert_eq!(
+        resolved_jpg,
+        format!(
+            "{}/previews/ONLY_JPG.jpg",
+            avicull::catalog::CATALOG_FILES_DIR
+        )
+    );
+
+    // Both .webp and .jpg exist -> prefer .webp
+    fs::write(previews.join("BOTH.jpg"), b"fake jpg").expect("write jpg");
+    fs::write(previews.join("BOTH.webp"), b"fake webp").expect("write webp");
+    let resolved_both =
+        avicull::catalog::resolve_relative_preview_path(dir.path(), "BOTH", None, None);
+    assert_eq!(
+        resolved_both,
+        format!("{}/previews/BOTH.webp", avicull::catalog::CATALOG_FILES_DIR)
+    );
+}
+
+#[test]
+fn test_write_webp_preview_resizes_and_encodes_lossy_webp() {
+    let dir = tempdir().expect("create temp dir");
+    let target = dir.path().join("sample.webp");
+
+    // Build a 1600x1200 gradient image (simulates large embedded camera JPEG)
+    let img = image::RgbImage::from_fn(1600, 1200, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, ((x + y) % 256) as u8])
+    });
+    let mut jpeg_buf = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut jpeg_buf);
+    image::DynamicImage::ImageRgb8(img)
+        .write_to(&mut cursor, image::ImageFormat::Jpeg)
+        .expect("encode source jpeg");
+
+    avicull::catalog::write_webp_preview_from_bytes(&jpeg_buf, &target)
+        .expect("write webp preview");
+
+    let webp_bytes = fs::read(&target).expect("read webp preview");
+    assert!(
+        webp_bytes.len() >= 12 && &webp_bytes[0..4] == b"RIFF" && &webp_bytes[8..12] == b"WEBP",
+        "output must be a valid WebP file"
+    );
+    let decoded = image::load_from_memory(&webp_bytes).expect("decode webp");
+    assert!(decoded.width() <= 800 && decoded.height() <= 800);
+    assert_eq!(decoded.width().max(decoded.height()), 800);
+    assert!(
+        webp_bytes.len() < jpeg_buf.len(),
+        "800px WebP must be smaller than 1600px JPEG"
+    );
+}
+
+#[test]
+fn test_migrate_legacy_jpg_previews_to_webp_atomically_deletes_old_jpg() {
+    let dir = tempdir().expect("create temp dir");
+    let previews = dir.path().join("previews");
+    fs::create_dir_all(&previews).expect("create previews dir");
+
+    // Valid large .jpg
+    let valid_jpg = previews.join("IMG_VALID.jpg");
+    let img = image::RgbImage::from_fn(1200, 900, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+    });
+    image::DynamicImage::ImageRgb8(img)
+        .save(&valid_jpg)
+        .expect("save valid jpg");
+
+    // Corrupt .jpg must not be deleted
+    let corrupt_jpg = previews.join("IMG_CORRUPT.jpg");
+    fs::write(&corrupt_jpg, b"not a real jpeg").expect("write corrupt jpg");
+
+    let stats = avicull::catalog::migrate_legacy_jpg_previews(&previews);
+    assert_eq!(stats.converted, 1);
+    assert_eq!(stats.failed, 1);
+
+    let converted_webp = previews.join("IMG_VALID.webp");
+    assert!(converted_webp.exists(), "converted .webp must exist");
+    assert!(
+        !valid_jpg.exists(),
+        "old valid .jpg must be removed after conversion"
+    );
+    assert!(
+        corrupt_jpg.exists(),
+        "corrupt .jpg must be retained when conversion fails"
+    );
+    assert!(
+        !previews.join("IMG_CORRUPT.webp").exists(),
+        "failed conversion must not leave a .webp file"
+    );
+}
+
+#[test]
+fn test_generate_html_catalog_invalidates_cached_jpeg_micro_thumbnail() {
+    let dir = tempdir().expect("create temp dir");
+    let db_path = dir
+        .path()
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().expect("parent")).expect("create db dir");
+    let db = avicull::db::ManifestDb::open_or_create(&db_path).expect("open db");
+    db.store_thumbnail("b_stale", "data:image/jpeg;base64,STALE_JPEG_DATA")
+        .expect("store stale jpeg thumb");
+
+    let img_path = dir.path().join("IMG_STALE.jpg");
+    image::RgbImage::new(400, 300)
+        .save(&img_path)
+        .expect("save test img");
+
+    let mut item = make_test_item("b_stale", "IMG_STALE", None);
+    item.current_path = img_path.clone();
+    item.primary_image = img_path;
+    item.is_local = Some(true);
+
+    let out = dir.path().join("catalog.html");
+    generate_html_catalog_with_policy(
+        "Cache Invalidation Trip",
+        &[item],
+        OrganizationMode::InPlace,
+        &out,
+        ThumbnailEmbeddingPolicy::Forced,
+    )
+    .expect("generate catalog");
+
+    let html = fs::read_to_string(&out).expect("read catalog");
+    assert!(
+        !html.contains("STALE_JPEG_DATA"),
+        "Stale cached JPEG micro-thumbnail must be invalidated"
+    );
+    assert!(
+        html.contains("data:image/webp;base64,"),
+        "Regenerated micro-thumbnail must be WebP"
     );
 }

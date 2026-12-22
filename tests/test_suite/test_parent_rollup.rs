@@ -77,8 +77,8 @@ fn test_parent_rollup_zero_image_io() {
 
     // Assert parent catalog HTML contains preview links with child subdirectories
     let html = fs::read_to_string(&parent_catalog).expect("read parent catalog");
-    assert!(html.contains("Trip_A/avicull_catalog_files/previews/IMG_0001.jpg"));
-    assert!(html.contains("Trip_B/avicull_catalog_files/previews/IMG_0002.jpg"));
+    assert!(html.contains("Trip_A/avicull_catalog_files/previews/IMG_0001.webp"));
+    assert!(html.contains("Trip_B/avicull_catalog_files/previews/IMG_0002.webp"));
 }
 
 #[test]
@@ -179,8 +179,8 @@ fn test_parent_rollup_prunes_deleted_child() {
     // Parent catalog HTML must not contain Trip_B
     let html =
         fs::read_to_string(root.join(DEFAULT_CATALOG_FILENAME)).expect("read parent catalog");
-    assert!(html.contains("Trip_A/avicull_catalog_files/previews/IMG_0001.jpg"));
-    assert!(!html.contains("Trip_B/avicull_catalog_files/previews/IMG_0002.jpg"));
+    assert!(html.contains("Trip_A/avicull_catalog_files/previews/IMG_0001.webp"));
+    assert!(!html.contains("Trip_B/avicull_catalog_files/previews/IMG_0002.webp"));
 }
 
 #[test]

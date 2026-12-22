@@ -15,7 +15,8 @@ anyhow = "1.0"
 walkdir = "2.5"
 blake3 = "1.5"
 rusqlite = { version = "0.32", features = ["bundled"] }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
+webp = "0.3.1"
 clap = { version = "4.5", features = ["derive"] }
 toml = "0.8"
 nom-exif = "2.0"

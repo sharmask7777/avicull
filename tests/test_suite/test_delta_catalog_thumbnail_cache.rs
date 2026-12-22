@@ -50,7 +50,7 @@ fn test_generate_html_catalog_reuses_cached_thumbnails() {
     std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
     let db = ManifestDb::open_or_create(&db_path).unwrap();
 
-    let sample_uri = "data:image/jpeg;base64,CACHED_TEST_THUMBNAIL_DATA";
+    let sample_uri = "data:image/webp;base64,CACHED_TEST_THUMBNAIL_DATA";
     db.store_thumbnail("b_cached", sample_uri).unwrap();
 
     let items = vec![dummy_item("b_cached", "IMG_CACHED")];
