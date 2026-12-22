@@ -41,6 +41,7 @@ FROZEN: frozenset[str] = frozenset(
         "tokio",
         "toml",
         "walkdir",
+        "webp",
     }
 )
 

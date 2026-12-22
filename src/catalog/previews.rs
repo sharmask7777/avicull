@@ -4,9 +4,28 @@ use super::model::CatalogItem;
 use super::paths::to_relative_string;
 use crate::preview_extractor::extract_embedded_jpeg_preview;
 use crate::types::{CATALOG_FILES_DIR, LEGACY_CATALOG_FILES_DIR};
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+/// Maximum long-edge dimension in pixels for disk previews in `avicull_catalog_files/previews/`.
+pub const PREVIEW_MAX_EDGE: u32 = 800;
+/// Lossy WebP quality (0–100) for disk previews.
+pub const PREVIEW_WEBP_QUALITY: f32 = 75.0;
+/// Maximum long-edge dimension in pixels for embedded base64 micro-thumbnails.
+pub const MICRO_THUMB_MAX_EDGE: u32 = 300;
+/// Lossy WebP quality (0–100) for embedded base64 micro-thumbnails.
+pub const MICRO_THUMB_WEBP_QUALITY: f32 = 68.0;
+
+/// Summary counts returned by [`migrate_legacy_jpg_previews`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PreviewMigrationStats {
+    pub converted: usize,
+    pub skipped: usize,
+    pub failed: usize,
+}
 
 pub fn encode_base64(bytes: &[u8]) -> String {
     const STANDARD_CHARS: &[u8; 64] =
@@ -47,7 +66,7 @@ pub fn encode_base64(bytes: &[u8]) -> String {
 /// Resolves the preview file name and target path inside `<output_root>/avicull_catalog_files/previews/`.
 #[must_use]
 pub fn preview_path_and_name(output_root: &Path, original_stem: &str) -> (String, PathBuf) {
-    let preview_name = format!("{original_stem}.jpg");
+    let preview_name = format!("{original_stem}.webp");
     let target_file = output_root
         .join(CATALOG_FILES_DIR)
         .join("previews")
@@ -55,18 +74,184 @@ pub fn preview_path_and_name(output_root: &Path, original_stem: &str) -> (String
     (preview_name, target_file)
 }
 
-/// Resolves the relative path to an extracted JPEG preview image, checking both
-/// current (`avicull_catalog_files/previews/`) and legacy (`.avicull/previews/`) directories
-/// across both root level (single-trip catalogs) and child trip levels (parent rollups).
+/// Applies the EXIF orientation tag embedded in `image_bytes` to a decoded image.
+fn apply_exif_orientation(img: image::DynamicImage, image_bytes: &[u8]) -> image::DynamicImage {
+    let mut cursor = std::io::Cursor::new(image_bytes);
+    let orientation = exif::Reader::new()
+        .read_from_container(&mut cursor)
+        .ok()
+        .and_then(|exif| {
+            exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY)
+                .and_then(|f| f.value.get_uint(0))
+        });
+
+    match orientation {
+        Some(2) => img.fliph(),
+        Some(3) => img.rotate180(),
+        Some(4) => img.flipv(),
+        Some(5) => img.rotate90().fliph(),
+        Some(6) => img.rotate90(),
+        Some(7) => img.rotate270().fliph(),
+        Some(8) => img.rotate270(),
+        _ => img,
+    }
+}
+
+/// Resizes `img` to fit within `max_edge`×`max_edge` (never upscaling) and encodes lossy WebP.
+fn encode_lossy_webp(img: &image::DynamicImage, max_edge: u32, quality: f32) -> Option<Vec<u8>> {
+    let thumb = if img.width() > max_edge || img.height() > max_edge {
+        img.thumbnail(max_edge, max_edge)
+    } else {
+        img.clone()
+    };
+    let normalized = match thumb {
+        image::DynamicImage::ImageRgb8(_) | image::DynamicImage::ImageRgba8(_) => thumb,
+        other => image::DynamicImage::ImageRgb8(other.to_rgb8()),
+    };
+    let encoder = webp::Encoder::from_image(&normalized).ok()?;
+    let encoded = encoder.encode(quality);
+    if encoded.is_empty() {
+        return None;
+    }
+    Some(encoded.to_vec())
+}
+
+fn write_bytes_atomically(target_file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = target_file
+        .parent()
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no parent dir"))?;
+    fs::create_dir_all(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    temp.flush()?;
+    temp.as_file().sync_data().ok();
+    temp.persist(target_file).map_err(|e| e.error)?;
+    Ok(())
+}
+
+/// Decodes raw image bytes, applies EXIF orientation, resizes to `PREVIEW_MAX_EDGE` (800px),
+/// and atomically writes a lossy WebP preview (`PREVIEW_WEBP_QUALITY` = 75) to `target_file`.
 ///
-/// # Arguments
-/// * `output_root` - Root path where `catalog.html` resides.
-/// * `stem` - Original stem of the image bundle.
-/// * `subdirectory` - Optional relative subdirectory of the item (may be child trip or nested folder).
-/// * `existing_previews` - Optional pre-scanned set of preview filenames at `output_root`.
+/// # Errors
+/// Returns an `io::Error` if decoding, WebP encoding, or atomic file persistence fails.
+pub fn write_webp_preview_from_bytes(
+    image_bytes: &[u8],
+    target_file: &Path,
+) -> std::io::Result<()> {
+    let decoded = image::load_from_memory(image_bytes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let oriented = apply_exif_orientation(decoded, image_bytes);
+    write_webp_preview_from_image(&oriented, target_file)
+}
+
+/// Resizes an already-decoded image to `PREVIEW_MAX_EDGE` (800px) and atomically writes
+/// a lossy WebP preview (`PREVIEW_WEBP_QUALITY` = 75) to `target_file`.
 ///
-/// # Returns
-/// Relative path to the preview JPEG suitable for `thumb_src` and `preview_url`.
+/// # Errors
+/// Returns an `io::Error` if WebP encoding or atomic file persistence fails.
+pub fn write_webp_preview_from_image(
+    img: &image::DynamicImage,
+    target_file: &Path,
+) -> std::io::Result<()> {
+    let webp_bytes = encode_lossy_webp(img, PREVIEW_MAX_EDGE, PREVIEW_WEBP_QUALITY)
+        .ok_or_else(|| std::io::Error::other("WebP encoding produced empty output"))?;
+    write_bytes_atomically(target_file, &webp_bytes)
+}
+
+/// Converts all legacy `.jpg`/`.jpeg` previews inside `previews_dir` to 800px lossy WebP Q75.
+///
+/// Each `.webp` is written atomically via a temporary file and rename; the old `.jpg` is
+/// deleted only after verifying the resulting `.webp` exists and is non-empty. Failed
+/// conversions leave the original `.jpg` intact.
+#[must_use]
+pub fn migrate_legacy_jpg_previews(previews_dir: &Path) -> PreviewMigrationStats {
+    if !previews_dir.is_dir() {
+        return PreviewMigrationStats::default();
+    }
+
+    let jpg_paths: Vec<PathBuf> = fs::read_dir(previews_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
+        })
+        .collect();
+
+    if jpg_paths.is_empty() {
+        return PreviewMigrationStats::default();
+    }
+
+    jpg_paths
+        .par_iter()
+        .map(|jpg_path| {
+            let Some(stem) = jpg_path.file_stem() else {
+                return (0usize, 0usize, 1usize);
+            };
+            let webp_path = previews_dir.join(format!("{}.webp", stem.to_string_lossy()));
+
+            // If target .webp already exists and is non-empty, just remove the stale .jpg
+            if webp_path.metadata().is_ok_and(|m| m.len() > 0) {
+                let _ = fs::remove_file(jpg_path);
+                return (0, 1, 0);
+            }
+
+            let Ok(bytes) = fs::read(jpg_path) else {
+                return (0, 0, 1);
+            };
+            if write_webp_preview_from_bytes(&bytes, &webp_path).is_err() {
+                return (0, 0, 1);
+            }
+            if webp_path.metadata().is_ok_and(|m| m.len() > 0) {
+                let _ = fs::remove_file(jpg_path);
+                (1, 0, 0)
+            } else {
+                let _ = fs::remove_file(&webp_path);
+                (0, 0, 1)
+            }
+        })
+        .reduce(|| (0, 0, 0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2))
+        .pipe(|(converted, skipped, failed)| PreviewMigrationStats {
+            converted,
+            skipped,
+            failed,
+        })
+}
+
+trait Pipe: Sized {
+    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
+        f(self)
+    }
+}
+impl<T> Pipe for T {}
+
+fn find_existing_preview_filename(
+    dir: &Path,
+    stem: &str,
+    existing_previews: Option<&HashSet<String>>,
+) -> Option<String> {
+    let webp_name = format!("{stem}.webp");
+    let jpg_name = format!("{stem}.jpg");
+
+    let may_have_webp = existing_previews.is_none_or(|set| set.contains(&webp_name));
+    if may_have_webp && dir.join(&webp_name).exists() {
+        return Some(webp_name);
+    }
+    let may_have_jpg = existing_previews.is_none_or(|set| set.contains(&jpg_name));
+    if may_have_jpg && dir.join(&jpg_name).exists() {
+        return Some(jpg_name);
+    }
+    None
+}
+
+/// Resolves the relative path to an extracted preview image, preferring `.webp` over legacy `.jpg`
+/// across both current (`avicull_catalog_files/previews/`) and legacy (`.avicull/previews/`)
+/// directories at root level (single-trip catalogs) and child trip levels (parent rollups).
 #[must_use]
 pub fn resolve_relative_preview_path(
     output_root: &Path,
@@ -74,28 +259,18 @@ pub fn resolve_relative_preview_path(
     subdirectory: Option<&str>,
     existing_previews: Option<&HashSet<String>>,
 ) -> String {
-    let preview_name = format!("{stem}.jpg");
+    let default_preview_name = format!("{stem}.webp");
 
     // Tier 1: Check root level (single-trip catalogs where previews reside in output_root)
-    let root_unhidden = output_root
-        .join(CATALOG_FILES_DIR)
-        .join("previews")
-        .join(&preview_name);
-    let root_legacy = output_root
-        .join(LEGACY_CATALOG_FILES_DIR)
-        .join("previews")
-        .join(&preview_name);
+    let root_unhidden_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
+    let root_legacy_dir = output_root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
 
-    let root_has_preview = existing_previews.map_or_else(
-        || root_unhidden.exists() || root_legacy.exists(),
-        |set| set.contains(&preview_name) || root_unhidden.exists() || root_legacy.exists(),
-    );
-
-    if root_has_preview {
-        if root_unhidden.exists() || !root_legacy.exists() {
-            return format!("{CATALOG_FILES_DIR}/previews/{preview_name}");
-        }
-        return format!("{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}");
+    if let Some(name) = find_existing_preview_filename(&root_unhidden_dir, stem, existing_previews)
+    {
+        return format!("{CATALOG_FILES_DIR}/previews/{name}");
+    }
+    if let Some(name) = find_existing_preview_filename(&root_legacy_dir, stem, existing_previews) {
+        return format!("{LEGACY_CATALOG_FILES_DIR}/previews/{name}");
     }
 
     // Tier 2: Check child directories (parent rollup catalogs)
@@ -110,22 +285,20 @@ pub fn resolve_relative_preview_path(
             };
 
             for prefix in candidates {
-                let child_unhidden = output_root
+                let child_unhidden_dir = output_root
                     .join(prefix)
                     .join(CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-                let child_legacy = output_root
+                    .join("previews");
+                if let Some(name) = find_existing_preview_filename(&child_unhidden_dir, stem, None)
+                {
+                    return format!("{prefix}/{CATALOG_FILES_DIR}/previews/{name}");
+                }
+                let child_legacy_dir = output_root
                     .join(prefix)
                     .join(LEGACY_CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-
-                if child_unhidden.exists() {
-                    return format!("{prefix}/{CATALOG_FILES_DIR}/previews/{preview_name}");
-                }
-                if child_legacy.exists() {
-                    return format!("{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}");
+                    .join("previews");
+                if let Some(name) = find_existing_preview_filename(&child_legacy_dir, stem, None) {
+                    return format!("{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{name}");
                 }
             }
         }
@@ -142,9 +315,11 @@ pub fn resolve_relative_preview_path(
                     .join(LEGACY_CATALOG_FILES_DIR)
                     .exists()
             {
-                return format!("{top_sub}/{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}");
+                return format!(
+                    "{top_sub}/{LEGACY_CATALOG_FILES_DIR}/previews/{default_preview_name}"
+                );
             }
-            return format!("{top_sub}/{CATALOG_FILES_DIR}/previews/{preview_name}");
+            return format!("{top_sub}/{CATALOG_FILES_DIR}/previews/{default_preview_name}");
         }
     }
 
@@ -152,9 +327,9 @@ pub fn resolve_relative_preview_path(
     if !output_root.join(CATALOG_FILES_DIR).exists()
         && output_root.join(LEGACY_CATALOG_FILES_DIR).exists()
     {
-        format!("{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}")
+        format!("{LEGACY_CATALOG_FILES_DIR}/previews/{default_preview_name}")
     } else {
-        format!("{CATALOG_FILES_DIR}/previews/{preview_name}")
+        format!("{CATALOG_FILES_DIR}/previews/{default_preview_name}")
     }
 }
 
@@ -173,42 +348,36 @@ pub(super) fn generate_base64_micro_thumbnail_with_previews(
     existing_previews: Option<&HashSet<String>>,
     is_local: bool,
 ) -> Option<String> {
-    // 1. Try reading an existing persistent preview thumbnail if present on disk
-    let (preview_name, preview_path) = preview_path_and_name(output_root, &item.original_stem);
-    let legacy_preview_path = output_root
-        .join(LEGACY_CATALOG_FILES_DIR)
-        .join("previews")
-        .join(&preview_name);
+    // 1. Try reading an existing persistent preview thumbnail if present on disk (.webp preferred, .jpg fallback)
+    let root_unhidden_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
+    let root_legacy_dir = output_root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
 
-    let preview_exists = existing_previews.map_or_else(
-        || preview_path.exists() || legacy_preview_path.exists(),
-        |set| set.contains(&preview_name) || preview_path.exists() || legacy_preview_path.exists(),
-    );
-
-    let preview_bytes_opt = if preview_exists {
-        if preview_path.exists() {
-            fs::read(&preview_path).ok()
-        } else if legacy_preview_path.exists() {
-            fs::read(&legacy_preview_path).ok()
-        } else {
-            None
-        }
+    let preview_bytes_opt = if let Some(name) =
+        find_existing_preview_filename(&root_unhidden_dir, &item.original_stem, existing_previews)
+    {
+        fs::read(root_unhidden_dir.join(name)).ok()
+    } else if let Some(name) =
+        find_existing_preview_filename(&root_legacy_dir, &item.original_stem, existing_previews)
+    {
+        fs::read(root_legacy_dir.join(name)).ok()
     } else if let Some(sub) = item.subdirectory.as_deref() {
         if !sub.is_empty() && sub != "." {
-            let child_target = output_root
+            let child_unhidden_dir = output_root
                 .join(sub)
                 .join(CATALOG_FILES_DIR)
-                .join("previews")
-                .join(&preview_name);
-            let child_legacy = output_root
+                .join("previews");
+            let child_legacy_dir = output_root
                 .join(sub)
                 .join(LEGACY_CATALOG_FILES_DIR)
-                .join("previews")
-                .join(&preview_name);
-            if child_target.exists() {
-                fs::read(&child_target).ok()
-            } else if child_legacy.exists() {
-                fs::read(&child_legacy).ok()
+                .join("previews");
+            if let Some(name) =
+                find_existing_preview_filename(&child_unhidden_dir, &item.original_stem, None)
+            {
+                fs::read(child_unhidden_dir.join(name)).ok()
+            } else if let Some(name) =
+                find_existing_preview_filename(&child_legacy_dir, &item.original_stem, None)
+            {
+                fs::read(child_legacy_dir.join(name)).ok()
             } else {
                 None
             }
@@ -269,51 +438,52 @@ pub(super) fn generate_base64_micro_thumbnail_with_previews(
         }
     };
 
-    // Now convert or downsample image into a compact JPEG byte buffer
-    let micro_jpeg_bytes = if let Some(bytes) = raw_image_bytes {
-        // If the bytes are already a compact JPEG (under 25KB), check dimension or use directly
-        if bytes.len() <= 25 * 1024 {
+    // Now convert or downsample image into a compact lossy WebP byte buffer
+    let micro_webp_bytes = if let Some(bytes) = raw_image_bytes {
+        let is_webp = bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP";
+        if is_webp && bytes.len() <= 20 * 1024 {
             if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-                if dyn_img.width() <= 320 && dyn_img.height() <= 320 {
+                if dyn_img.width() <= MICRO_THUMB_MAX_EDGE
+                    && dyn_img.height() <= MICRO_THUMB_MAX_EDGE
+                {
                     bytes
                 } else {
-                    downsample_to_micro_jpeg(&dyn_img)?
+                    downsample_to_micro_webp(&dyn_img)?
                 }
             } else {
                 bytes
             }
         } else if let Ok(dyn_img) = image::load_from_memory(&bytes) {
-            downsample_to_micro_jpeg(&dyn_img)?
+            let oriented = apply_exif_orientation(dyn_img, &bytes);
+            downsample_to_micro_webp(&oriented)?
         } else {
             return None;
         }
     } else {
         let src_path = candidate_path?;
-        if let Ok(dyn_img) = image::open(src_path) {
-            downsample_to_micro_jpeg(&dyn_img)?
+        if let Ok(file_bytes) = fs::read(src_path) {
+            let dyn_img = image::load_from_memory(&file_bytes).ok()?;
+            let oriented = apply_exif_orientation(dyn_img, &file_bytes);
+            downsample_to_micro_webp(&oriented)?
         } else {
             return None;
         }
     };
 
-    let b64 = encode_base64(&micro_jpeg_bytes);
-    Some(format!("data:image/jpeg;base64,{b64}"))
+    let b64 = encode_base64(&micro_webp_bytes);
+    Some(format!("data:image/webp;base64,{b64}"))
 }
 
-fn downsample_to_micro_jpeg(img: &image::DynamicImage) -> Option<Vec<u8>> {
-    let thumb = img.thumbnail(300, 300);
-    let mut buf = Vec::new();
-    let mut cursor = std::io::Cursor::new(&mut buf);
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 68);
-    encoder.encode_image(&thumb).ok()?;
-    Some(buf)
+fn downsample_to_micro_webp(img: &image::DynamicImage) -> Option<Vec<u8>> {
+    encode_lossy_webp(img, MICRO_THUMB_MAX_EDGE, MICRO_THUMB_WEBP_QUALITY)
 }
 
-/// Ensures a persistent web-displayable preview JPEG exists on disk inside
-/// `<output_root>/avicull_catalog_files/previews/<original_stem>.jpg`.
+/// Ensures a persistent web-displayable preview WebP exists on disk inside
+/// `<output_root>/avicull_catalog_files/previews/<original_stem>.webp`.
 ///
-/// Extracts the embedded JPEG preview from camera RAW files or generates an 800×800
-/// thumbnail from companion/web images if no preview currently exists.
+/// Reuses an existing `.webp` (or legacy `.jpg`) preview when present; otherwise extracts
+/// the embedded JPEG preview from camera RAW files or opens companion/web images, applies
+/// EXIF orientation, resizes to `800×800`, and writes a lossy WebP preview (Q75).
 ///
 /// # Arguments
 /// * `item` - Catalog item containing asset paths and metadata.
@@ -341,23 +511,18 @@ pub(super) fn ensure_persistent_thumbnail_with_previews(
     is_local: bool,
 ) -> Option<String> {
     let (preview_name, target_file) = preview_path_and_name(output_root, &item.original_stem);
-    let legacy_target_file = output_root
-        .join(LEGACY_CATALOG_FILES_DIR)
-        .join("previews")
-        .join(&preview_name);
+    let root_unhidden_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
+    let root_legacy_dir = output_root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
 
-    let already_exists = existing_previews.map_or_else(
-        || target_file.exists() || legacy_target_file.exists(),
-        |set| set.contains(&preview_name) || target_file.exists() || legacy_target_file.exists(),
-    );
-
-    if already_exists {
-        if target_file.exists() || !legacy_target_file.exists() {
-            return Some(format!("{CATALOG_FILES_DIR}/previews/{preview_name}"));
-        }
-        return Some(format!(
-            "{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}"
-        ));
+    if let Some(name) =
+        find_existing_preview_filename(&root_unhidden_dir, &item.original_stem, existing_previews)
+    {
+        return Some(format!("{CATALOG_FILES_DIR}/previews/{name}"));
+    }
+    if let Some(name) =
+        find_existing_preview_filename(&root_legacy_dir, &item.original_stem, existing_previews)
+    {
+        return Some(format!("{LEGACY_CATALOG_FILES_DIR}/previews/{name}"));
     }
 
     // Check if child preview already exists on disk (read-only lookup for rollups / subdirectories)
@@ -371,24 +536,24 @@ pub(super) fn ensure_persistent_thumbnail_with_previews(
                 vec![trimmed, top_sub]
             };
             for prefix in candidates {
-                let child_target = output_root
+                let child_unhidden_dir = output_root
                     .join(prefix)
                     .join(CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-                let child_legacy = output_root
+                    .join("previews");
+                if let Some(name) =
+                    find_existing_preview_filename(&child_unhidden_dir, &item.original_stem, None)
+                {
+                    return Some(format!("{prefix}/{CATALOG_FILES_DIR}/previews/{name}"));
+                }
+                let child_legacy_dir = output_root
                     .join(prefix)
                     .join(LEGACY_CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-                if child_target.exists() {
+                    .join("previews");
+                if let Some(name) =
+                    find_existing_preview_filename(&child_legacy_dir, &item.original_stem, None)
+                {
                     return Some(format!(
-                        "{prefix}/{CATALOG_FILES_DIR}/previews/{preview_name}"
-                    ));
-                }
-                if child_legacy.exists() {
-                    return Some(format!(
-                        "{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}"
+                        "{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{name}"
                     ));
                 }
             }
@@ -400,17 +565,13 @@ pub(super) fn ensure_persistent_thumbnail_with_previews(
     }
 
     let active_primary = item.active_primary_path();
-
     let mut generated = false;
-    let previews_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
 
-    // A. If standalone camera RAW file: extract embedded JPEG preview thumbnail
+    // A. If standalone camera RAW file: extract embedded JPEG and transcode to 800px WebP
     if active_primary.exists() {
         if let Ok(raw_bytes) = fs::read(active_primary) {
             if let Some(preview_bytes) = extract_embedded_jpeg_preview(&raw_bytes) {
-                if fs::create_dir_all(&previews_dir).is_ok()
-                    && fs::write(&target_file, &preview_bytes).is_ok()
-                {
+                if write_webp_preview_from_bytes(&preview_bytes, &target_file).is_ok() {
                     generated = true;
                 }
             }
@@ -442,18 +603,9 @@ pub(super) fn ensure_persistent_thumbnail_with_previews(
         };
 
         if let Some(src) = candidate_img {
-            if let Ok(img) = image::open(src) {
-                let thumb = img.thumbnail(800, 800);
-                if fs::create_dir_all(&previews_dir).is_ok() {
-                    let mut buf = Vec::new();
-                    let mut cursor = std::io::Cursor::new(&mut buf);
-                    if thumb
-                        .write_to(&mut cursor, image::ImageFormat::Jpeg)
-                        .is_ok()
-                        && fs::write(&target_file, &buf).is_ok()
-                    {
-                        generated = true;
-                    }
+            if let Ok(src_bytes) = fs::read(src) {
+                if write_webp_preview_from_bytes(&src_bytes, &target_file).is_ok() {
+                    generated = true;
                 }
             }
         }
@@ -461,12 +613,9 @@ pub(super) fn ensure_persistent_thumbnail_with_previews(
 
     if generated || target_file.exists() {
         Some(format!("{CATALOG_FILES_DIR}/previews/{preview_name}"))
-    } else if legacy_target_file.exists() {
-        Some(format!(
-            "{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}"
-        ))
     } else {
-        None
+        find_existing_preview_filename(&root_legacy_dir, &item.original_stem, None)
+            .map(|name| format!("{LEGACY_CATALOG_FILES_DIR}/previews/{name}"))
     }
 }
 
@@ -506,23 +655,20 @@ pub(super) fn resolve_or_extract_preview(
         return to_relative_string(active_primary, output_root);
     }
 
-    // 4. Standalone camera RAW file: check if precomputed preview already exists on disk
+    // 4. Standalone camera RAW file: check if precomputed preview already exists (.webp preferred, .jpg fallback)
     let (preview_name, target_file) = preview_path_and_name(output_root, &item.original_stem);
-    let legacy_target_file = output_root
-        .join(LEGACY_CATALOG_FILES_DIR)
-        .join("previews")
-        .join(&preview_name);
+    let root_unhidden_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
+    let root_legacy_dir = output_root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
 
-    let preview_exists = existing_previews.map_or_else(
-        || target_file.exists() || legacy_target_file.exists(),
-        |set| set.contains(&preview_name) || target_file.exists() || legacy_target_file.exists(),
-    );
-
-    if preview_exists {
-        if target_file.exists() || !legacy_target_file.exists() {
-            return format!("{CATALOG_FILES_DIR}/previews/{preview_name}");
-        }
-        return format!("{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}");
+    if let Some(name) =
+        find_existing_preview_filename(&root_unhidden_dir, &item.original_stem, existing_previews)
+    {
+        return format!("{CATALOG_FILES_DIR}/previews/{name}");
+    }
+    if let Some(name) =
+        find_existing_preview_filename(&root_legacy_dir, &item.original_stem, existing_previews)
+    {
+        return format!("{LEGACY_CATALOG_FILES_DIR}/previews/{name}");
     }
 
     // Check if child preview already exists on disk (read-only lookup for rollups / subdirectories)
@@ -536,21 +682,23 @@ pub(super) fn resolve_or_extract_preview(
                 vec![trimmed, top_sub]
             };
             for prefix in candidates {
-                let child_target = output_root
+                let child_unhidden_dir = output_root
                     .join(prefix)
                     .join(CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-                let child_legacy = output_root
+                    .join("previews");
+                if let Some(name) =
+                    find_existing_preview_filename(&child_unhidden_dir, &item.original_stem, None)
+                {
+                    return format!("{prefix}/{CATALOG_FILES_DIR}/previews/{name}");
+                }
+                let child_legacy_dir = output_root
                     .join(prefix)
                     .join(LEGACY_CATALOG_FILES_DIR)
-                    .join("previews")
-                    .join(&preview_name);
-                if child_target.exists() {
-                    return format!("{prefix}/{CATALOG_FILES_DIR}/previews/{preview_name}");
-                }
-                if child_legacy.exists() {
-                    return format!("{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{preview_name}");
+                    .join("previews");
+                if let Some(name) =
+                    find_existing_preview_filename(&child_legacy_dir, &item.original_stem, None)
+                {
+                    return format!("{prefix}/{LEGACY_CATALOG_FILES_DIR}/previews/{name}");
                 }
             }
         }
@@ -561,14 +709,11 @@ pub(super) fn resolve_or_extract_preview(
         return to_relative_string(active_primary, output_root);
     }
 
-    // Extract embedded JPEG preview thumbnail from camera RAW file
+    // Extract embedded JPEG preview from camera RAW file and save as 800px WebP
     if active_primary.exists() {
         if let Ok(raw_bytes) = fs::read(active_primary) {
             if let Some(preview_bytes) = extract_embedded_jpeg_preview(&raw_bytes) {
-                let previews_dir = output_root.join(CATALOG_FILES_DIR).join("previews");
-                if fs::create_dir_all(&previews_dir).is_ok()
-                    && fs::write(&target_file, &preview_bytes).is_ok()
-                {
+                if write_webp_preview_from_bytes(&preview_bytes, &target_file).is_ok() {
                     return format!("{CATALOG_FILES_DIR}/previews/{preview_name}");
                 }
             }

@@ -1415,11 +1415,15 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
                 );
             }
             for (idx, bundle) in raw_bundles_to_extract.iter().enumerate() {
-                let preview_path = previews_dir.join(format!("{}.jpg", bundle.original_stem));
-                if !preview_path.exists() {
+                let preview_path = previews_dir.join(format!("{}.webp", bundle.original_stem));
+                let legacy_jpg_path = previews_dir.join(format!("{}.jpg", bundle.original_stem));
+                if !preview_path.exists() && !legacy_jpg_path.exists() {
                     if let Ok(raw_bytes) = std::fs::read(&bundle.primary_image) {
                         if let Some(preview_bytes) = extract_embedded_jpeg_preview(&raw_bytes) {
-                            let _ = std::fs::write(&preview_path, preview_bytes);
+                            let _ = crate::catalog::write_webp_preview_from_bytes(
+                                &preview_bytes,
+                                &preview_path,
+                            );
                         }
                     }
                 }
@@ -1709,6 +1713,8 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
 
     db.complete_run(&run_id)?;
 
+    maybe_migrate_legacy_previews(&operating_root);
+
     let catalog_path = operating_root.join(DEFAULT_CATALOG_FILENAME);
     let trip_name = args
         .input
@@ -1947,6 +1953,8 @@ pub fn reclassify_from_cached_embeddings(
         }
     }
 
+    maybe_migrate_legacy_previews(operating_root);
+
     // Regenerate catalog.html view
     let trip_name = args
         .input
@@ -1981,6 +1989,29 @@ pub fn reclassify_from_cached_embeddings(
     println!("✓ Done! Confirmed: {confirmed}, Needs Review: {review}, No Bird: {no_bird}.");
 
     Ok(())
+}
+
+/// Auto-converts any legacy `.jpg` previews under `avicull_catalog_files/previews` or
+/// `.avicull/previews` into 800px lossy WebP previews during `organize` / `reclassify`.
+fn maybe_migrate_legacy_previews(operating_root: &Path) {
+    for dir_name in [
+        crate::catalog::CATALOG_FILES_DIR,
+        crate::catalog::LEGACY_CATALOG_FILES_DIR,
+    ] {
+        let previews_dir = operating_root.join(dir_name).join("previews");
+        if previews_dir.is_dir() {
+            let stats = crate::catalog::migrate_legacy_jpg_previews(&previews_dir);
+            if stats.converted > 0 || stats.skipped > 0 || stats.failed > 0 {
+                println!(
+                    "  Migrated legacy JPEG previews in '{}': {} converted, {} removed (already WebP), {} failed.",
+                    previews_dir.display(),
+                    stats.converted,
+                    stats.skipped,
+                    stats.failed
+                );
+            }
+        }
+    }
 }
 
 /// Loads the checklist map used by fast reclassification: embedded static lists

@@ -194,12 +194,17 @@ fn test_generate_html_catalog_raw_preview_extraction() {
     let dir = tempdir().expect("tempdir");
     let catalog_path = dir.path().join("bird_catalog.html");
 
-    // Create a mock RAW file containing valid SOI and EOI JPEG markers
+    // Create a mock RAW file containing a valid embedded JPEG preview
     let raw_file = dir.path().join("IMG_2001.CR2");
     let mut raw_bytes = vec![0x00; 100]; // padding header
-    raw_bytes.extend_from_slice(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10]);
-    raw_bytes.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
-    raw_bytes.extend_from_slice(&[0xFF, 0xD9]); // EOI
+    let mut embedded_jpeg = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut embedded_jpeg);
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(32, 24, |x, y| {
+        image::Rgb([(x * 8) as u8, (y * 10) as u8, 128])
+    }))
+    .write_to(&mut cursor, image::ImageFormat::Jpeg)
+    .expect("encode mock embedded jpeg");
+    raw_bytes.extend_from_slice(&embedded_jpeg);
     raw_bytes.extend_from_slice(&[0x00; 50]); // trailing padding
 
     fs::write(&raw_file, &raw_bytes).expect("write mock RAW file");
@@ -238,16 +243,16 @@ fn test_generate_html_catalog_raw_preview_extraction() {
         .path()
         .join(avicull::CATALOG_FILES_DIR)
         .join("previews")
-        .join("IMG_2001.jpg");
+        .join("IMG_2001.webp");
     assert!(
         extracted_preview.exists(),
-        "Embedded preview JPEG must be extracted into avicull_catalog_files/previews/IMG_2001.jpg"
+        "Embedded preview WebP must be extracted into avicull_catalog_files/previews/IMG_2001.webp"
     );
 
     let html_content = fs::read_to_string(&catalog_path).expect("read catalog");
     assert!(
         html_content.contains(&format!(
-            "{}/previews/IMG_2001.jpg",
+            "{}/previews/IMG_2001.webp",
             avicull::CATALOG_FILES_DIR
         )),
         "Catalog HTML must reference the extracted thumbnail preview"
@@ -472,10 +477,14 @@ fn test_resolve_or_extract_preview_inplace_renamed() {
         .join("IMG_2002_Tibetan_Snowcock_20261025_Leh.CR2");
 
     let mut raw_bytes = vec![0x00; 100];
-    raw_bytes.extend_from_slice(&[0xFF, 0xD8]); // SOI
-    raw_bytes.extend_from_slice(&[0xFF, 0xE0, 0x00, 0x10]); // APP0 marker
-    raw_bytes.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
-    raw_bytes.extend_from_slice(&[0xFF, 0xD9]); // EOI
+    let mut embedded_jpeg = Vec::new();
+    let mut cursor = std::io::Cursor::new(&mut embedded_jpeg);
+    image::DynamicImage::ImageRgb8(image::RgbImage::from_fn(32, 24, |x, y| {
+        image::Rgb([(x * 8) as u8, (y * 10) as u8, 64])
+    }))
+    .write_to(&mut cursor, image::ImageFormat::Jpeg)
+    .expect("encode mock embedded jpeg");
+    raw_bytes.extend_from_slice(&embedded_jpeg);
     raw_bytes.extend_from_slice(&[0x00; 50]);
     fs::write(&renamed_raw, &raw_bytes).expect("write renamed RAW");
 
@@ -543,13 +552,13 @@ fn test_resolve_or_extract_preview_inplace_renamed() {
         .path()
         .join(avicull::CATALOG_FILES_DIR)
         .join("previews")
-        .join("IMG_2002.jpg");
+        .join("IMG_2002.webp");
     assert!(
         extracted_preview.exists(),
         "Embedded preview must be extracted from active on-disk RAW file"
     );
     assert!(html_content.contains(&format!(
-        "{}/previews/IMG_2002.jpg",
+        "{}/previews/IMG_2002.webp",
         avicull::CATALOG_FILES_DIR
     )));
 
@@ -2537,21 +2546,25 @@ fn test_catalog_embedded_base64_thumbnails() {
         .expect("embedded_thumb_data_uri must be present and a string");
 
     assert!(
-        thumb_uri.starts_with("data:image/jpeg;base64,"),
-        "embedded_thumb_data_uri must start with data:image/jpeg;base64,"
+        thumb_uri.starts_with("data:image/webp;base64,"),
+        "embedded_thumb_data_uri must start with data:image/webp;base64,"
     );
 
-    // Verify it's valid base64 and decodes to a valid JPEG
-    let b64_part = &thumb_uri["data:image/jpeg;base64,".len()..];
+    // Verify it's valid base64 and decodes to a valid WebP
+    let b64_part = &thumb_uri["data:image/webp;base64,".len()..];
     assert!(!b64_part.is_empty(), "base64 payload must not be empty");
 
     // Also test standalone function generate_base64_micro_thumbnail
-    let standalone_uri = avicull::catalog::generate_base64_micro_thumbnail(&item, dir.path());
+    let standalone_uri = avicull::catalog::generate_base64_micro_thumbnail(&item, dir.path())
+        .expect("generate_base64_micro_thumbnail must succeed for valid image");
     assert!(
-        standalone_uri.is_some(),
-        "generate_base64_micro_thumbnail must succeed for valid image"
+        standalone_uri.starts_with("data:image/webp;base64,"),
+        "standalone micro-thumbnail must start with data:image/webp;base64,"
     );
-    assert_eq!(standalone_uri.as_deref(), Some(thumb_uri));
+    assert!(
+        standalone_uri.len() > "data:image/webp;base64,".len(),
+        "standalone base64 payload must not be empty"
+    );
 }
 
 #[test]

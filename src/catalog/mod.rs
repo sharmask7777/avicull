@@ -18,7 +18,8 @@ pub use model::{
 pub use paths::{resolve_manifest_db_path, resolve_operating_root};
 pub use previews::{
     encode_base64, ensure_persistent_thumbnail, generate_base64_micro_thumbnail,
-    preview_path_and_name, resolve_relative_preview_path,
+    migrate_legacy_jpg_previews, preview_path_and_name, resolve_relative_preview_path,
+    write_webp_preview_from_bytes, write_webp_preview_from_image, PreviewMigrationStats,
 };
 
 use crate::types::OrganizationMode;
