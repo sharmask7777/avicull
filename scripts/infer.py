@@ -17,7 +17,7 @@ import os
 import sys
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, NamedTuple
@@ -297,7 +297,7 @@ def softmax(logits: Sequence[float] | np.ndarray, temperature: float = 1.0) -> n
     shifted = arr - np.max(arr, axis=-1, keepdims=True)
     exp_vals = np.exp(shifted)
     sum_exp = np.sum(exp_vals, axis=-1, keepdims=True)
-    return exp_vals / sum_exp
+    return np.asarray(exp_vals / sum_exp, dtype=np.float64)
 
 
 def apply_regional_prior(
@@ -377,7 +377,7 @@ def compute_category_centroids(
 
 def classify_category_anchors(
     embedding: torch.Tensor | np.ndarray,
-    category_centroids: dict[str, torch.Tensor | np.ndarray],
+    category_centroids: Mapping[str, torch.Tensor | np.ndarray],
     margin: float = 0.02,
 ) -> CategoryAnchorResult:
     """Stage 1 category gating: classifies visual embedding against category centroids.
@@ -613,7 +613,10 @@ class AvianInferenceEngine:
         all_detections: list[DetectionBox] = []
 
         for r in results:
-            for box in r.boxes:
+            boxes = getattr(r, "boxes", None)
+            if boxes is None:
+                continue
+            for box in boxes:
                 cls_id = int(box.cls[0].item())
                 conf = float(box.conf[0].item())
                 xyxy = [float(v) for v in box.xyxy[0].tolist()]
