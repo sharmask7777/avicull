@@ -37,12 +37,14 @@ T = TypeVar("T")
 try:
     from scripts._shared import CANONICAL_CATEGORIES as _shared_cats
     from scripts._shared import CATEGORY_MAPPING as _shared_mapping
+    from scripts._shared import normalize_category as _shared_normalize
 except ImportError:  # standalone script execution (scripts/ on sys.path)
     import importlib as _importlib
 
     _shared_module = _importlib.import_module("_shared")
     _shared_cats = _shared_module.CANONICAL_CATEGORIES
     _shared_mapping = _shared_module.CATEGORY_MAPPING
+    _shared_normalize = _shared_module.normalize_category
 
 # Single source of truth: scripts/_shared.py (mirrors Rust AssetCategory).
 # Local names retained for backwards-compatible imports.
@@ -69,8 +71,6 @@ def normalize_category(category: str) -> str:
     normalize to ``No_Subject_Detected`` there, and the taxonomy loader maps
     that sentinel to the entry default category (see ``load_curated_entries``).
     """
-    from scripts._shared import normalize_category as _shared_normalize
-
     cleaned = category.strip()
     if cleaned in CANONICAL_CATEGORIES:
         return cleaned

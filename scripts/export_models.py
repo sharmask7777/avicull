@@ -172,7 +172,12 @@ def compute_sha256(filepath: str) -> str:
     """SHA-256 of a file; delegates to ``scripts._shared.compute_sha256``."""
     from pathlib import Path as _Path
 
-    from scripts._shared import compute_sha256 as _shared_compute_sha256
+    try:
+        from scripts._shared import compute_sha256 as _shared_compute_sha256
+    except ImportError:  # standalone script execution (scripts/ on sys.path)
+        import importlib as _importlib
+
+        _shared_compute_sha256 = _importlib.import_module("_shared").compute_sha256
 
     return _shared_compute_sha256(_Path(filepath))
 
