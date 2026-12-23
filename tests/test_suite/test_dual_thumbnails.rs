@@ -560,3 +560,51 @@ fn test_generate_html_catalog_invalidates_cached_jpeg_micro_thumbnail() {
         "Regenerated micro-thumbnail must be WebP"
     );
 }
+
+#[test]
+fn test_compact_previews_cli_dry_run_and_convert() {
+    use clap::Parser;
+
+    let dir = tempdir().expect("create temp dir");
+    let trip_previews = dir
+        .path()
+        .join("trip_a")
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("previews");
+    fs::create_dir_all(&trip_previews).expect("create trip previews dir");
+    let legacy_jpg = trip_previews.join("IMG_1001.jpg");
+    image::RgbImage::from_fn(900, 600, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 100])
+    })
+    .save(&legacy_jpg)
+    .expect("save legacy jpg");
+
+    let cli_dry = avicull::cli::Cli::try_parse_from([
+        "avicull",
+        "compact-previews",
+        "--input",
+        dir.path().to_str().expect("utf8 path"),
+        "--dry-run",
+    ])
+    .expect("parse compact-previews --dry-run");
+    avicull::cli_runtime::run_command(cli_dry.command).expect("run compact-previews dry-run");
+    assert!(legacy_jpg.exists(), "dry-run must leave .jpg intact");
+    assert!(
+        !trip_previews.join("IMG_1001.webp").exists(),
+        "dry-run must not write .webp"
+    );
+
+    let cli_run = avicull::cli::Cli::try_parse_from([
+        "avicull",
+        "compact-previews",
+        "--input",
+        dir.path().to_str().expect("utf8 path"),
+    ])
+    .expect("parse compact-previews");
+    avicull::cli_runtime::run_command(cli_run.command).expect("run compact-previews");
+    assert!(!legacy_jpg.exists(), "compaction must remove legacy .jpg");
+    assert!(
+        trip_previews.join("IMG_1001.webp").exists(),
+        "compaction must create .webp"
+    );
+}

@@ -217,15 +217,7 @@ pub fn generate_html_catalog_with_policy(
     fs::write(temp_file.path(), html_content)
         .with_context(|| "Failed to write catalog HTML to temporary file")?;
 
-    temp_file
-        .persist(output_path)
-        .map_err(|e| e.error)
-        .with_context(|| {
-            format!(
-                "Failed to persist catalog HTML to {}",
-                output_path.display()
-            )
-        })?;
+    persist_html_file(temp_file, output_root, output_path)?;
 
     let catalog_files_dir = output_root.join(crate::types::CATALOG_FILES_DIR);
     if fs::create_dir_all(&catalog_files_dir).is_ok() {
@@ -259,6 +251,41 @@ pub fn generate_html_catalog_with_policy(
     }
 
     Ok(())
+}
+
+fn persist_html_file(
+    temp_file: tempfile::NamedTempFile,
+    output_root: &Path,
+    output_path: &Path,
+) -> Result<()> {
+    match temp_file.persist(output_path) {
+        Ok(_) => Ok(()),
+        Err(persist_err) => {
+            // Cross-device rename (EXDEV) occurs when temp_dir() and output_path are on
+            // different volumes (e.g. local /var/folders -> NFS /Volumes/pictures).
+            let src_path = persist_err.file.path();
+            if let Ok(local_tmp) = tempfile::Builder::new()
+                .prefix(".catalog_")
+                .suffix(".tmp")
+                .tempfile_in(output_root)
+            {
+                if fs::copy(src_path, local_tmp.path()).is_ok()
+                    && local_tmp.as_file().sync_data().is_ok()
+                    && local_tmp.persist(output_path).is_ok()
+                {
+                    return Ok(());
+                }
+            }
+            fs::copy(src_path, output_path)
+                .map(|_| ())
+                .with_context(|| {
+                    format!(
+                        "Failed to persist catalog HTML to {}",
+                        output_path.display()
+                    )
+                })
+        }
+    }
 }
 
 fn create_catalog_alias(
