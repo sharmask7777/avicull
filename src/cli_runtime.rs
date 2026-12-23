@@ -15,8 +15,8 @@
 
 use crate::catalog::{resolve_manifest_db_path, resolve_operating_root};
 use crate::cli::{
-    CleanArgs, Commands, CorrectArgs, CreateMockDatasetArgs, HelpArgs, LocationArgs, ModelsArgs,
-    RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
+    CleanArgs, Commands, CompactPreviewsArgs, CorrectArgs, CreateMockDatasetArgs, HelpArgs,
+    LocationArgs, ModelsArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
 };
 use crate::db::ManifestDb;
 use crate::geo::resolve_locations;
@@ -61,6 +61,7 @@ pub fn run_command(command: Commands) -> Result<()> {
         Commands::CreateMockDataset(args) => run_create_mock_dataset(args),
         Commands::OrganizeAll(all_args) => crate::organizer::run_organize_all(&all_args),
         Commands::RenderCatalog(args) => run_render_catalog(&args),
+        Commands::CompactPreviews(args) => run_compact_previews(&args),
         Commands::Reclassify(args) => {
             println!("== avicull reclassify ==");
             let organize_args: crate::cli::OrganizeArgs = args.into();
@@ -715,6 +716,144 @@ fn run_create_mock_dataset(args: CreateMockDatasetArgs) -> Result<()> {
         result.copied_files_count,
         result.total_bytes as f64 / 1_048_576.0
     );
+
+    Ok(())
+}
+
+/// Discovers `avicull_catalog_files/previews` and `.avicull/previews` directories beneath `root`
+/// without descending into skipped directories (including `previews/` itself).
+fn discover_preview_dirs(root: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for entry in walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if !e.file_type().is_dir() {
+                return false;
+            }
+            e.file_name()
+                .to_str()
+                .is_none_or(|name| !crate::scanner::should_skip_dir(name))
+        })
+        .flatten()
+    {
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        for catalog_dir in [
+            crate::catalog::CATALOG_FILES_DIR,
+            crate::catalog::LEGACY_CATALOG_FILES_DIR,
+        ] {
+            let previews = entry.path().join(catalog_dir).join("previews");
+            if previews.is_dir() {
+                dirs.push(previews);
+            }
+        }
+    }
+    dirs.sort();
+    dirs
+}
+
+/// Counts legacy `.jpg`/`.jpeg` preview files and their total byte size inside `previews_dir`.
+fn count_legacy_jpg_previews(previews_dir: &Path) -> (usize, u64) {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    if let Ok(entries) = std::fs::read_dir(previews_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg"))
+            {
+                count += 1;
+                if let Ok(meta) = entry.metadata() {
+                    bytes += meta.len();
+                }
+            }
+        }
+    }
+    (count, bytes)
+}
+
+/// Zero-ML, zero-SQLite compaction of legacy `.jpg`/`.jpeg` previews to 800px lossy WebP Q75.
+fn run_compact_previews(args: &CompactPreviewsArgs) -> Result<()> {
+    println!("== avicull compact-previews ==");
+    if !args.input.is_dir() {
+        return Err(anyhow!(
+            "Input directory '{}' does not exist or is not a directory.",
+            args.input.display()
+        ));
+    }
+
+    let preview_dirs = discover_preview_dirs(&args.input);
+    if preview_dirs.is_empty() {
+        println!(
+            "No preview directories found under '{}'.",
+            args.input.display()
+        );
+        return Ok(());
+    }
+
+    let mut total_converted = 0usize;
+    let mut total_skipped = 0usize;
+    let mut total_failed = 0usize;
+    let mut total_legacy_count = 0usize;
+    let mut total_legacy_bytes = 0u64;
+
+    for previews_dir in &preview_dirs {
+        let (count, bytes) = count_legacy_jpg_previews(previews_dir);
+        if count == 0 {
+            continue;
+        }
+        total_legacy_count += count;
+        total_legacy_bytes += bytes;
+
+        if args.dry_run {
+            println!(
+                "  [dry-run] {}: {} legacy JPEG preview(s) ({:.2} MB)",
+                previews_dir.display(),
+                count,
+                bytes as f64 / 1_048_576.0
+            );
+            continue;
+        }
+
+        let stats = crate::catalog::migrate_legacy_jpg_previews(previews_dir);
+        total_converted += stats.converted;
+        total_skipped += stats.skipped;
+        total_failed += stats.failed;
+        println!(
+            "  {}: {} converted, {} removed (already WebP), {} failed ({:.2} MB source)",
+            previews_dir.display(),
+            stats.converted,
+            stats.skipped,
+            stats.failed,
+            bytes as f64 / 1_048_576.0
+        );
+    }
+
+    if args.dry_run {
+        println!(
+            "✓ Dry run complete: {total_legacy_count} legacy JPEG preview(s) ({:.2} MB) across {} preview directory(s).",
+            total_legacy_bytes as f64 / 1_048_576.0,
+            preview_dirs.len()
+        );
+    } else {
+        println!(
+            "✓ Compaction complete: {total_converted} converted, {total_skipped} removed (already WebP), {total_failed} failed."
+        );
+        if total_converted > 0 || total_skipped > 0 {
+            println!(
+                "Tip: Refresh catalogs without ML using: avicull organize-all --input \"{}\" --view-only",
+                args.input.display()
+            );
+        }
+    }
 
     Ok(())
 }

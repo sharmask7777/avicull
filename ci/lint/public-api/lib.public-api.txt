@@ -553,6 +553,7 @@ pub type avicull::classifier::TaxonPrediction = avicull::SpeciesPrediction
 pub mod avicull::cli
 pub enum avicull::cli::Commands
 pub avicull::cli::Commands::Clean(avicull::CleanArgs)
+pub avicull::cli::Commands::CompactPreviews(avicull::CompactPreviewsArgs)
 pub avicull::cli::Commands::Correct(avicull::CorrectArgs)
 pub avicull::cli::Commands::CreateMockDataset(avicull::CreateMockDatasetArgs)
 pub avicull::cli::Commands::Help(avicull::HelpArgs)
@@ -686,6 +687,22 @@ pub fn avicull::Cli::update_from_arg_matches_mut(&mut self, &mut clap_builder::p
 impl clap_builder::derive::Parser for avicull::Cli
 impl core::fmt::Debug for avicull::Cli
 pub fn avicull::Cli::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::cli::CompactPreviewsArgs
+pub avicull::cli::CompactPreviewsArgs::dry_run: bool
+pub avicull::cli::CompactPreviewsArgs::input: std::path::PathBuf
+impl clap_builder::derive::Args for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::augment_args<'b>(clap_builder::builder::command::Command) -> clap_builder::builder::command::Command
+pub fn avicull::CompactPreviewsArgs::augment_args_for_update<'b>(clap_builder::builder::command::Command) -> clap_builder::builder::command::Command
+pub fn avicull::CompactPreviewsArgs::group_id() -> core::option::Option<clap_builder::util::id::Id>
+impl clap_builder::derive::FromArgMatches for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::from_arg_matches(&clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::from_arg_matches_mut(&mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::update_from_arg_matches(&mut self, &clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<(), clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::update_from_arg_matches_mut(&mut self, &mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<(), clap_builder::Error>
+impl core::clone::Clone for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::clone(&self) -> Self
+impl core::fmt::Debug for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::cli::CorrectArgs
 pub avicull::cli::CorrectArgs::category: alloc::string::String
 pub avicull::cli::CorrectArgs::file: alloc::string::String
@@ -3437,6 +3454,7 @@ pub fn avicull::probe::ChangeReason::fmt(&self, &mut core::fmt::Formatter<'_>) -
 impl core::marker::StructuralPartialEq for avicull::probe::ChangeReason
 pub enum avicull::Commands
 pub avicull::Commands::Clean(avicull::CleanArgs)
+pub avicull::Commands::CompactPreviews(avicull::CompactPreviewsArgs)
 pub avicull::Commands::Correct(avicull::CorrectArgs)
 pub avicull::Commands::CreateMockDataset(avicull::CreateMockDatasetArgs)
 pub avicull::Commands::Help(avicull::HelpArgs)
@@ -3980,6 +3998,22 @@ pub fn avicull::Cli::update_from_arg_matches_mut(&mut self, &mut clap_builder::p
 impl clap_builder::derive::Parser for avicull::Cli
 impl core::fmt::Debug for avicull::Cli
 pub fn avicull::Cli::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::CompactPreviewsArgs
+pub avicull::CompactPreviewsArgs::dry_run: bool
+pub avicull::CompactPreviewsArgs::input: std::path::PathBuf
+impl clap_builder::derive::Args for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::augment_args<'b>(clap_builder::builder::command::Command) -> clap_builder::builder::command::Command
+pub fn avicull::CompactPreviewsArgs::augment_args_for_update<'b>(clap_builder::builder::command::Command) -> clap_builder::builder::command::Command
+pub fn avicull::CompactPreviewsArgs::group_id() -> core::option::Option<clap_builder::util::id::Id>
+impl clap_builder::derive::FromArgMatches for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::from_arg_matches(&clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::from_arg_matches_mut(&mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<Self, clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::update_from_arg_matches(&mut self, &clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<(), clap_builder::Error>
+pub fn avicull::CompactPreviewsArgs::update_from_arg_matches_mut(&mut self, &mut clap_builder::parser::matches::arg_matches::ArgMatches) -> core::result::Result<(), clap_builder::Error>
+impl core::clone::Clone for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::clone(&self) -> Self
+impl core::fmt::Debug for avicull::CompactPreviewsArgs
+pub fn avicull::CompactPreviewsArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::CorrectArgs
 pub avicull::CorrectArgs::category: alloc::string::String
 pub avicull::CorrectArgs::file: alloc::string::String

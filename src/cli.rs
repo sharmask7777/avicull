@@ -85,6 +85,10 @@ pub enum Commands {
     #[command(name = "render-catalog", alias = "catalog")]
     RenderCatalog(RenderCatalogArgs),
 
+    /// Compact legacy `.jpg`/`.jpeg` previews to 800px lossy WebP without running ML inference or touching SQLite
+    #[command(name = "compact-previews")]
+    CompactPreviews(CompactPreviewsArgs),
+
     /// Re-score species assignments and priors from stored visual embeddings in SQLite or forced neural inference
     Reclassify(ReclassifyArgs),
 
@@ -723,6 +727,18 @@ pub struct CorrectArgs {
     /// Validate the current AI classification as human-approved without changing species
     #[arg(long, default_value_t = false)]
     pub validate: bool,
+}
+
+/// Arguments for the `compact-previews` subcommand.
+#[derive(Args, Debug, Clone)]
+pub struct CompactPreviewsArgs {
+    /// Root archive or trip directory containing `avicull_catalog_files/previews/` or `.avicull/previews/`
+    #[arg(short, long, default_value = ".")]
+    pub input: PathBuf,
+
+    /// Report legacy JPEG previews and disk usage without converting or deleting any files
+    #[arg(long, default_value_t = false)]
+    pub dry_run: bool,
 }
 
 /// Arguments for the `help` subcommand.
