@@ -60,10 +60,11 @@ impl ManifestDb {
         let all = self.get_all_bundles(None)?;
 
         let is_in_root = |b: &AssetBundle| -> bool {
-            b.relative_path.as_ref().map_or_else(
-                || b.trip_folder_name.is_empty(),
-                |p| p.parent().is_none_or(|par| par.as_os_str().is_empty()),
-            )
+            b.relative_path
+                .as_ref()
+                .map_or(b.trip_folder_name.is_empty(), |p| {
+                    p.parent().is_none_or(|par| par.as_os_str().is_empty())
+                })
         };
 
         // Priority 1: Exact bundle_id match
