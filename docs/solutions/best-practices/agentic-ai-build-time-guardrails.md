@@ -65,7 +65,7 @@ Without automated, blocking local guardrails, human developers are forced to man
 ## Why This Matters
 - Prevents production crashes: Eliminating unwrap and panic calls guarantees that corrupt image headers or unexpected filesystem faults propagate graceful errors.
 - High velocity: Autonomous agents can iterate and self-correct against `scripts/verify.sh` without requiring human review of trivial lint or typing mistakes.
-- Zero license risk: Supply-chain audits ensure all dependencies maintain GPL-3.0-compatible licensing.
+- Zero license risk: Supply-chain audits ensure all dependencies maintain MIT-compatible licensing.
 
 ## When to Apply
 - Before committing any code change or opening a pull request.
