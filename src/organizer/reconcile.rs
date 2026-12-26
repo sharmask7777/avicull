@@ -278,12 +278,10 @@ pub fn reconcile_manual_disk_moves(
             }
 
             // Synchronize hardlink operations record with the new file destination
-            let updated_by_inode = if file_ino != 0 {
-                db.update_hardlink_destination_by_inode(&bundle_id, file_ino, &file_path)
-                    .unwrap_or(false)
-            } else {
-                false
-            };
+            let updated_by_inode = file_ino != 0
+                && db
+                    .update_hardlink_destination_by_inode(&bundle_id, file_ino, &file_path)
+                    .unwrap_or(false);
 
             if !updated_by_inode {
                 let _ =

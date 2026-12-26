@@ -605,15 +605,10 @@ pub fn execute_inplace_bundle_rename_with_stem(
         let has_collision = renames_plan.iter().any(|(src, rem)| {
             if let Some(parent) = src.parent() {
                 let target = parent.join(format!("{candidate_stem}{rem}"));
-                if target.exists() {
-                    if let Ok(canon_target) = target.canonicalize() {
-                        !seen_canonical.contains(&canon_target)
-                    } else {
-                        true
-                    }
-                } else {
-                    false
-                }
+                target.exists()
+                    && target
+                        .canonicalize()
+                        .map_or(true, |canon_target| !seen_canonical.contains(&canon_target))
             } else {
                 false
             }
