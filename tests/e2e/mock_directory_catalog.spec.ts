@@ -95,7 +95,7 @@ test.describe('Mock Directory Structure Catalog Visual & Interaction Tests', () 
 
     // Verify generated command block updates with avicull location command
     const commandText = page.locator('#bulkLocationCommandOutput');
-    await expect(commandText).toContainText('avicull location');
+    await expect(commandText).toContainText('$AVICULL_CMD location');
     await expect(commandText).toContainText('11.9960, 77.1350');
   });
 

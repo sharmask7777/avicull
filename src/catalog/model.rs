@@ -589,10 +589,19 @@ pub(super) fn build_catalog_payload_item(
         RoutingTier::NoBirdDetected => "NoBirdDetected",
     };
 
-    let relative_path = item
-        .subdirectory
-        .as_ref()
-        .map(|sub| format!("{sub}/{primary_filename}"));
+    let primary_rel = to_relative_string(&item.primary_image, output_root);
+    let primary_rel_path = Path::new(&primary_rel);
+    let relative_path = if primary_rel_path.is_relative()
+        && primary_rel_path
+            .parent()
+            .is_some_and(|p| !p.as_os_str().is_empty() && p.as_os_str() != ".")
+    {
+        Some(primary_rel)
+    } else {
+        item.subdirectory
+            .as_ref()
+            .map(|sub| format!("{sub}/{primary_filename}"))
+    };
 
     let payload_item = CatalogPayloadItem {
         id: item.bundle_id.clone(),

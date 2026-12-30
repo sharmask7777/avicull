@@ -93,7 +93,7 @@ test.describe('Avicull Taxa Categories & Unified Semantic Search E2E Tests', () 
     });
 
     const cmdOutput = page.locator('#commandOutput');
-    await expect(cmdOutput).toContainText('avicull correct --category "Mammalia" --species "Indian_Giant_Squirrel"');
+    await expect(cmdOutput).toContainText('$AVICULL_CMD correct --category "Mammalia" --species "Indian_Giant_Squirrel"');
   });
 
   test('status filter pills and dynamic category sub-pills interaction', async ({ page }) => {

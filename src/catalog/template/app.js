@@ -1546,7 +1546,7 @@ function copyCommandTextWithFeedback(text, btnId, fallbackTitle, options = {}) {
     });
 }
 function buildAvicullInvocation(subcommandArgs) {
-    return `avicull ${subcommandArgs} 2>/dev/null || $AVICULL_CMD ${subcommandArgs}`;
+    return `$AVICULL_CMD ${subcommandArgs}`;
 }
 function getOrganizeModeFlag() {
     if (CATALOG_DATA.mode === 'hierarchy')
@@ -1575,9 +1575,10 @@ function buildCorrectionAction(item, species, category) {
     const escTargetFile = escapeShellArg(targetFile);
     const itemCat = targetItem.category || AssetCategory.NO_SUBJECT_DETECTED;
     const cat = isAnyNoSubject ? 'No_Subject_Detected' : (category || resolveTargetCategory(species, itemCat));
+    const modeFlag = getOrganizeModeFlag();
     const args = newSlug
-        ? `correct --category "${cat}" --species "${newSlug}" --file "${escTargetFile}"`
-        : `correct --category "${cat}" --file "${escTargetFile}"`;
+        ? `correct --category "${cat}" --species "${newSlug}" --file "${escTargetFile}" ${modeFlag}`
+        : `correct --category "${cat}" --file "${escTargetFile}" ${modeFlag}`;
     const avicullLines = [`  ${buildAvicullInvocation(args)}`];
     const commands = [];
     const currentPath = targetItem.current_path;
@@ -1687,8 +1688,9 @@ function buildCorrectionAction(item, species, category) {
 function buildValidationAction(item) {
     const targetFile = item.relative_path || item.original_stem;
     const escTargetFile = escapeShellArg(targetFile);
+    const modeFlag = getOrganizeModeFlag();
     return {
-        avicullLines: [`  ${buildAvicullInvocation(`correct --validate --file "${escTargetFile}"`)}`],
+        avicullLines: [`  ${buildAvicullInvocation(`correct --validate --file "${escTargetFile}" ${modeFlag}`)}`],
         fallbackLines: []
     };
 }
@@ -2645,13 +2647,14 @@ function buildReclassifyActionLines() {
         const locArg = escLoc ? ` --location "${escLoc}"` : '';
         avicullLines.push(`  ${buildAvicullInvocation(`location${locArg} --reclassify`)}`);
     }
+    const modeFlag = getOrganizeModeFlag();
     for (const d of reclassifyDiffItems) {
         if (d.choice === 'take' && d.currentSpecies !== d.proposedSpecies) {
             const targetFile = d.item.relative_path || d.item.original_stem;
             const escTargetFile = escapeShellArg(targetFile);
             const escSpec = escapeShellArg(d.proposedSpecies);
             const cat = d.item.category || AssetCategory.NO_SUBJECT_DETECTED;
-            avicullLines.push(`  ${buildAvicullInvocation(`correct --category "${cat}" --species "${escSpec}" --file "${escTargetFile}"`)}`);
+            avicullLines.push(`  ${buildAvicullInvocation(`correct --category "${cat}" --species "${escSpec}" --file "${escTargetFile}" ${modeFlag}`)}`);
         }
     }
     return { avicullLines, fallbackLines: [] };

@@ -24,6 +24,7 @@ impl ManifestDb {
 
         let child_bundles = child_db.get_all_bundles(None)?;
         let latest_run_id = child_db.get_latest_run_id()?.unwrap_or_default();
+        let child_mode = child_db.get_latest_run_mode().ok().flatten();
         let deep_mtime = child_db
             .get_directory_sync_state(".")
             .ok()
@@ -56,12 +57,24 @@ impl ManifestDb {
             }
 
             let import_run_id = format!("import_{}", Utc::now().timestamp_millis());
+            let run_config_json = match child_mode {
+                Some(crate::types::OrganizationMode::InPlace) => {
+                    r#"{"source":"child_manifest_import","mode":"in_place"}"#
+                }
+                Some(crate::types::OrganizationMode::InPlaceRename) => {
+                    r#"{"source":"child_manifest_import","mode":"in_place_rename"}"#
+                }
+                Some(crate::types::OrganizationMode::HierarchicalHardlinkHierarchy) => {
+                    r#"{"source":"child_manifest_import","mode":"hierarchy"}"#
+                }
+                None => r#"{"source":"child_manifest_import"}"#,
+            };
             self.record_run(
                 &import_run_id,
                 rel_subdir,
                 rel_subdir,
                 false,
-                r#"{"source":"child_manifest_import"}"#,
+                run_config_json,
             )?;
 
             let mut decisions = Vec::with_capacity(child_bundles.len());

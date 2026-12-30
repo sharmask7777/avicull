@@ -1547,7 +1547,7 @@ const cmdsHier = buildMoveCommands("No Bird Detected");
 const cmdsHierStr = cmdsHier.join("\n");
 console.log("Hierarchy commands:\n", cmdsHierStr);
 
-if (!cmdsHierStr.includes('avicull correct --category "No_Subject_Detected" --species "_No_Bird_Detected" --file "IMG_2001"') && !cmdsHierStr.includes('avicull correct --category "Bird" --species "_No_Bird_Detected" --file "IMG_2001"')) {{
+if (!cmdsHierStr.includes('$AVICULL_CMD correct --category "No_Subject_Detected" --species "_No_Bird_Detected" --file "IMG_2001"') && !cmdsHierStr.includes('$AVICULL_CMD correct --category "Bird" --species "_No_Bird_Detected" --file "IMG_2001"')) {{
   console.error("Failed: avicull correct command did not use _No_Bird_Detected. Got:", cmdsHierStr);
   process.exit(1);
 }}
@@ -1577,7 +1577,7 @@ const cmdsInplace = buildMoveCommands("No Bird Detected");
 const cmdsInplaceStr = cmdsInplace.join("\n");
 console.log("In-place commands:\n", cmdsInplaceStr);
 
-if (!cmdsInplaceStr.includes('avicull correct --category "No_Subject_Detected" --species "_No_Bird_Detected" --file "IMG_2002"') && !cmdsInplaceStr.includes('avicull correct --category "Bird" --species "_No_Bird_Detected" --file "IMG_2002"')) {{
+if (!cmdsInplaceStr.includes('$AVICULL_CMD correct --category "No_Subject_Detected" --species "_No_Bird_Detected" --file "IMG_2002"') && !cmdsInplaceStr.includes('$AVICULL_CMD correct --category "Bird" --species "_No_Bird_Detected" --file "IMG_2002"')) {{
   console.error("Failed: avicull correct command in in-place mode did not use _No_Bird_Detected. Got:", cmdsInplaceStr);
   process.exit(1);
 }}
@@ -1714,11 +1714,10 @@ fn test_catalog_template_generates_command_structure_and_binary_discovery() {
         "Template must define buildMoveCommands to structure correction commands"
     );
     assert!(
-        html.contains("avicull correct")
-            && html.contains("--category")
+        html.contains("correct --category")
             && html.contains("--species")
             && html.contains("--file"),
-        "Template must output 'avicull correct --category ... --species ... --file ...' command"
+        "Template must output 'correct --category ... --species ... --file ...' command"
     );
     assert!(
         html.contains("command -v avicull"),
@@ -4493,9 +4492,9 @@ run().catch(e => {{ console.error(e); process.exit(1); }});
         "Multi-item command must invoke render-catalog once at the end:\n{multi_cmd}"
     );
     assert_eq!(
-        multi_cmd.matches("avicull correct ").count(),
+        multi_cmd.matches("$AVICULL_CMD correct ").count(),
         2,
-        "Multi-item command must invoke avicull correct once per item:\n{multi_cmd}"
+        "Multi-item command must invoke $AVICULL_CMD correct once per item:\n{multi_cmd}"
     );
 
     let batch_download = parsed["batchDownload"].as_str().unwrap();

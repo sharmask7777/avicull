@@ -399,7 +399,7 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
       await locInput.fill('Keoladeo, Bharatpur');
 
       const cmdBox = page.locator('#locationCommandOutput');
-      await expect(cmdBox).toContainText('avicull location --location "Keoladeo, Bharatpur"');
+      await expect(cmdBox).toContainText('$AVICULL_CMD location --location "Keoladeo, Bharatpur"');
 
       // Add to batch script
       await page.locator('#btnAddLocationToBatch').click();
@@ -441,7 +441,7 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
 
       // Verify generated command targets the subdirectory with --dir
       const cmdBox = page.locator('#locationCommandOutput');
-      await expect(cmdBox).toContainText('avicull location --dir "Leh Valley/Shey Marshes" --location "Shey, Ladakh"');
+      await expect(cmdBox).toContainText('$AVICULL_CMD location --dir "Leh Valley/Shey Marshes" --location "Shey, Ladakh"');
 
       // Close modal
       await page.locator('#locationModal .modal-close').click();
@@ -678,7 +678,7 @@ test.describe('Avicull Bird Photo Catalog E2E Tests', () => {
 
       // Command box / batch script outputs avicull correct --validate --file "..."
       const batchScript = await page.evaluate(() => batchCommands.flatMap((b: any) => b.commands).join('\n'));
-      expect(batchScript).toContain('avicull correct --validate --file "IMG_0001"');
+      expect(batchScript).toContain('$AVICULL_CMD correct --validate --file "IMG_0001"');
 
       // Filtering by Human-Validated shows only the validated card
       await validatedPill.click();

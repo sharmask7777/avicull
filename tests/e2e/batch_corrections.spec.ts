@@ -83,7 +83,7 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     const lines = copiedText.split('\n').map(l => l.trim());
     const commentLines = lines.filter(l => l.startsWith('#'));
     expect(commentLines.length).toBe(0);
-    expect(copiedText).toContain('avicull correct');
+    expect(copiedText).toContain('$AVICULL_CMD correct');
     expect(copiedText).toContain('--file');
     expect(copiedText).toContain('render-catalog --input "."');
     expect(copiedText).toContain('[WARN] Failed to refresh catalog.html');
@@ -102,7 +102,7 @@ test.describe('Batch Corrections Queue & Sequential Updates (Issue #20 & #25)', 
     const cmdText = await page.locator('#commandOutput').textContent();
     expect(cmdText).not.toBeNull();
     expect((cmdText!.match(/AVICULL_CMD=""/g) || []).length).toBe(1);
-    expect((cmdText!.match(/avicull correct /g) || []).length).toBe(2);
+    expect((cmdText!.match(/\$AVICULL_CMD correct /g) || []).length).toBe(2);
     expect((cmdText!.match(/render-catalog --input "\."/g) || []).length).toBe(1);
   });
 

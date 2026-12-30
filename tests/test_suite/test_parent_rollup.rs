@@ -243,3 +243,128 @@ fn test_parent_rollup_preserves_nested_subdirectories_and_heals_missing_bundles(
         "Parent rollup must automatically self-heal and re-import missing bundles without --force!"
     );
 }
+
+#[test]
+fn test_parent_rollup_catalog_relative_path_matches_manifest_and_preserves_mode() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+
+    let trip = root.join("Trip_2025");
+    let nested = trip.join("processed");
+    fs::create_dir_all(&nested).expect("create nested processed dir");
+    fs::write(nested.join("IMG_0101.JPG"), b"fake_jpeg_101").expect("write img101");
+
+    let mut args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    args.mode = avicull::types::OrganizationMode::InPlaceRename;
+    run_organize(&args).expect("organize trip in-place-rename");
+
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.mode = avicull::types::OrganizationMode::InPlaceRename;
+    run_parent_rollup(&all_args, &[trip]).expect("run parent rollup");
+
+    let parent_manifest = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open(&parent_manifest).expect("open parent db");
+
+    assert_eq!(
+        db.get_latest_run_mode().expect("get latest run mode"),
+        Some(avicull::types::OrganizationMode::InPlaceRename),
+        "Parent rollup manifest must preserve child run mode"
+    );
+
+    let html = fs::read_to_string(root.join(DEFAULT_CATALOG_FILENAME)).expect("read catalog.html");
+    let start_marker = "<script id=\"catalog-data\" type=\"application/json\">";
+    let start = html
+        .find(start_marker)
+        .expect("catalog-data script tag present")
+        + start_marker.len();
+    let end = html[start..]
+        .find("</script>")
+        .expect("catalog-data closing tag present")
+        + start;
+    let payload: serde_json::Value =
+        serde_json::from_str(&html[start..end]).expect("parse catalog-data json");
+    let item = payload["items"][0].clone();
+
+    let rel_path = item["relative_path"]
+        .as_str()
+        .expect("item must have relative_path");
+    assert_eq!(
+        rel_path, "Trip_2025/processed/IMG_0101.JPG",
+        "Parent rollup relative_path must preserve nested subdirectory segments"
+    );
+    assert_eq!(
+        item["subdirectory"].as_str(),
+        Some("Trip_2025/processed"),
+        "Parent rollup subdirectory must preserve nested subdirectory segments"
+    );
+    assert_eq!(
+        item["preview_url"].as_str(),
+        Some("Trip_2025/avicull_catalog_files/previews/IMG_0101.webp"),
+        "Parent rollup preview_url must still resolve to top-level child trip previews"
+    );
+    assert!(
+        db.find_bundle_by_query(rel_path)
+            .expect("query bundle by catalog relative_path")
+            .is_some(),
+        "catalog relative_path '{rel_path}' must resolve unambiguously in parent manifest.sqlite"
+    );
+}
+
+#[test]
+fn test_parent_rollup_hierarchy_mode_preserves_nested_relative_path() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+
+    let trip = root.join("Trip_2025");
+    let nested = trip.join("processed");
+    fs::create_dir_all(&nested).expect("create nested processed dir");
+    fs::write(nested.join("IMG_0102.JPG"), b"fake_jpeg_102").expect("write img102");
+
+    let out_root = root.join("birds_hierarchy");
+    let mut args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    args.mode = avicull::types::OrganizationMode::HierarchicalHardlinkHierarchy;
+    args.output = Some(out_root.join("Trip_2025"));
+    run_organize(&args).expect("organize trip in hierarchy mode");
+
+    let mut all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    all_args.mode = avicull::types::OrganizationMode::HierarchicalHardlinkHierarchy;
+    all_args.output = Some(out_root.clone());
+    run_parent_rollup(&all_args, &[trip]).expect("run hierarchy parent rollup");
+
+    let parent_manifest = out_root.join(".avicull").join("manifest.sqlite");
+    let parent_manifest = if parent_manifest.exists() {
+        parent_manifest
+    } else {
+        out_root.join(CATALOG_FILES_DIR).join("manifest.sqlite")
+    };
+    let db = ManifestDb::open(&parent_manifest).expect("open parent hierarchy db");
+
+    let html = fs::read_to_string(out_root.join(DEFAULT_CATALOG_FILENAME))
+        .expect("read hierarchy catalog.html");
+    let start_marker = "<script id=\"catalog-data\" type=\"application/json\">";
+    let start = html
+        .find(start_marker)
+        .expect("catalog-data script tag present")
+        + start_marker.len();
+    let end = html[start..]
+        .find("</script>")
+        .expect("catalog-data closing tag present")
+        + start;
+    let payload: serde_json::Value =
+        serde_json::from_str(&html[start..end]).expect("parse catalog-data json");
+    let item = payload["items"][0].clone();
+
+    let rel_path = item["relative_path"]
+        .as_str()
+        .expect("item must have relative_path");
+    assert_eq!(
+        rel_path, "Trip_2025/processed/IMG_0102.JPG",
+        "Hierarchy parent rollup relative_path must preserve nested subdirectory segments"
+    );
+    assert!(
+        db.find_bundle_by_query(rel_path)
+            .expect("query bundle by catalog relative_path")
+            .is_some(),
+        "catalog relative_path '{rel_path}' must resolve unambiguously in hierarchy parent manifest.sqlite"
+    );
+}
