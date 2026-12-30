@@ -460,6 +460,18 @@ fn test_models_update_outside_repo_resolves_embedded_script() {
             .is_file(),
         "models update should sync regional_checklists.json into cache_dir"
     );
+    let extracted_curated = temp_cache
+        .path()
+        .join("scripts")
+        .join("curated_multi_taxa.json");
+    assert!(
+        extracted_curated.is_file(),
+        "models update should extract curated_multi_taxa.json alongside build_taxonomy_embeddings.py"
+    );
+    assert_eq!(
+        fs::read_to_string(&extracted_curated).expect("read extracted curated_multi_taxa.json"),
+        avicull::types::CURATED_MULTI_TAXA_JSON
+    );
 }
 
 #[test]
@@ -492,5 +504,73 @@ fn test_resolve_embedded_script_extracts_shared_helper() {
     assert!(
         cache_dir.join("_shared.py").is_file(),
         "_shared.py must be extracted alongside infer.py"
+    );
+}
+
+#[test]
+fn test_resolve_build_taxonomy_script_extracts_curated_multi_taxa_and_runs_standalone() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let empty_cwd = dir.path().join("empty_cwd");
+    let cache_dir = dir.path().join("cache").join("scripts");
+    std::fs::create_dir_all(&empty_cwd).unwrap();
+
+    let script_path = resolve_build_taxonomy_script_in(&empty_cwd, None, &cache_dir).unwrap();
+    assert_eq!(script_path, cache_dir.join("build_taxonomy_embeddings.py"));
+    assert!(
+        cache_dir.join("_shared.py").is_file(),
+        "_shared.py must be extracted alongside build_taxonomy_embeddings.py"
+    );
+
+    let curated_path = cache_dir.join("curated_multi_taxa.json");
+    assert!(
+        curated_path.is_file(),
+        "curated_multi_taxa.json must be extracted alongside build_taxonomy_embeddings.py"
+    );
+    assert_eq!(
+        fs::read_to_string(&curated_path).expect("read extracted curated_multi_taxa.json"),
+        avicull::types::CURATED_MULTI_TAXA_JSON
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = fs::metadata(&curated_path)
+            .expect("curated_multi_taxa.json metadata")
+            .permissions()
+            .mode();
+        assert_eq!(perms & 0o777, 0o644);
+    }
+
+    fs::write(&curated_path, "[]").expect("write stale curated_multi_taxa.json");
+    resolve_build_taxonomy_script_in(&empty_cwd, None, &cache_dir).unwrap();
+    assert_eq!(
+        fs::read_to_string(&curated_path).expect("read refreshed curated_multi_taxa.json"),
+        avicull::types::CURATED_MULTI_TAXA_JSON
+    );
+
+    let output = Command::new("python3")
+        .current_dir(&empty_cwd)
+        .args([
+            "-c",
+            "import importlib.util, sys; \
+             s = sys.argv[1]; \
+             sys.path.insert(0, sys.argv[2]); \
+             spec = importlib.util.spec_from_file_location('bte', s); \
+             mod = importlib.util.module_from_spec(spec); \
+             sys.modules['bte'] = mod; \
+             spec.loader.exec_module(mod); \
+             entries = mod.load_curated_non_avian_taxa(); \
+             assert len(entries) >= 10, len(entries)",
+            script_path.to_str().expect("utf8 script path"),
+            cache_dir.to_str().expect("utf8 cache dir"),
+        ])
+        .output()
+        .expect("execute python3 on extracted build_taxonomy_embeddings.py");
+
+    assert!(
+        output.status.success(),
+        "extracted build_taxonomy_embeddings.py must load curated taxa standalone; stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }

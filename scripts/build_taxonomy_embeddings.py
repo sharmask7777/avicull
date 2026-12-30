@@ -226,13 +226,21 @@ def parse_taxonomy_records(
 
 # Curated representative multi-taxa records for open-set classification
 def load_curated_multi_taxa() -> list[dict[str, Any]]:
-    """Load curated multi-taxa records from data/curated_multi_taxa.json."""
+    """Load curated multi-taxa records from data/curated_multi_taxa.json or script directory."""
     from pathlib import Path
 
-    curated_path = Path(__file__).resolve().parent.parent / "data" / "curated_multi_taxa.json"
-    with curated_path.open(encoding="utf-8") as handle:
-        data: list[dict[str, Any]] = json.load(handle)
-    return data
+    script_dir = Path(__file__).resolve().parent
+    candidates = (
+        script_dir.parent / "data" / "curated_multi_taxa.json",
+        script_dir / "curated_multi_taxa.json",
+    )
+    for curated_path in candidates:
+        if curated_path.is_file():
+            with curated_path.open(encoding="utf-8") as handle:
+                data: list[dict[str, Any]] = json.load(handle)
+            return data
+    checked = ", ".join(str(path) for path in candidates)
+    raise FileNotFoundError(f"curated_multi_taxa.json not found; checked: {checked}")
 
 
 def load_curated_non_avian_taxa() -> tuple[TaxonomyEntry, ...]:
