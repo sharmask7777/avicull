@@ -303,6 +303,49 @@ class TestBuildTaxonomyEmbeddings(unittest.TestCase):
         self.assertTrue(hasattr(bte, "load_curated_multi_taxa"))
         self.assertEqual(bte.load_curated_multi_taxa(), expected)
 
+    def test_load_curated_multi_taxa_standalone_sibling_and_missing(self) -> None:
+        """load_curated_multi_taxa falls back to sibling JSON and errors clearly if absent."""
+        import importlib.util
+        import json
+        import shutil
+        import sys
+        import tempfile
+        from pathlib import Path
+
+        repo_root = Path(__file__).resolve().parent.parent
+        src_script = repo_root / "scripts" / "build_taxonomy_embeddings.py"
+        src_shared = repo_root / "scripts" / "_shared.py"
+        src_curated = repo_root / "data" / "curated_multi_taxa.json"
+        expected = json.loads(src_curated.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            scripts_dir = Path(tmp) / "scripts"
+            scripts_dir.mkdir()
+            dst_script = scripts_dir / "build_taxonomy_embeddings.py"
+            shutil.copy2(src_script, dst_script)
+            shutil.copy2(src_shared, scripts_dir / "_shared.py")
+
+            spec = importlib.util.spec_from_file_location("standalone_bte", dst_script)
+            assert spec is not None and spec.loader is not None
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules["standalone_bte"] = mod
+            sys.path.insert(0, str(scripts_dir))
+            try:
+                spec.loader.exec_module(mod)
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    mod.load_curated_multi_taxa()
+                self.assertIn(
+                    str(scripts_dir.parent / "data" / "curated_multi_taxa.json"),
+                    str(ctx.exception),
+                )
+                self.assertIn(str(scripts_dir / "curated_multi_taxa.json"), str(ctx.exception))
+
+                shutil.copy2(src_curated, scripts_dir / "curated_multi_taxa.json")
+                self.assertEqual(mod.load_curated_multi_taxa(), expected)
+            finally:
+                sys.path.remove(str(scripts_dir))
+                sys.modules.pop("standalone_bte", None)
+
 
 if __name__ == "__main__":
     unittest.main()

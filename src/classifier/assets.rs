@@ -80,7 +80,7 @@ fn resolve_embedded_script(script_name: &str, embedded_payload: &str) -> Result<
 /// # Returns
 /// The resolved path to the script.
 ///
-fn extract_if_stale(target_path: &Path, embedded_payload: &str) -> Result<()> {
+fn extract_if_stale(target_path: &Path, embedded_payload: &str, executable: bool) -> Result<()> {
     let needs_extraction = match std::fs::read(target_path) {
         Ok(existing) => blake3::hash(&existing) != blake3::hash(embedded_payload.as_bytes()),
         Err(_) => true,
@@ -96,9 +96,10 @@ fn extract_if_stale(target_path: &Path, embedded_payload: &str) -> Result<()> {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
+                let mode = if executable { 0o755 } else { 0o644 };
                 let _ = std::fs::set_permissions(
                     temp_file.path(),
-                    std::fs::Permissions::from_mode(0o755),
+                    std::fs::Permissions::from_mode(mode),
                 );
             }
             temp_file.persist(target_path).map_err(|e| e.error)?;
@@ -129,9 +130,16 @@ pub fn resolve_embedded_script_in(
     }
 
     let target_path = cache_dir.join(script_name);
-    extract_if_stale(&target_path, embedded_payload)?;
+    extract_if_stale(&target_path, embedded_payload, true)?;
     if matches!(script_name, "infer.py" | "build_taxonomy_embeddings.py") {
-        extract_if_stale(&cache_dir.join("_shared.py"), EMBEDDED_SHARED_SCRIPT)?;
+        extract_if_stale(&cache_dir.join("_shared.py"), EMBEDDED_SHARED_SCRIPT, true)?;
+    }
+    if script_name == "build_taxonomy_embeddings.py" {
+        extract_if_stale(
+            &cache_dir.join("curated_multi_taxa.json"),
+            crate::types::CURATED_MULTI_TAXA_JSON,
+            false,
+        )?;
     }
 
     Ok(target_path)
