@@ -388,7 +388,7 @@ if (reclassifyDiffItems.length !== 3) {
 }
 
 const cmds = buildReclassifyCommands().join("\n");
-if (!cmds.includes('avicull location --dir "nagarhole" --location "12.06000, 76.15111" --reclassify')) {
+if (!cmds.includes('$AVICULL_CMD location --dir "nagarhole" --location "12.06000, 76.15111" --reclassify')) {
   console.error("Expected location --reclassify command, got:", cmds);
   process.exit(1);
 }
@@ -524,9 +524,9 @@ const item1 = CATALOG_DATA.items[0];
 const item2 = CATALOG_DATA.items[1];
 
 const cmds1 = buildMoveCommandsForItem(item1, 'Painted_Stork');
-const correctCmd1 = cmds1.find(cmd => cmd.includes('avicull correct'));
+const correctCmd1 = cmds1.find(cmd => cmd.includes('$AVICULL_CMD correct'));
 if (!correctCmd1) {
-  console.error("Missing avicull correct command in cmds1:", cmds1);
+  console.error("Missing $AVICULL_CMD correct command in cmds1:", cmds1);
   process.exit(1);
 }
 
@@ -537,7 +537,7 @@ if (!correctCmd1.includes('--file "Dubare - 2 and nagarhole 2024 /Processed - co
 }
 
 const cmds2 = buildMoveCommandsForItem(item2, 'Painted_Stork');
-const correctCmd2 = cmds2.find(cmd => cmd.includes('avicull correct'));
+const correctCmd2 = cmds2.find(cmd => cmd.includes('$AVICULL_CMD correct'));
 if (!correctCmd2.includes('--file "Kashmir and Dubare -1  2024/Processed/Dubare compressed/dubare_19.jpg"')) {
   console.error("Expected unambiguous relative path for item2, but got:", correctCmd2);
   process.exit(1);
@@ -550,6 +550,57 @@ console.log("RELATIVE PATH DISAMBIGUATION TEST PASSED");
     assert!(
         output.status.success(),
         "Node disambiguation test runner must succeed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_catalog_html_correction_commands_single_invocation_and_mode() {
+    let dir = tempdir().unwrap();
+    let item = make_reclassify_item(
+        "b1",
+        "1X7A7100_raw-denoise",
+        "wayanad/processed",
+        "Slaty-legged Crake",
+        0.4,
+    );
+    let out = dir.path().join("bird_catalog.html");
+    generate_html_catalog("Test Trip", &[item], OrganizationMode::InPlaceRename, &out).unwrap();
+    let html = std::fs::read_to_string(&out).unwrap();
+
+    let output = run_catalog_js_in_node(
+        &html,
+        r#"
+const item = CATALOG_DATA.items[0];
+const cmds = buildMoveCommandsForItem(item, 'Crimson-backed_Sunbird');
+const joined = cmds.join("\n");
+
+if (joined.includes('2>/dev/null || $AVICULL_CMD')) {
+  console.error("Command must not duplicate avicull invocation or swallow stderr:\n", joined);
+  process.exit(1);
+}
+if (!joined.includes('$AVICULL_CMD correct --category "Bird" --species "Crimson-backed_Sunbird" --file "wayanad/processed/1X7A7100_raw-denoise.jpg" --mode in-place-rename')) {
+  console.error("Expected single $AVICULL_CMD invocation with nested path and --mode in-place-rename, got:\n", joined);
+  process.exit(1);
+}
+
+const valAction = buildValidationAction(item);
+const valJoined = valAction.avicullLines.join("\n");
+if (valJoined.includes('2>/dev/null || $AVICULL_CMD')) {
+  console.error("Validation command must not duplicate avicull invocation:\n", valJoined);
+  process.exit(1);
+}
+if (!valJoined.includes('$AVICULL_CMD correct --validate --file "wayanad/processed/1X7A7100_raw-denoise.jpg" --mode in-place-rename')) {
+  console.error("Expected single $AVICULL_CMD validate invocation with nested path and --mode in-place-rename, got:\n", valJoined);
+  process.exit(1);
+}
+console.log("SINGLE INVOCATION AND MODE TEST PASSED");
+"#,
+    );
+
+    assert!(
+        output.status.success(),
+        "Node single-invocation test must succeed:\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
 }

@@ -483,7 +483,9 @@ pub fn run_parent_rollup<'a>(
             }
             CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None)
         };
-        item.subdirectory = Some(child_sub);
+        if item.subdirectory.is_none() {
+            item.subdirectory = Some(child_sub);
+        }
         catalog_items.push(item);
     }
 

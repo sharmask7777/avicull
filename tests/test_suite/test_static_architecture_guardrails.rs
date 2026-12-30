@@ -455,8 +455,12 @@ fn test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog() {
     );
     assert_eq!(
         content.matches("2>/dev/null || $AVICULL_CMD").count(),
-        1,
-        "avicull fallback invocation must only be defined in buildAvicullInvocation"
+        0,
+        "buildAvicullInvocation must not duplicate avicull invocation or swallow stderr"
+    );
+    assert!(
+        content.contains("return `$AVICULL_CMD ${subcommandArgs}`;"),
+        "buildAvicullInvocation must invoke $AVICULL_CMD once"
     );
     for fn_name in [
         "copyCurrentCommand",
