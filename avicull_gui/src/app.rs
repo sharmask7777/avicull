@@ -6,7 +6,7 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -284,7 +284,15 @@ enum DbWriteJob {
     },
 }
 
-fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
+fn record_dirty_roots(pending: &Arc<Mutex<Vec<PathBuf>>>, roots: &[PathBuf]) {
+    if !roots.is_empty() {
+        if let Ok(mut guard) = pending.lock() {
+            guard.extend(roots.iter().cloned());
+        }
+    }
+}
+
+fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sender<DbWriteJob> {
     let (tx, rx) = mpsc::channel::<DbWriteJob>();
     let _ = thread::Builder::new()
         .name("avicull-db-writer".to_string())
@@ -315,6 +323,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                 )
                             })
                             .map_err(|e| e.to_string());
+                        if let Ok(ref outcome) = res {
+                            record_dirty_roots(&pending_dirty_roots, &outcome.dirty_catalog_roots);
+                        }
                         let _ = reply.send(res);
                     }
                     DbWriteJob::ValidateBatch {
@@ -341,7 +352,13 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             propagate_burst: false,
                                         },
                                     ) {
-                                        Ok(outcome) => outcomes.push(outcome),
+                                        Ok(outcome) => {
+                                            record_dirty_roots(
+                                                &pending_dirty_roots,
+                                                &outcome.dirty_catalog_roots,
+                                            );
+                                            outcomes.push(outcome);
+                                        }
                                         Err(e) => {
                                             err_out = Some(e.to_string());
                                             break;
@@ -381,6 +398,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                 )
                             })
                             .map_err(|e| e.to_string());
+                        if let Ok(ref outcome) = res {
+                            record_dirty_roots(&pending_dirty_roots, &outcome.dirty_catalog_roots);
+                        }
                         let _ = reply.send(res);
                     }
                     DbWriteJob::CorrectBatch {
@@ -411,7 +431,13 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             propagate_burst: false,
                                         },
                                     ) {
-                                        Ok(outcome) => outcomes.push(outcome),
+                                        Ok(outcome) => {
+                                            record_dirty_roots(
+                                                &pending_dirty_roots,
+                                                &outcome.dirty_catalog_roots,
+                                            );
+                                            outcomes.push(outcome);
+                                        }
                                         Err(e) => {
                                             err_out = Some(e.to_string());
                                             break;
@@ -425,6 +451,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                     }
                     DbWriteJob::Undo { entries, reply } => {
                         let res = revert_edit_undo_entries(&entries).map_err(|e| e.to_string());
+                        if let Ok(ref roots) = res {
+                            record_dirty_roots(&pending_dirty_roots, roots);
+                        }
                         let _ = reply.send(res);
                     }
                     DbWriteJob::SetLocation {
@@ -450,6 +479,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                 )
                             })
                             .map_err(|e| e.to_string());
+                        if let Ok(ref outcome) = res {
+                            record_dirty_roots(&pending_dirty_roots, &outcome.dirty_catalog_roots);
+                        }
                         let _ = reply.send(res);
                     }
                     DbWriteJob::SetLocationBatch {
@@ -475,7 +507,13 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             propagate_burst: false,
                                         },
                                     ) {
-                                        Ok(outcome) => outcomes.push((bundle_id, outcome)),
+                                        Ok(outcome) => {
+                                            record_dirty_roots(
+                                                &pending_dirty_roots,
+                                                &outcome.dirty_catalog_roots,
+                                            );
+                                            outcomes.push((bundle_id, outcome));
+                                        }
                                         Err(e) => {
                                             err_out = Some(e.to_string());
                                             break;
@@ -519,7 +557,13 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             propagate_burst: false,
                                         },
                                     ) {
-                                        Ok(outcome) => outcomes.push(outcome),
+                                        Ok(outcome) => {
+                                            record_dirty_roots(
+                                                &pending_dirty_roots,
+                                                &outcome.dirty_catalog_roots,
+                                            );
+                                            outcomes.push(outcome);
+                                        }
                                         Err(e) => {
                                             err_out = Some(e.to_string());
                                             break;
@@ -602,6 +646,7 @@ pub struct AvicullApp {
     archive_load_gen: u64,
     html_debounce_gen: u64,
     db_writer: mpsc::Sender<DbWriteJob>,
+    pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>,
     persist_prefs: bool,
 }
 
@@ -618,7 +663,8 @@ impl AvicullApp {
         let commands = all_command_descriptors();
         let palette = CommandPalette::new(&commands);
         let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
-        let db_writer = spawn_db_writer();
+        let pending_dirty_roots = Arc::new(Mutex::new(Vec::new()));
+        let db_writer = spawn_db_writer(Arc::clone(&pending_dirty_roots));
 
         let tax_task = cx
             .background_executor()
@@ -686,6 +732,7 @@ impl AvicullApp {
             archive_load_gen: 0,
             html_debounce_gen: 0,
             db_writer,
+            pending_dirty_roots,
             persist_prefs: persist,
         }
     }
@@ -2044,8 +2091,10 @@ impl AvicullApp {
         }
     }
 
-    /// Blocks until all previously queued writes on `avicull-db-writer` have finished.
-    pub fn drain_db_writer(&self) {
+    /// Blocks until all previously queued writes on `avicull-db-writer` have finished,
+    /// then absorbs any dirty catalog roots (including parent-rollup child roots) recorded
+    /// immediately on commit by the worker thread.
+    pub fn drain_db_writer(&mut self) {
         let (tx, rx) = mpsc::sync_channel(0);
         if self
             .db_writer
@@ -2053,6 +2102,14 @@ impl AvicullApp {
             .is_ok()
         {
             let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+        let committed_roots = self
+            .pending_dirty_roots
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        for root in committed_roots {
+            self.html_sync.mark_dirty(root);
         }
     }
 
@@ -2272,7 +2329,9 @@ impl AvicullApp {
         cx.notify();
 
         let req_gen = self.archive_load_gen;
-        self.html_sync.mark_dirty(snap.archive_root.clone());
+        let archive_root = snap.archive_root.clone();
+        let was_dirty = self.html_sync.is_dirty(&archive_root);
+        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Validate {
             manifest_path: snap.manifest_path.clone(),
@@ -2295,6 +2354,8 @@ impl AvicullApp {
                             app.html_sync.mark_dirty(root);
                         }
                         app.schedule_debounced_html_sync(cx);
+                    } else if !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
                     }
                     return;
                 }
@@ -2303,6 +2364,9 @@ impl AvicullApp {
                         app.finish_edit_outcome(outcome, "Validated", cx);
                     }
                     Err(err) => {
+                        if !was_dirty {
+                            app.html_sync.clear_dirty(&archive_root);
+                        }
                         app.rollback_rows(&prev_rows);
                         app.push_toast(ToastLevel::Error, "Validation failed", Some(err), cx);
                     }
@@ -2330,7 +2394,9 @@ impl AvicullApp {
             .collect();
         let prev_rows = snapshot_rows(&snap, &targets);
         let req_gen = self.archive_load_gen;
-        self.html_sync.mark_dirty(snap.archive_root.clone());
+        let archive_root = snap.archive_root.clone();
+        let was_dirty = self.html_sync.is_dirty(&archive_root);
+        self.html_sync.mark_dirty(archive_root.clone());
         self.apply_optimistic_rows(&targets, |r| {
             r.review_state = ReviewState::HumanValidated;
             r.is_user_override = true;
@@ -2356,6 +2422,9 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
+                    if outcomes.is_empty() && maybe_err.is_some() && !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
+                    }
                     for outcome in outcomes {
                         for root in outcome.dirty_catalog_roots {
                             app.html_sync.mark_dirty(root);
@@ -2365,6 +2434,9 @@ impl AvicullApp {
                     return;
                 }
                 if let Some(err) = maybe_err {
+                    if outcomes.is_empty() && !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
+                    }
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
                         .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
@@ -2474,7 +2546,9 @@ impl AvicullApp {
 
         let label = format!("Set {new_species}");
         let req_gen = self.archive_load_gen;
-        self.html_sync.mark_dirty(snap.archive_root.clone());
+        let archive_root = snap.archive_root.clone();
+        let was_dirty = self.html_sync.is_dirty(&archive_root);
+        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::CorrectBatch {
             manifest_path: snap.manifest_path.clone(),
@@ -2496,6 +2570,9 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
+                    if outcomes.is_empty() && maybe_err.is_some() && !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
+                    }
                     for outcome in outcomes {
                         for root in outcome.dirty_catalog_roots {
                             app.html_sync.mark_dirty(root);
@@ -2505,6 +2582,9 @@ impl AvicullApp {
                     return;
                 }
                 if let Some(err) = maybe_err {
+                    if outcomes.is_empty() && !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
+                    }
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
                         .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
@@ -2563,7 +2643,9 @@ impl AvicullApp {
         cx.notify();
 
         let req_gen = self.archive_load_gen;
-        self.html_sync.mark_dirty(snap.archive_root.clone());
+        let archive_root = snap.archive_root.clone();
+        let was_dirty = self.html_sync.is_dirty(&archive_root);
+        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Correct {
             manifest_path: snap.manifest_path.clone(),
@@ -2589,12 +2671,17 @@ impl AvicullApp {
                             app.html_sync.mark_dirty(root);
                         }
                         app.schedule_debounced_html_sync(cx);
+                    } else if !was_dirty {
+                        app.html_sync.clear_dirty(&archive_root);
                     }
                     return;
                 }
                 match result {
                     Ok(outcome) => app.finish_edit_outcome(outcome, &label, cx),
                     Err(err) => {
+                        if !was_dirty {
+                            app.html_sync.clear_dirty(&archive_root);
+                        }
                         app.rollback_rows(&prev_rows);
                         app.push_toast(ToastLevel::Error, "Correction failed", Some(err), cx);
                     }

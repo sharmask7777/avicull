@@ -944,7 +944,7 @@ pub fn render_action_sheet(
                             div()
                                 .text_xs()
                                 .text_color(palette.text_muted)
-                                .child(format!("Deferred CLI commands: {deferred_note}")),
+                                .child(format!("Not yet available in the app: {deferred_note}")),
                         ),
                 )
                 // Footer Actions

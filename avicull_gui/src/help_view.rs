@@ -203,7 +203,7 @@ pub fn render_help_view(
                 .bg(palette.review_bg)
                 .text_xs()
                 .text_color(palette.review)
-                .child("Deferred in v1 — tracked under issue #115"),
+                .child("Cloud Mount — coming later"),
         );
     } else {
         for cmd_id in related {
