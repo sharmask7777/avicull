@@ -15,15 +15,19 @@ use avicull::catalog::service::{CatalogSnapshot, HtmlSyncCoordinator};
 use avicull::cli_descriptors::{all_command_descriptors, CommandDescriptor, CommandId};
 use avicull::db::ManifestDb;
 use avicull::help::HelpTopic;
+use avicull::location::gazetteer::GazetteerEngine;
+use avicull::location::resolver::{resolve_from_override, ResolvedLocation};
+use avicull::organizer::preview_reclassify;
+use avicull::organizer::reclassify::ReclassifyDiffRow;
 use avicull::organizer::rollup_sync::{
-    apply_bundle_correction_ext, apply_bundle_validation_ext, revert_edit_undo_entries,
-    BundleUndoEntry, EditOptions, EditOutcome,
+    apply_bundle_correction_ext, apply_bundle_validation_ext, apply_location_ext,
+    revert_edit_undo_entries, BundleUndoEntry, EditOptions, EditOutcome, LocationOutcome,
 };
 use avicull::organizer::taxonomy_search::TaxonomyIndex;
-use avicull::storage::cloud::hydrate_dataless_files;
+use avicull::storage::cloud::{hydrate_dataless_files, HydrationStats};
 use avicull::types::{
-    AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode, RenderCatalogConfig,
-    ReviewState, RoutingTier,
+    AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode, OrganizeConfig,
+    ProgressEvent, ProgressSink, RenderCatalogConfig, ReviewState, RoutingTier,
 };
 use gpui::{
     div, prelude::*, px, rgba, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
@@ -37,6 +41,11 @@ use crate::loupe::render_loupe;
 use crate::os_open::{open_path_in_default_app, reveal_in_finder};
 use crate::palette::{render_palette_overlay, CommandPalette, PaletteItem, PaletteItemKind};
 use crate::prefs::GuiPrefs;
+use crate::secondary_views::{
+    render_evicted_files_view, render_locations_view, render_review_diff_view,
+    render_species_tally_view, EvictedFilesState, LocationTargetScope, LocationsState,
+    ReviewDiffState, SpeciesTallyState,
+};
 use crate::sidebar::render_sidebar;
 use crate::texture_cache::TextureCache;
 use crate::theme::ThemePalette;
@@ -225,6 +234,20 @@ enum DbWriteJob {
         entries: Vec<BundleUndoEntry>,
         reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
     },
+    SetLocation {
+        manifest_path: PathBuf,
+        directory_key: String,
+        file_target: Option<String>,
+        resolved: ResolvedLocation,
+        reply: mpsc::Sender<std::result::Result<LocationOutcome, String>>,
+    },
+    ApplyDiffBatch {
+        manifest_path: PathBuf,
+        operating_root: PathBuf,
+        mode: OrganizationMode,
+        rows: Vec<ReclassifyDiffRow>,
+        reply: mpsc::Sender<std::result::Result<Vec<EditOutcome>, String>>,
+    },
 }
 
 fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
@@ -294,6 +317,67 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                         let res = revert_edit_undo_entries(&entries).map_err(|e| e.to_string());
                         let _ = reply.send(res);
                     }
+                    DbWriteJob::SetLocation {
+                        manifest_path,
+                        directory_key,
+                        file_target,
+                        resolved,
+                        reply,
+                    } => {
+                        let res = ManifestDb::open(&manifest_path)
+                            .and_then(|db| {
+                                apply_location_ext(
+                                    &db,
+                                    &manifest_path,
+                                    &directory_key,
+                                    file_target.as_deref(),
+                                    &resolved,
+                                    EditOptions {
+                                        no_prompt: true,
+                                        refresh_catalog: false,
+                                        propagate_burst: false,
+                                    },
+                                )
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
+                    DbWriteJob::ApplyDiffBatch {
+                        manifest_path,
+                        operating_root,
+                        mode,
+                        rows,
+                        reply,
+                    } => {
+                        let res = ManifestDb::open(&manifest_path)
+                            .and_then(|db| {
+                                let mut outcomes = Vec::with_capacity(rows.len());
+                                for row in rows {
+                                    if row.is_human_reviewed || row.missing_embedding || !row.changed
+                                    {
+                                        continue;
+                                    }
+                                    let outcome = apply_bundle_correction_ext(
+                                        &db,
+                                        &operating_root,
+                                        mode,
+                                        &row.bundle_id,
+                                        row.proposed_category.as_str(),
+                                        &row.proposed_species_slug.replace('_', " "),
+                                        None,
+                                        EditOptions {
+                                            no_prompt: true,
+                                            refresh_catalog: false,
+                                            propagate_burst: false,
+                                        },
+                                    )?;
+                                    outcomes.push(outcome);
+                                }
+                                Ok(outcomes)
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
                 }
             }
         });
@@ -324,6 +408,16 @@ pub struct AvicullApp {
     pub palette: CommandPalette,
     /// Searchable Help Guide state covering all 9 `HelpTopic` manuals.
     pub help_state: HelpViewState,
+    /// `Species Tally` view state (search, sort, category filter, selected species).
+    pub species_tally: SpeciesTallyState,
+    /// Non-mutating `Review Diff` preview view state.
+    pub review_diff: ReviewDiffState,
+    /// `Locations` override view state.
+    pub locations: LocationsState,
+    /// `Evicted Files` cloud hydration view state.
+    pub evicted: EvictedFilesState,
+    /// Lazily loaded embedded gazetteer for location resolution.
+    pub gazetteer: Option<Arc<GazetteerEngine>>,
     /// Bounded toast queue shown in the bottom status bar.
     pub toasts: VecDeque<ToastItem>,
     /// Persistent non-blocking error banner shown beneath the title bar.
@@ -395,6 +489,11 @@ impl AvicullApp {
             taxonomy: None,
             palette,
             help_state: HelpViewState::default(),
+            species_tally: SpeciesTallyState::default(),
+            review_diff: ReviewDiffState::default(),
+            locations: LocationsState::default(),
+            evicted: EvictedFilesState::default(),
+            gazetteer: None,
             toasts: VecDeque::new(),
             error_banner: None,
             active_job: None,
@@ -465,6 +564,10 @@ impl AvicullApp {
                 self.grid = CatalogGridState::default();
                 self.grid.recompute(&snap);
                 self.inspector = InspectorState::default();
+                self.species_tally = SpeciesTallyState::default();
+                self.review_diff = ReviewDiffState::default();
+                self.locations = LocationsState::default();
+                self.evicted = EvictedFilesState::default();
                 self.snapshot = Some(Arc::new(snap));
                 self.active_archive = Some(path.clone());
                 self.error_banner = None;
@@ -565,7 +668,478 @@ impl AvicullApp {
         if view != ActiveView::HelpGuide {
             self.help_state.search_focused = false;
         }
+        if view != ActiveView::SpeciesTally {
+            self.species_tally.query_focused = false;
+        }
+        if view != ActiveView::Locations {
+            self.locations.input_focused = false;
+            self.locations.active_subdir_input = None;
+        }
         cx.notify();
+    }
+
+    /// Jumps from `Species Tally` into `Catalog Grid` filtered to `species`.
+    pub fn jump_to_species_in_grid(&mut self, species: &str, cx: &mut Context<Self>) {
+        self.grid.status_filter = StatusFilter::All;
+        self.grid.category_filter = None;
+        self.grid.subdirectory_filter = None;
+        self.grid.search_query = species.to_string();
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        self.set_active_view(ActiveView::CatalogGrid, cx);
+    }
+
+    /// Loads a non-mutating reclassification preview into `Review Diff` off the UI thread.
+    pub fn load_review_diff_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        if self.review_diff.is_loading {
+            return;
+        }
+        self.review_diff.is_loading = true;
+        self.review_diff.error = None;
+        self.review_diff.selected_to_apply.clear();
+        cx.notify();
+
+        let manifest_path = snap.manifest_path.clone();
+        let archive_root = snap.archive_root.clone();
+        let mode = snap.mode;
+        let task = cx.background_executor().spawn(async move {
+            let db = ManifestDb::open(&manifest_path).map_err(|e| e.to_string())?;
+            let cfg = OrganizeConfig {
+                input: archive_root.clone(),
+                dry_run: true,
+                reclassify: true,
+                no_prompt: true,
+                update_region_cache: false,
+                mode,
+                ..OrganizeConfig::default()
+            };
+            preview_reclassify(&db, &archive_root, &cfg).map_err(|e| e.to_string())
+        });
+
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.review_diff.is_loading = false;
+                match res {
+                    Ok(rows) => {
+                        app.review_diff.rows = rows;
+                        app.review_diff.error = None;
+                    }
+                    Err(err) => {
+                        app.review_diff.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Reclassify preview failed",
+                            Some(err),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Applies only the rows explicitly toggled to `Take` in `Review Diff`.
+    pub fn apply_review_diff_selected(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let rows: Vec<ReclassifyDiffRow> = self
+            .review_diff
+            .selected_rows()
+            .into_iter()
+            .cloned()
+            .collect();
+        if rows.is_empty() || self.review_diff.is_applying {
+            return;
+        }
+        self.review_diff.is_applying = true;
+        self.review_diff.error = None;
+        cx.notify();
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.db_writer.send(DbWriteJob::ApplyDiffBatch {
+            manifest_path: snap.manifest_path.clone(),
+            operating_root: snap.archive_root.clone(),
+            mode: snap.mode,
+            rows: rows.clone(),
+            reply: reply_tx,
+        });
+
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let res = wait_task.await.and_then(|inner| inner);
+            let _ = this.update(cx, |app, cx| {
+                app.review_diff.is_applying = false;
+                match res {
+                    Ok(outcomes) => {
+                        let applied_ids: std::collections::HashSet<String> = outcomes
+                            .iter()
+                            .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
+                            .collect();
+                        let mut undo_batch = Vec::new();
+                        for outcome in outcomes {
+                            app.apply_updated_pairs(&outcome.updated);
+                            undo_batch.extend(outcome.undo_entries);
+                            for root in outcome.dirty_catalog_roots {
+                                app.html_sync.mark_dirty(root);
+                            }
+                        }
+                        if !undo_batch.is_empty() {
+                            app.undo_stack.push(undo_batch);
+                        }
+                        for row in &mut app.review_diff.rows {
+                            if applied_ids.contains(&row.bundle_id) {
+                                row.current_category = row.proposed_category.clone();
+                                row.current_species_slug = row.proposed_species_slug.clone();
+                                row.current_tier = row.proposed_tier;
+                                row.current_confidence = row.proposed_confidence;
+                                row.is_human_reviewed = true;
+                                row.changed = false;
+                            }
+                        }
+                        app.review_diff
+                            .selected_to_apply
+                            .retain(|id| !applied_ids.contains(id));
+                        app.schedule_debounced_html_sync(cx);
+                        app.push_toast(
+                            ToastLevel::Success,
+                            format!("Applied {} reclassification change(s)", applied_ids.len()),
+                            None,
+                            cx,
+                        );
+                    }
+                    Err(err) => {
+                        app.review_diff.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Failed to apply diff changes",
+                            Some(err),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Resolves and applies a location override for the current scope in the `Locations` view.
+    pub fn apply_location_from_current_scope(
+        &mut self,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let trip_key = snap
+            .archive_root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        match self.locations.target_scope {
+            LocationTargetScope::WholeTrip => {
+                self.apply_location_override(trip_key, None, query, cx);
+            }
+            LocationTargetScope::SelectedBundle => {
+                let Some(row) = self.grid.active_row(&snap) else {
+                    self.locations.error = Some("No active photo selected.".to_string());
+                    cx.notify();
+                    return;
+                };
+                self.apply_location_override(
+                    row.trip_folder_name.clone(),
+                    Some(row.bundle_id.clone()),
+                    query,
+                    cx,
+                );
+            }
+            LocationTargetScope::SelectedMultiple => {
+                let ids: Vec<String> = self.grid.selected_bundle_ids.iter().cloned().collect();
+                if ids.is_empty() {
+                    self.locations.error = Some("No photos selected.".to_string());
+                    cx.notify();
+                    return;
+                }
+                for bid in ids {
+                    self.apply_location_override(trip_key.clone(), Some(bid), query.clone(), cx);
+                }
+            }
+        }
+    }
+
+    /// Resolves `query` via the embedded gazetteer/coordinate parser and writes through
+    /// via `apply_location_ext` on the serialized DB worker.
+    pub fn apply_location_override(
+        &mut self,
+        directory_key: String,
+        file_target: Option<String>,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.locations.error = Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
+            cx.notify();
+            return;
+        }
+        self.locations.is_applying = true;
+        self.locations.error = None;
+        self.locations.status_message = None;
+        cx.notify();
+
+        let cached_gaz = self.gazetteer.clone();
+        let resolve_task = cx.background_executor().spawn(async move {
+            let gaz = match cached_gaz {
+                Some(g) => g,
+                None => Arc::new(GazetteerEngine::load_embedded().map_err(|e| e.to_string())?),
+            };
+            let resolved = resolve_from_override(&trimmed, &gaz)
+                .ok_or_else(|| format!("Could not resolve location '{trimmed}'."))?;
+            Ok::<_, String>((gaz, resolved))
+        });
+
+        let manifest_path = snap.manifest_path.clone();
+        let db_tx = self.db_writer.clone();
+
+        cx.spawn(async move |this, cx| {
+            let (gaz, resolved) = match resolve_task.await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.locations.is_applying = false;
+                        app.locations.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Location resolution failed",
+                            Some(err),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let (reply_tx, reply_rx) = mpsc::channel();
+            let _ = db_tx.send(DbWriteJob::SetLocation {
+                manifest_path,
+                directory_key: directory_key.clone(),
+                file_target: file_target.clone(),
+                resolved: resolved.clone(),
+                reply: reply_tx,
+            });
+
+            let write_res = cx
+                .background_executor()
+                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) })
+                .await
+                .and_then(|inner| inner);
+
+            let _ = this.update(cx, |app, cx| {
+                app.gazetteer = Some(gaz);
+                app.locations.is_applying = false;
+                match write_res {
+                    Ok(outcome) => {
+                        app.locations.resolved_preview = Some(resolved.clone());
+                        app.locations.status_message = Some(outcome.summary.clone());
+                        app.locations.error = None;
+                        if let Some(arc_snap) = app.snapshot.as_mut() {
+                            let snap = Arc::make_mut(arc_snap);
+                            if let Some(ref bid) = file_target {
+                                snap.bundle_locations.insert(bid.clone(), resolved.clone());
+                                if let Some(row) = snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
+                                {
+                                    row.location_name = Some(resolved.name.clone());
+                                    row.location_source = Some(resolved.source.clone());
+                                }
+                            } else {
+                                snap.directory_locations
+                                    .insert(directory_key.clone(), resolved.clone());
+                                for row in &mut snap.rows {
+                                    let matches_dir = row
+                                        .subdirectory
+                                        .as_deref()
+                                        .is_some_and(|s| {
+                                            s == directory_key
+                                                || s.starts_with(&format!("{directory_key}/"))
+                                        })
+                                        || row.trip_folder_name == directory_key;
+                                    if matches_dir && !snap.bundle_locations.contains_key(&row.bundle_id)
+                                    {
+                                        row.location_name = Some(resolved.name.clone());
+                                        row.location_source = Some(resolved.source.clone());
+                                    }
+                                }
+                            }
+                        }
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                        app.push_toast(ToastLevel::Success, outcome.summary, None, cx);
+                    }
+                    Err(err) => {
+                        app.locations.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Failed to save location",
+                            Some(err),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Starts hydrating evicted files for `bundle_ids` (or all evicted files when `None`).
+    pub fn start_hydrate_evicted(
+        &mut self,
+        bundle_ids: Option<Vec<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.as_ref() else {
+            return;
+        };
+        let paths = self.evicted.paths_for(snap, bundle_ids.as_deref());
+        if paths.is_empty() {
+            return;
+        }
+        self.start_hydrate_paths(paths, false, cx);
+    }
+
+    /// Hydrates explicit `paths` via [`hydrate_dataless_files`] with live progress bar and cancel.
+    ///
+    /// When `pre_cancel` is `true`, the created [`CancelToken`] is signalled immediately so
+    /// callers/tests can deterministically verify cooperative cancellation.
+    pub fn start_hydrate_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        pre_cancel: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let total = paths.len();
+        if total == 0 || self.evicted.is_hydrating {
+            return;
+        }
+        let cancel = CancelToken::default();
+        if pre_cancel {
+            cancel.cancel();
+        }
+        self.evicted.is_hydrating = true;
+        self.evicted.error = None;
+        self.active_job = Some(ActiveJob {
+            label: "Hydrate Files".to_string(),
+            stage: "hydrate".to_string(),
+            current: 0,
+            total: Some(total),
+            message: format!("0 / {total} files"),
+            cancel: cancel.clone(),
+        });
+        cx.notify();
+
+        let (prog_tx, prog_rx) = mpsc::channel::<ProgressEvent>();
+        let (done_tx, done_rx) = mpsc::channel::<std::result::Result<HydrationStats, String>>();
+        let sink: ProgressSink = Arc::new(move |event: &ProgressEvent| {
+            let _ = prog_tx.send(event.clone());
+        });
+        let bg_cancel = cancel;
+        let _ = thread::Builder::new()
+            .name("avicull-hydrate".to_string())
+            .spawn(move || {
+                let res = hydrate_dataless_files(&paths, Some(&sink), Some(&bg_cancel))
+                    .map_err(|e| e.to_string());
+                let _ = done_tx.send(res);
+            });
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                while let Ok(ev) = prog_rx.try_recv() {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(job) = &mut app.active_job {
+                            job.stage = ev.stage;
+                            job.current = ev.current;
+                            job.total = ev.total;
+                            job.message = ev.message;
+                        }
+                        cx.notify();
+                    });
+                }
+                if let Ok(done_res) = done_rx.try_recv() {
+                    let _ = this.update(cx, |app, cx| {
+                        app.evicted.is_hydrating = false;
+                        app.active_job = None;
+                        match done_res {
+                            Ok(stats) => {
+                                let msg = if stats.cancelled {
+                                    format!(
+                                        "Hydration cancelled ({} done)",
+                                        stats.hydrated
+                                    )
+                                } else {
+                                    format!(
+                                        "Hydrated {} file(s) ({} skipped, {} failed)",
+                                        stats.hydrated, stats.skipped, stats.failed
+                                    )
+                                };
+                                let level = if stats.cancelled {
+                                    ToastLevel::Warning
+                                } else if stats.failed > 0 {
+                                    ToastLevel::Error
+                                } else {
+                                    ToastLevel::Success
+                                };
+                                app.evicted.last_stats = Some(stats);
+                                if let Some(arc_snap) = app.snapshot.as_mut() {
+                                    let snap = Arc::make_mut(arc_snap);
+                                    for row in &mut snap.rows {
+                                        if row.is_evicted {
+                                            let p = row.active_primary_path().to_path_buf();
+                                            let evicted = avicull::types::is_dataless_file(&p);
+                                            row.is_evicted = evicted;
+                                            row.is_local = !evicted && p.exists();
+                                        }
+                                    }
+                                }
+                                app.push_toast(level, msg, None, cx);
+                            }
+                            Err(err) => {
+                                app.evicted.error = Some(err.clone());
+                                app.push_toast(
+                                    ToastLevel::Error,
+                                    "Hydration failed",
+                                    Some(err),
+                                    cx,
+                                );
+                            }
+                        }
+                        cx.notify();
+                    });
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Opens the action sheet for `id`, routing [`CommandId::Help`] straight to the Help Guide.
@@ -1445,6 +2019,13 @@ impl AvicullApp {
             } else if self.help_state.search_focused {
                 self.help_state.search_focused = false;
                 cx.notify();
+            } else if self.species_tally.query_focused {
+                self.species_tally.query_focused = false;
+                cx.notify();
+            } else if self.locations.input_focused || self.locations.active_subdir_input.is_some() {
+                self.locations.input_focused = false;
+                self.locations.active_subdir_input = None;
+                cx.notify();
             }
             cx.stop_propagation();
             return;
@@ -1458,6 +2039,80 @@ impl AvicullApp {
             }
             cx.stop_propagation();
             return;
+        }
+
+        if self.active_view == ActiveView::SpeciesTally && self.species_tally.query_focused {
+            match key {
+                "backspace" => {
+                    self.species_tally.query.pop();
+                    cx.notify();
+                }
+                "space" => {
+                    self.species_tally.query.push(' ');
+                    cx.notify();
+                }
+                _ if !mods.platform && !mods.control && !mods.alt => {
+                    append_printable_key(&mut self.species_tally.query, event);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.active_view == ActiveView::Locations {
+            if let Some(ref key_name) = self.locations.active_subdir_input.clone() {
+                let entry = self
+                    .locations
+                    .subdir_inputs
+                    .entry(key_name.clone())
+                    .or_default();
+                match key {
+                    "enter" => {
+                        let q = entry.clone();
+                        self.apply_location_override(key_name.clone(), None, q, cx);
+                    }
+                    "backspace" => {
+                        entry.pop();
+                        cx.notify();
+                    }
+                    "space" => {
+                        entry.push(' ');
+                        cx.notify();
+                    }
+                    _ if !mods.platform && !mods.control && !mods.alt => {
+                        append_printable_key(entry, event);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if self.locations.input_focused {
+                match key {
+                    "enter" => {
+                        let q = self.locations.input.clone();
+                        self.apply_location_from_current_scope(q, cx);
+                    }
+                    "backspace" => {
+                        self.locations.input.pop();
+                        cx.notify();
+                    }
+                    "space" => {
+                        self.locations.input.push(' ');
+                        cx.notify();
+                    }
+                    _ if !mods.platform && !mods.control && !mods.alt => {
+                        append_printable_key(&mut self.locations.input, event);
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
 
         if self.active_view == ActiveView::HelpGuide && self.help_state.search_focused {
@@ -2425,6 +3080,16 @@ impl Render for AvicullApp {
             }
             ActiveView::CatalogGrid => {
                 render_catalog_grid(self, &palette, grid_width, cx).into_any_element()
+            }
+            ActiveView::SpeciesTally => {
+                render_species_tally_view(self, &palette, cx).into_any_element()
+            }
+            ActiveView::ReviewDiff => {
+                render_review_diff_view(self, &palette, cx).into_any_element()
+            }
+            ActiveView::Locations => render_locations_view(self, &palette, cx).into_any_element(),
+            ActiveView::EvictedFiles => {
+                render_evicted_files_view(self, &palette, cx).into_any_element()
             }
             view => self
                 .render_secondary_view_placeholder(view, &palette)

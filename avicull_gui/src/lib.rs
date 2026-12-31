@@ -8,6 +8,7 @@ pub mod loupe;
 pub mod os_open;
 pub mod palette;
 pub mod prefs;
+pub mod secondary_views;
 pub mod sidebar;
 pub mod texture_cache;
 pub mod theme;
