@@ -639,7 +639,11 @@ fn test_resolve_preview_bytes_rejects_truncated_webp_body() {
     let valid_webp = make_sample_webp_bytes();
     assert!(valid_webp.len() > 24, "expected non-trivial WebP payload");
     let truncated_len = (valid_webp.len() / 2).max(20);
-    fs::write(webp_dir.join("IMG_TRUNC.webp"), &valid_webp[..truncated_len]).unwrap();
+    fs::write(
+        webp_dir.join("IMG_TRUNC.webp"),
+        &valid_webp[..truncated_len],
+    )
+    .unwrap();
 
     let jpg_bytes = make_sample_image_bytes(image::ImageFormat::Jpeg);
     let companion_path = root.join("IMG_TRUNC.JPG");

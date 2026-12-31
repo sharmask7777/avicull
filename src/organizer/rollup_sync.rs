@@ -23,9 +23,7 @@ use crate::organizer::{
     resolve_rebased_hierarchy_dest, resolve_rebased_inplace_bundle_paths,
 };
 use crate::storage::detect_storage_backend;
-use crate::types::{
-    AssetBundle, BundleDecision, OrganizationMode, ReviewState, RoutingTier,
-};
+use crate::types::{AssetBundle, BundleDecision, OrganizationMode, ReviewState, RoutingTier};
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashSet;
 use std::fs;
@@ -519,10 +517,8 @@ fn rollback_after_parent_sync_failure(
     parent_manifest: Option<&Path>,
     parent_err: &anyhow::Error,
 ) -> anyhow::Error {
-    let child_desc = child_manifest.map_or_else(
-        || "<none>".to_string(),
-        |p| p.display().to_string(),
-    );
+    let child_desc =
+        child_manifest.map_or_else(|| "<none>".to_string(), |p| p.display().to_string());
     let parent_desc = parent_manifest.map_or_else(
         || "<unknown parent manifest>".to_string(),
         |p| p.display().to_string(),
@@ -603,7 +599,8 @@ fn run_edit_action(
     )?;
 
     let parent_manifest_path = resolve_parent_manifest_path(db, None);
-    let prepared = build_prepared_targets(db, parent_manifest_path.as_deref(), mode, bundles_to_update)?;
+    let prepared =
+        build_prepared_targets(db, parent_manifest_path.as_deref(), mode, bundles_to_update)?;
 
     let mut updated = Vec::with_capacity(prepared.len());
     let mut undo_entries = Vec::with_capacity(prepared.len());
@@ -750,11 +747,7 @@ fn run_edit_action(
                 child_dirs_to_prune.push((child.operating_root.clone(), local_prune));
             }
             push_unique_root(&mut dirty_catalog_roots, child.operating_root.clone());
-            child_catalog_targets.push((
-                child.manifest_path,
-                child.operating_root,
-                child.mode,
-            ));
+            child_catalog_targets.push((child.manifest_path, child.operating_root, child.mode));
             updated.push((parent_decision, parent_bundle));
         } else {
             let can_root = fs::canonicalize(operating_root).ok();
@@ -901,7 +894,8 @@ pub fn apply_bundle_correction_ext(
     input_root: Option<&Path>,
     opts: EditOptions,
 ) -> Result<EditOutcome> {
-    let resolution = resolve_species_and_category_with_prompt(new_species, category, !opts.no_prompt)?;
+    let resolution =
+        resolve_species_and_category_with_prompt(new_species, category, !opts.no_prompt)?;
     run_edit_action(
         db,
         operating_root,
@@ -1061,8 +1055,11 @@ fn apply_bundle_location_ext(
 
     let location_undo = if let Some(child_sync) = db.find_owning_child_for_bundle(&bundle)? {
         let child_path = resolve_child_manifest_path(parent_manifest_path, &child_sync);
-        let child_db =
-            open_verified_child_db(&child_path, parent_manifest_path, &child_sync.child_rel_path)?;
+        let child_db = open_verified_child_db(
+            &child_path,
+            parent_manifest_path,
+            &child_sync.child_rel_path,
+        )?;
         if child_db.get_bundle_by_id(&bundle.bundle_id)?.is_none() {
             let parent_desc = parent_manifest_path.map_or_else(
                 || "<unknown parent manifest>".to_string(),
@@ -1297,11 +1294,7 @@ pub fn apply_location_ext(
     })
 }
 
-fn verify_and_prepare_move(
-    current: &Path,
-    expected_inode: u64,
-    restore_to: &Path,
-) -> Result<()> {
+fn verify_and_prepare_move(current: &Path, expected_inode: u64, restore_to: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(current).with_context(|| {
         format!(
             "Cannot revert '{}' to '{}': current file is missing",
@@ -1331,10 +1324,7 @@ fn verify_and_prepare_move(
     Ok(())
 }
 
-fn revert_inplace_rename_entry(
-    db: &ManifestDb,
-    entry: &BundleUndoEntry,
-) -> Result<()> {
+fn revert_inplace_rename_entry(db: &ManifestDb, entry: &BundleUndoEntry) -> Result<()> {
     if entry.new_primary_path == entry.previous_primary_path {
         return Ok(());
     }

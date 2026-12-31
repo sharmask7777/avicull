@@ -772,10 +772,7 @@ fn map_bundle_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(BundleDecision, 
         classification,
         routing_tier,
         is_user_override: is_user_override_val != 0,
-        review_state: resolve_review_state(
-            review_state_str.as_deref(),
-            is_user_override_val != 0,
-        ),
+        review_state: resolve_review_state(review_state_str.as_deref(), is_user_override_val != 0),
     };
 
     Ok((decision, asset_bundle))

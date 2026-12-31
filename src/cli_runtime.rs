@@ -208,7 +208,14 @@ fn run_scan(
     };
     validate_volume_and_disjointness(&args.input, &output_dir)?;
     println!("✓ APFS same-volume and path validation succeeded.");
-    emit_progress(progress, "scan", 0, None, "Volume validation succeeded", false);
+    emit_progress(
+        progress,
+        "scan",
+        0,
+        None,
+        "Volume validation succeeded",
+        false,
+    );
 
     check_cancelled(cancel, "Scan")?;
     println!("Scanning source directory '{}'...", args.input.display());

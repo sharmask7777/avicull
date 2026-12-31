@@ -508,7 +508,10 @@ impl ManifestDb {
                 }
                 if rel_clean == child_clean || rel_clean.starts_with(child_clean) {
                     let depth = child_clean.components().count();
-                    if best.as_ref().is_none_or(|(best_depth, _)| depth > *best_depth) {
+                    if best
+                        .as_ref()
+                        .is_none_or(|(best_depth, _)| depth > *best_depth)
+                    {
                         best = Some((depth, rec.clone()));
                     }
                 }

@@ -153,7 +153,10 @@ fn test_list_runs_returns_counts_and_mode() {
 
     // Most recent run first.
     assert_eq!(runs[0].run_id, "run-2");
-    assert_eq!(runs[0].mode, Some(OrganizationMode::HierarchicalHardlinkHierarchy));
+    assert_eq!(
+        runs[0].mode,
+        Some(OrganizationMode::HierarchicalHardlinkHierarchy)
+    );
     assert!(runs[0].dry_run);
     assert!(runs[0].completed_at.is_none());
     assert_eq!(runs[0].bundle_count, 2);
@@ -241,7 +244,12 @@ fn test_find_owning_child_for_bundle_matches_nested_subdir() {
     })
     .unwrap();
 
-    let nested = make_bundle("b-nested", "day1", "IMG_001", Some("2026_Leh/day1/IMG_001.ARW"));
+    let nested = make_bundle(
+        "b-nested",
+        "day1",
+        "IMG_001",
+        Some("2026_Leh/day1/IMG_001.ARW"),
+    );
     let owner = db.find_owning_child_for_bundle(&nested).unwrap();
     assert_eq!(
         owner.map(|rec| rec.child_rel_path),
@@ -275,9 +283,12 @@ fn test_hydrate_dataless_files_respects_cancel_token() {
         sink_events.lock().unwrap().push(evt.clone());
     });
 
-    let cancel_stats =
-        hydrate_dataless_files(&[file_a.clone(), file_b.clone()], Some(&sink), Some(&cancelled))
-            .unwrap();
+    let cancel_stats = hydrate_dataless_files(
+        &[file_a.clone(), file_b.clone()],
+        Some(&sink),
+        Some(&cancelled),
+    )
+    .unwrap();
     assert!(cancel_stats.cancelled);
     assert_eq!(cancel_stats.hydrated, 0);
     assert_eq!(cancel_stats.skipped, 0);
@@ -318,10 +329,7 @@ fn test_reclassify_preserves_explicit_db_path() {
     assert_eq!(resolved_db, Some(explicit_db));
     assert_ne!(operating_root, input_dir);
 
-    let implicit_args = ReclassifyArgs {
-        db: None,
-        ..args
-    };
+    let implicit_args = ReclassifyArgs { db: None, ..args };
     let (implicit_root, implicit_db) = resolve_reclassify_paths(&implicit_args);
     assert_eq!(implicit_root, input_dir);
     assert_eq!(implicit_db, None);

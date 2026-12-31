@@ -56,7 +56,14 @@ pub fn hydrate_dataless_files(
 
     if cancel.is_some_and(CancelToken::is_cancelled) {
         stats.cancelled = true;
-        emit_progress(progress, "hydrate", 0, Some(total), "Hydration cancelled", false);
+        emit_progress(
+            progress,
+            "hydrate",
+            0,
+            Some(total),
+            "Hydration cancelled",
+            false,
+        );
         return Ok(stats);
     }
 

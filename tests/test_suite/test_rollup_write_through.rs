@@ -74,7 +74,9 @@ fn setup_single_child_rollup(
     all_args.mode = mode;
     run_parent_rollup(&all_args, std::slice::from_ref(&trip)).expect("initial parent rollup");
 
-    let child_db_path = child_op_root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let child_db_path = child_op_root
+        .join(CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
     let parent_db_path = parent_op_root
         .join(CATALOG_FILES_DIR)
         .join("manifest.sqlite");
@@ -177,7 +179,11 @@ fn test_rollup_correct_in_place_writes_child_and_parent_and_survives_organize_al
 #[test]
 fn test_rollup_correct_in_place_rename_renames_child_disk_and_updates_both_dbs() {
     let (_temp, root, trip, parent_op_root, _child_op_root, parent_db_path, child_db_path) =
-        setup_single_child_rollup(OrganizationMode::InPlaceRename, "Trip_Rename", "DSC_1001.JPG");
+        setup_single_child_rollup(
+            OrganizationMode::InPlaceRename,
+            "Trip_Rename",
+            "DSC_1001.JPG",
+        );
 
     let parent_db = ManifestDb::open(&parent_db_path).expect("open parent db");
     let before_child_files: Vec<_> = fs::read_dir(&trip)
@@ -404,7 +410,10 @@ fn test_rollup_location_writes_through_to_child_and_parent() {
     assert!(bundle_outcome.location_undo.is_some());
     assert!(bundle_outcome.dirty_catalog_roots.contains(&trip));
 
-    let bundle_id = parent_db.get_all_bundles(None).unwrap()[0].1.bundle_id.clone();
+    let bundle_id = parent_db.get_all_bundles(None).unwrap()[0]
+        .1
+        .bundle_id
+        .clone();
     drop(parent_db);
 
     let child_db = ManifestDb::open(&child_db_path).expect("open child db");
@@ -870,7 +879,9 @@ fn test_rollup_inplace_rename_companion_sidecar_updates_and_undoes_parent_bundle
         is_user_override: false,
         review_state: ReviewState::None,
     };
-    child_db.record_bundle("r-child", &orig_bundle, &orig_dec).unwrap();
+    child_db
+        .record_bundle("r-child", &orig_bundle, &orig_dec)
+        .unwrap();
     drop(child_db);
 
     let parent_db = ManifestDb::open_or_create(&parent_db_path).unwrap();
@@ -922,8 +933,10 @@ fn test_rollup_inplace_rename_companion_sidecar_updates_and_undoes_parent_bundle
     assert_eq!(restored_parent_bundle.sidecar_files, vec![sidecar.clone()]);
 
     let child_db_reopened = ManifestDb::open(&child_db_path).expect("reopen child db");
-    let (restored_child_dec, restored_child_bundle) =
-        child_db_reopened.get_bundle_by_id("b-pair").unwrap().unwrap();
+    let (restored_child_dec, restored_child_bundle) = child_db_reopened
+        .get_bundle_by_id("b-pair")
+        .unwrap()
+        .unwrap();
     assert_eq!(restored_child_dec.assigned_species_slug(), "House_Sparrow");
     assert!(!restored_child_dec.has_user_override());
     assert_eq!(restored_child_bundle.primary_image, primary);

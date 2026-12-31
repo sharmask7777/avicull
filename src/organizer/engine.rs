@@ -818,7 +818,14 @@ pub fn run_organize_with_options<'a>(
 
     let args = args.into();
     let args = args.as_ref();
-    crate::types::emit_progress(progress, "organize", 0, None, "Starting organize pipeline", false);
+    crate::types::emit_progress(
+        progress,
+        "organize",
+        0,
+        None,
+        "Starting organize pipeline",
+        false,
+    );
     println!("== avicull organize ==");
     if let Some(t) = args.threads {
         rayon::ThreadPoolBuilder::new()
