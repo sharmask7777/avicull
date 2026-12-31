@@ -338,7 +338,7 @@ pub fn render_palette_overlay(
     let query_display = if app.palette.query.is_empty() {
         "Search views, CLI actions, and help topics…".to_string()
     } else {
-        app.palette.query.clone()
+        format!("{}|", app.palette.query)
     };
     let query_color = if app.palette.query.is_empty() {
         palette.text_muted
@@ -452,6 +452,19 @@ pub fn render_palette_overlay(
                             .text_color(badge_fg)
                             .child(item.badge),
                     ),
+            );
+        }
+        if matches.len() > 40 {
+            rows = rows.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(palette.text_muted)
+                    .child(format!(
+                        "Showing first 40 of {} matches — refine your search",
+                        matches.len()
+                    )),
             );
         }
     }

@@ -2879,6 +2879,8 @@ impl AvicullApp {
             self.push_toast(ToastLevel::Warning, "No archive open", None, cx);
             return;
         };
+        // Ensure any in-flight DB writes have committed before checking dirty roots.
+        self.drain_db_writer();
         let needs_flush = self.html_sync.is_dirty(&root);
         // Clear dirty before spawning so concurrent edits during rendering remain dirty.
         if needs_flush {
@@ -4000,13 +4002,29 @@ impl AvicullApp {
             let toast_id = toast.id;
             let text = toast.message.clone();
             let detail = toast.detail.clone();
+            let copy_text = match &detail {
+                Some(d) if !d.is_empty() => format!("{text}: {d}"),
+                _ => text.clone(),
+            };
             div()
+                .id("status-toast")
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(dot_color))
+                .cursor_pointer()
+                .on_click(cx.listener(move |_this, _ev, _window, cx| {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
+                }))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(dot_color),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -4027,24 +4045,33 @@ impl AvicullApp {
                 .child(
                     div()
                         .id("status-dismiss-toast")
+                        .flex_shrink_0()
                         .px_1()
                         .text_xs()
                         .text_color(palette.text_muted)
                         .hover(|s| s.text_color(palette.text_primary))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _ev, _window, cx| {
+                            cx.stop_propagation();
                             this.dismiss_toast(toast_id, cx);
                         }))
                         .child("×"),
                 )
+                .into_any_element()
         } else {
-            div().flex().flex_row().items_center().min_w_0().child(
-                div()
-                    .text_xs()
-                    .text_color(palette.text_muted)
-                    .truncate()
-                    .child("Ready · ⌘K Commands · ⌘B Sidebar · I Inspector"),
-            )
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .truncate()
+                        .child("Ready · ⌘K Commands · ⌘B Sidebar · I Inspector"),
+                )
+                .into_any_element()
         };
 
         let job_el = self.active_job.as_ref().map(|job| {

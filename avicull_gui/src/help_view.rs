@@ -96,7 +96,13 @@ pub fn render_help_view(
     let selected = app.help_state.selected_topic;
     let related = related_commands(selected);
     let search_text = if app.help_state.query.is_empty() {
-        "Search manuals…".to_string()
+        if app.help_state.search_focused {
+            "|".to_string()
+        } else {
+            "Search manuals…".to_string()
+        }
+    } else if app.help_state.search_focused {
+        format!("{}|", app.help_state.query)
     } else {
         app.help_state.query.clone()
     };
@@ -166,6 +172,13 @@ pub fn render_help_view(
                                     })
                                     .text_color(title_color)
                                     .truncate()
+                                    .child(topic.title()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(palette.text_muted)
                                     .child(slug),
                             ),
                     )

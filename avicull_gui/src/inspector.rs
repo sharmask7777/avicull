@@ -339,7 +339,13 @@ pub fn render_inspector(
     }
 
     let input_text = if app.inspector.species_query.is_empty() {
-        "Type species… (C)".to_string()
+        if app.inspector.species_input_focused {
+            "|".to_string()
+        } else {
+            "Type species… (C)".to_string()
+        }
+    } else if app.inspector.species_input_focused {
+        format!("{}|", app.inspector.species_query)
     } else {
         app.inspector.species_query.clone()
     };

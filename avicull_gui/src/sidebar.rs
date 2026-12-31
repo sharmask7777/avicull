@@ -327,7 +327,7 @@ pub fn render_sidebar(
                 .py_1()
                 .text_xs()
                 .text_color(palette.text_muted)
-                .child("Mount (issue #115) — deferred"),
+                .child("Cloud Mount — coming later"),
         );
 
     div()

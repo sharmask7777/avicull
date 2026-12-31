@@ -751,16 +751,22 @@ pub fn render_action_sheet(
                 .id("action-sheet-card")
                 .w(px(720.0))
                 .max_h(px(680.0))
-                .max_h_full()
                 .rounded_lg()
                 .bg(palette.surface_elevated)
                 .border_1()
                 .border_color(palette.border_strong)
                 .flex()
                 .flex_col()
-                .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
-                    cx.stop_propagation();
-                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _ev, _window, cx| {
+                        if let Some(s) = this.action_sheet.as_mut() {
+                            s.focused_field = None;
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
                 // Header
                 .child(
                     div()
@@ -1045,6 +1051,9 @@ fn render_mode_cards(
                         } else {
                             palette.surface_sidebar
                         })
+                        .when(!is_active, |el| {
+                            el.hover(|s| s.bg(palette.surface_card_hover))
+                        })
                         .border_1()
                         .border_color(if is_active {
                             palette.accent
@@ -1130,6 +1139,9 @@ fn render_reclassify_cards(
                             palette.surface_selected
                         } else {
                             palette.surface_sidebar
+                        })
+                        .when(!is_active, |el| {
+                            el.hover(|s| s.bg(palette.surface_card_hover))
                         })
                         .border_1()
                         .border_color(if is_active {
@@ -1653,14 +1665,21 @@ fn render_field_row(
                     if let Some(s) = this.action_sheet.as_mut() {
                         s.focused_field = Some(key_owned.clone());
                     }
+                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
             .child(if val.is_empty() {
-                field
-                    .default_value
-                    .clone()
-                    .unwrap_or_else(|| "Click to edit…".to_string())
+                if focused {
+                    "|".to_string()
+                } else {
+                    field
+                        .default_value
+                        .clone()
+                        .unwrap_or_else(|| "Click to edit…".to_string())
+                }
+            } else if focused {
+                format!("{val}|")
             } else {
                 val
             })
@@ -1741,6 +1760,7 @@ fn render_cli_preview(
         )
         .child(
             div()
+                .font_family("Menlo")
                 .text_xs()
                 .text_color(palette.text_primary)
                 .child(sheet.cli_preview.clone()),

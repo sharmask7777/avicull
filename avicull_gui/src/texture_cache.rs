@@ -536,6 +536,7 @@ impl TextureCache {
                 .unwrap_or_else(|e| e.into_inner());
             negative.clear();
         }
+        self.shared.dirty.store(false, Ordering::Release);
     }
 
     /// Returns `true` if `key` is currently suppressed in the bounded negative cache.
