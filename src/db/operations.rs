@@ -8,7 +8,18 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::{HardlinkOperation, ManifestDb};
+use super::{HardlinkOperation, ManifestDb, RunSummary};
+
+fn parse_mode_from_config_json(config_str: &str) -> Option<OrganizationMode> {
+    let val = serde_json::from_str::<serde_json::Value>(config_str).ok()?;
+    let mode_str = val.get("mode").and_then(|m| m.as_str())?;
+    match mode_str {
+        "in_place" | "in-place" => Some(OrganizationMode::InPlace),
+        "in_place_rename" | "in-place-rename" => Some(OrganizationMode::InPlaceRename),
+        "hierarchy" => Some(OrganizationMode::HierarchicalHardlinkHierarchy),
+        _ => None,
+    }
+}
 
 impl ManifestDb {
     ///
@@ -308,19 +319,51 @@ impl ManifestDb {
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
             let config_str: String = row.get(0)?;
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&config_str) {
-                if let Some(mode_str) = val.get("mode").and_then(|m| m.as_str()) {
-                    if mode_str == "in_place" || mode_str == "in-place" {
-                        return Ok(Some(OrganizationMode::InPlace));
-                    } else if mode_str == "in_place_rename" || mode_str == "in-place-rename" {
-                        return Ok(Some(OrganizationMode::InPlaceRename));
-                    } else if mode_str == "hierarchy" {
-                        return Ok(Some(OrganizationMode::HierarchicalHardlinkHierarchy));
-                    }
-                }
-            }
+            return Ok(parse_mode_from_config_json(&config_str));
         }
         Ok(None)
+    }
+
+    /// Lists recorded runs ordered newest-first with bundle and operation counts.
+    ///
+    /// # Returns
+    /// A vector of [`RunSummary`] records ordered descending by `started_at`, then `run_id`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub fn list_runs(&self) -> Result<Vec<RunSummary>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.run_id,
+                    r.started_at,
+                    r.completed_at,
+                    r.dry_run,
+                    r.config_json,
+                    (SELECT COUNT(*) FROM bundles b WHERE b.run_id = r.run_id),
+                    (SELECT COUNT(*) FROM hardlink_operations o WHERE o.run_id = r.run_id)
+             FROM runs r
+             ORDER BY r.started_at DESC, r.run_id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let config_json: String = row.get(4)?;
+            let dry_run_val: i64 = row.get(3)?;
+            let bundle_count: i64 = row.get(5)?;
+            let op_count: i64 = row.get(6)?;
+            Ok(RunSummary {
+                run_id: row.get(0)?,
+                started_at: row.get(1)?,
+                completed_at: row.get(2)?,
+                mode: parse_mode_from_config_json(&config_json),
+                dry_run: dry_run_val != 0,
+                bundle_count: usize::try_from(bundle_count).unwrap_or(0),
+                op_count: usize::try_from(op_count).unwrap_or(0),
+            })
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(row?);
+        }
+        Ok(runs)
     }
 
     /// Resolves the `bundle_id` for an in-place rename operation, creating a minimal

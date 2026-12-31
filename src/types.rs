@@ -90,6 +90,69 @@ pub fn write_file_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Progress notification emitted by long-running `avicull` operations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressEvent {
+    /// Pipeline stage identifier (e.g., `"scan"`, `"relink"`, `"hydrate"`, `"models"`).
+    pub stage: String,
+    /// Completed item count within the current stage.
+    pub current: usize,
+    /// Optional total item count when known upfront.
+    pub total: Option<usize>,
+    /// Human-readable status or warning message.
+    pub message: String,
+    /// Whether this event represents a non-fatal warning.
+    pub is_warning: bool,
+}
+
+/// Thread-safe callback sink receiving [`ProgressEvent`] updates.
+pub type ProgressSink = std::sync::Arc<dyn Fn(&ProgressEvent) + Send + Sync>;
+
+/// Cooperative cancellation token shared across background tasks and worker threads.
+#[derive(Debug, Clone, Default)]
+pub struct CancelToken(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl CancelToken {
+    /// Creates a new uncancelled [`CancelToken`].
+    #[must_use]
+    pub fn new() -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+            false,
+        )))
+    }
+
+    /// Signals cooperative cancellation to all holders of clones of this token.
+    pub fn cancel(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Returns `true` if cancellation has been requested on this token or any clone.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+/// Emits a [`ProgressEvent`] to `sink` when provided.
+pub(crate) fn emit_progress(
+    sink: Option<&ProgressSink>,
+    stage: &str,
+    current: usize,
+    total: Option<usize>,
+    message: impl Into<String>,
+    is_warning: bool,
+) {
+    if let Some(cb) = sink {
+        cb(&ProgressEvent {
+            stage: stage.to_string(),
+            current,
+            total,
+            message: message.into(),
+            is_warning,
+        });
+    }
+}
+
 /// Embedded curated non-avian multi-taxa registry JSON payload.
 pub const CURATED_MULTI_TAXA_JSON: &str = include_str!("../data/curated_multi_taxa.json");
 static INAT_VERTEBRATES_JSON_GZ: &[u8] = include_bytes!("../data/inat_vertebrates.json.gz");

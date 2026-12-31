@@ -161,6 +161,46 @@ pub struct ReleaseInfo {
     pub sha256_url: String,
 }
 
+/// Structured result of a read-only update check against GitHub Releases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    /// Currently running package version string.
+    pub current_version: String,
+    /// Latest published release tag or version string from GitHub Releases.
+    pub latest_version: String,
+    /// Whether `latest_version` is strictly newer than `current_version` by semver ordering.
+    pub update_available: bool,
+    /// Optional download URL for the macOS Apple Silicon release tarball.
+    pub download_url: Option<String>,
+}
+
+/// Evaluates whether a fetched [`ReleaseInfo`] is newer than `current_version` without side effects.
+#[must_use]
+pub fn evaluate_update_check(current_version: &str, release: &ReleaseInfo) -> UpdateCheckResult {
+    UpdateCheckResult {
+        current_version: current_version.to_string(),
+        latest_version: release.tag_name.clone(),
+        update_available: is_newer_version(current_version, &release.tag_name),
+        download_url: Some(release.tarball_url.clone()),
+    }
+}
+
+/// Checks GitHub Releases for a newer version without downloading or modifying any binary.
+///
+/// # Arguments
+/// * `current_version` - Current semantic version string (e.g., `"0.2.82"` or `"v0.2.82"`).
+///
+/// # Returns
+/// An [`UpdateCheckResult`] summarizing whether a newer release is available.
+///
+/// # Errors
+/// Returns an error if querying the GitHub Releases API or parsing its JSON response fails.
+pub fn check_latest_release_readonly(current_version: &str) -> Result<UpdateCheckResult> {
+    let release = fetch_latest_release(GITHUB_REPO, 10)
+        .context("Failed to retrieve latest release information from GitHub")?;
+    Ok(evaluate_update_check(current_version, &release))
+}
+
 /// Fetches the latest published release information from the GitHub Releases API.
 ///
 /// # Errors

@@ -251,6 +251,41 @@ impl ManifestDb {
         }
     }
 
+    /// Retrieves all directory location overrides in deterministic `path_key` order.
+    ///
+    /// # Returns
+    /// A vector of `(path_key, ResolvedLocation)` pairs ordered ascending by `path_key`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub fn list_directory_location_entries(
+        &self,
+    ) -> Result<Vec<(String, crate::location::resolver::ResolvedLocation)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT path_key, resolved_name, region_code, latitude, longitude, source
+             FROM directory_locations
+             ORDER BY path_key ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                crate::location::resolver::ResolvedLocation {
+                    name: row.get(1)?,
+                    region_code: row.get(2)?,
+                    latitude: row.get(3)?,
+                    longitude: row.get(4)?,
+                    source: row.get(5)?,
+                },
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
     /// Retrieves all directory location overrides in a single query mapped by `path_key`.
     ///
     /// # Returns
@@ -262,32 +297,45 @@ impl ManifestDb {
         &self,
     ) -> Result<std::collections::HashMap<String, crate::location::resolver::ResolvedLocation>>
     {
+        Ok(self
+            .list_directory_location_entries()?
+            .into_iter()
+            .collect())
+    }
+
+    /// Retrieves all explicit bundle location overrides in deterministic `bundle_id` order.
+    ///
+    /// # Returns
+    /// A vector of `(bundle_id, ResolvedLocation)` pairs ordered ascending by `bundle_id`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub fn list_bundle_location_entries(
+        &self,
+    ) -> Result<Vec<(String, crate::location::resolver::ResolvedLocation)>> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT path_key, resolved_name, region_code, latitude, longitude, source
-             FROM directory_locations",
+            "SELECT bundle_id, resolved_name, region_code, latitude, longitude, source
+             FROM bundle_locations
+             ORDER BY bundle_id ASC",
         )?;
-        let mut map = std::collections::HashMap::new();
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let path_key: String = row.get(0)?;
-            let name: String = row.get(1)?;
-            let region_code: String = row.get(2)?;
-            let latitude: f64 = row.get(3)?;
-            let longitude: f64 = row.get(4)?;
-            let source: String = row.get(5)?;
-            map.insert(
-                path_key,
+        let rows = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
                 crate::location::resolver::ResolvedLocation {
-                    name,
-                    region_code,
-                    latitude,
-                    longitude,
-                    source,
+                    name: row.get(1)?,
+                    region_code: row.get(2)?,
+                    latitude: row.get(3)?,
+                    longitude: row.get(4)?,
+                    source: row.get(5)?,
                 },
-            );
+            ))
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
         }
-        Ok(map)
+        Ok(entries)
     }
 
     /// Retrieves all explicit bundle location overrides in a single query mapped by `bundle_id`.
@@ -301,32 +349,7 @@ impl ManifestDb {
         &self,
     ) -> Result<std::collections::HashMap<String, crate::location::resolver::ResolvedLocation>>
     {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT bundle_id, resolved_name, region_code, latitude, longitude, source
-             FROM bundle_locations",
-        )?;
-        let mut map = std::collections::HashMap::new();
-        let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let bundle_id: String = row.get(0)?;
-            let name: String = row.get(1)?;
-            let region_code: String = row.get(2)?;
-            let latitude: f64 = row.get(3)?;
-            let longitude: f64 = row.get(4)?;
-            let source: String = row.get(5)?;
-            map.insert(
-                bundle_id,
-                crate::location::resolver::ResolvedLocation {
-                    name,
-                    region_code,
-                    latitude,
-                    longitude,
-                    source,
-                },
-            );
-        }
-        Ok(map)
+        Ok(self.list_bundle_location_entries()?.into_iter().collect())
     }
 
     /// Finds bundle entry candidates matching the query by prioritized search ladder:

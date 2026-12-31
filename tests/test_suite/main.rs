@@ -59,6 +59,7 @@ mod test_extensible_taxa_guardrails;
 mod test_fast_reclassify;
 mod test_gazetteer;
 mod test_geo;
+mod test_gui_core_hooks;
 mod test_help;
 mod test_human_override_preservation;
 mod test_incremental_skip;

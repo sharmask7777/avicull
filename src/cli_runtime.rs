@@ -16,7 +16,7 @@
 use crate::catalog::{resolve_manifest_db_path, resolve_operating_root};
 use crate::cli::{
     CleanArgs, Commands, CompactPreviewsArgs, CorrectArgs, CreateMockDatasetArgs, HelpArgs,
-    LocationArgs, ModelsArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
+    LocationArgs, ModelsArgs, ReclassifyArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
 };
 use crate::db::ManifestDb;
 use crate::geo::resolve_locations;
@@ -24,7 +24,8 @@ use crate::location::gazetteer::GazetteerEngine;
 use crate::organizer::{clean_run_hardlinks, clean_run_operations, materialize_bundle_hardlinks};
 use crate::scanner::{scan_input_tree_with_skip, validate_volume_and_disjointness};
 use crate::types::{
-    AssetBundle, BundleDecision, OrganizationMode, RoutingTier, DEFAULT_OUTPUT_DIR,
+    emit_progress, AssetBundle, BundleDecision, CancelToken, OrganizationMode, ProgressSink,
+    RoutingTier, DEFAULT_OUTPUT_DIR,
 };
 use anyhow::{anyhow, Result};
 use std::borrow::Cow;
@@ -33,6 +34,40 @@ use std::path::{Path, PathBuf};
 
 /// Label for a model-cache artifact that has not been downloaded yet.
 const MISSING_ARTIFACT: &str = "Missing (run 'avicull models update' to install)";
+
+/// Resolves `(operating_root, explicit_db_path)` for `reclassify`.
+///
+/// When `--db` is explicitly supplied, preserves that path instead of silently dropping it during
+/// conversion into `OrganizeArgs`, deriving `operating_root` from the database location.
+///
+/// # Arguments
+/// * `args` - Parsed `reclassify` subcommand arguments.
+///
+/// # Returns
+/// A tuple `(operating_root, db_override)` where `db_override` is `Some(path)` iff `--db` was given.
+#[must_use]
+pub fn resolve_reclassify_paths(args: &ReclassifyArgs) -> (PathBuf, Option<PathBuf>) {
+    if let Some(ref db_path) = args.db {
+        return (resolve_operating_root(db_path), Some(db_path.clone()));
+    }
+    let mode = args.mode.unwrap_or(OrganizationMode::InPlace);
+    let operating_root = if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+        args.output
+            .clone()
+            .unwrap_or_else(|| args.input.join(DEFAULT_OUTPUT_DIR))
+    } else {
+        args.input.clone()
+    };
+    (operating_root, None)
+}
+
+/// Checks whether cooperative cancellation has been requested for `stage`.
+fn check_cancelled(cancel: Option<&CancelToken>, stage: &str) -> Result<()> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(anyhow!("{stage} cancelled"));
+    }
+    Ok(())
+}
 
 /// Executes a parsed subcommand that does not require owning the process lifetime.
 ///
@@ -47,13 +82,41 @@ const MISSING_ARTIFACT: &str = "Missing (run 'avicull models update' to install)
 /// underlying pipeline stages. `mount`/`unmount` are rejected because they own the process lifetime
 /// and are handled directly by the binary entry point.
 pub fn run_command(command: Commands) -> Result<()> {
+    run_command_with_progress(command, None, None)
+}
+
+/// Executes a parsed subcommand with optional progress reporting and cooperative cancellation.
+///
+/// Threads `progress` and `cancel` through long-running handlers (`scan`, `relink`,
+/// `compact-previews`, `models update`, `organize`, `reclassify`) while preserving identical
+/// CLI behavior and stdout output when both options are `None`.
+///
+/// # Arguments
+/// * `command` - The subcommand produced by `clap` argument parsing.
+/// * `progress` - Optional callback sink receiving structured progress events.
+/// * `cancel` - Optional cooperative cancellation token checked before long-running stages.
+///
+/// # Returns
+/// `Ok(())` when the command completed successfully.
+///
+/// # Errors
+/// Returns an error if cancelled or if the underlying command handler fails. `mount`/`unmount`
+/// are rejected because they own the process lifetime and are handled by the binary entry point.
+pub fn run_command_with_progress(
+    command: Commands,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Command")?;
     match command {
-        Commands::Scan(args) => run_scan(&args),
-        Commands::Organize(args) => crate::organizer::run_organize(&args),
-        Commands::Relink(args) => run_relink(&args),
+        Commands::Scan(args) => run_scan(&args, progress, cancel),
+        Commands::Organize(args) => {
+            crate::organizer::run_organize_with_options(&args, None, progress, cancel)
+        }
+        Commands::Relink(args) => run_relink(&args, progress, cancel),
         Commands::Clean(args) => run_clean(&args),
         Commands::Report(args) => run_report(&args),
-        Commands::Models(args) => run_models(&args),
+        Commands::Models(args) => run_models(&args, progress, cancel),
         Commands::Update(args) => crate::update::perform_self_update(args.check),
         Commands::Correct(args) => run_correct(&args),
         Commands::Location(args) => run_location(args),
@@ -61,11 +124,17 @@ pub fn run_command(command: Commands) -> Result<()> {
         Commands::CreateMockDataset(args) => run_create_mock_dataset(args),
         Commands::OrganizeAll(all_args) => crate::organizer::run_organize_all(&all_args),
         Commands::RenderCatalog(args) => run_render_catalog(&args),
-        Commands::CompactPreviews(args) => run_compact_previews(&args),
+        Commands::CompactPreviews(args) => run_compact_previews(&args, progress, cancel),
         Commands::Reclassify(args) => {
             println!("== avicull reclassify ==");
+            let (_operating_root, db_override) = resolve_reclassify_paths(&args);
             let organize_args: crate::cli::OrganizeArgs = args.into();
-            crate::organizer::run_organize(&organize_args)
+            crate::organizer::run_organize_with_options(
+                &organize_args,
+                db_override.as_deref(),
+                progress,
+                cancel,
+            )
         }
         Commands::Mount(_) | Commands::Unmount(_) => Err(anyhow!(
             "'mount' and 'unmount' own the process lifetime and are dispatched by the binary entry point"
@@ -126,7 +195,12 @@ fn run_id_or_error(db: &ManifestDb, db_path: &Path) -> Result<String> {
 }
 
 /// Audits an input tree without modifying it, reporting bundle and location coverage.
-fn run_scan(args: &ScanArgs) -> Result<()> {
+fn run_scan(
+    args: &ScanArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Scan")?;
     println!("== avicull scan ==");
     let output_dir = match &args.output {
         Some(dir) => Cow::Borrowed(dir.as_path()),
@@ -134,11 +208,22 @@ fn run_scan(args: &ScanArgs) -> Result<()> {
     };
     validate_volume_and_disjointness(&args.input, &output_dir)?;
     println!("✓ APFS same-volume and path validation succeeded.");
+    emit_progress(progress, "scan", 0, None, "Volume validation succeeded", false);
 
+    check_cancelled(cancel, "Scan")?;
     println!("Scanning source directory '{}'...", args.input.display());
     let mut bundles = scan_input_tree_with_skip(&args.input, Some(&output_dir))?;
     println!("✓ Discovered {} asset bundles.", bundles.len());
+    emit_progress(
+        progress,
+        "scan",
+        bundles.len(),
+        Some(bundles.len()),
+        format!("Discovered {} asset bundles", bundles.len()),
+        false,
+    );
 
+    check_cancelled(cancel, "Scan")?;
     println!(
         "Resolving EXIF metadata and GPS coordinates across {} bundles...",
         bundles.len()
@@ -163,11 +248,27 @@ fn run_scan(args: &ScanArgs) -> Result<()> {
     );
     println!("Target output: {}", output_dir.display());
     println!("Ready for organize.");
+    emit_progress(
+        progress,
+        "scan",
+        bundles.len(),
+        Some(bundles.len()),
+        format!(
+            "Scan complete: {} bundles ({with_gps} with GPS)",
+            bundles.len()
+        ),
+        false,
+    );
     Ok(())
 }
 
 /// Re-materializes hard links from cached predictions without rerunning inference.
-fn run_relink(args: &RelinkArgs) -> Result<()> {
+fn run_relink(
+    args: &RelinkArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Relink")?;
     println!("== avicull relink ==");
     let output_dir = args
         .io
@@ -190,6 +291,7 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
     let cached_bundles = db.get_all_bundles(Some(&run_id))?;
     println!("Loaded {} cached bundle predictions.", cached_bundles.len());
 
+    check_cancelled(cancel, "Relink")?;
     let unlinked = clean_run_hardlinks(&db, &run_id)?;
     println!("Unlinked {unlinked} previous hard links.");
 
@@ -200,6 +302,20 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
     );
     let mut new_ops = Vec::new();
     for (idx, (mut dec, bundle)) in cached_bundles.into_iter().enumerate() {
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            if !new_ops.is_empty() {
+                db.record_hardlink_operations(&new_ops)?;
+            }
+            emit_progress(
+                progress,
+                "relink",
+                idx,
+                Some(total_relink),
+                "Relink cancelled",
+                true,
+            );
+            return Err(anyhow!("Relink cancelled"));
+        }
         if dec.final_confidence >= args.min_confidence {
             dec.routing_tier = RoutingTier::ConfirmedSpecies;
         } else if dec.detection_confidence >= 0.25 {
@@ -211,6 +327,14 @@ fn run_relink(args: &RelinkArgs) -> Result<()> {
         db.update_bundle_routing_tier(&bundle.bundle_id, dec.routing_tier)?;
         let ops = materialize_bundle_hardlinks(&bundle, &dec, &output_dir, &run_id, false)?;
         new_ops.extend(ops);
+        emit_progress(
+            progress,
+            "relink",
+            idx + 1,
+            Some(total_relink),
+            format!("Relinked {}/{total_relink} bundles", idx + 1),
+            false,
+        );
         if args.verbose || (idx + 1).is_multiple_of(50) || (idx + 1) == total_relink {
             println!(
                 "  Relinked {}/{} bundles ({} links created)...",
@@ -366,7 +490,11 @@ fn artifact_status(path: &Path) -> String {
 }
 
 /// Prints the state of the local model/taxonomy cache, or refreshes it with `update`.
-fn run_models(args: &ModelsArgs) -> Result<()> {
+fn run_models(
+    args: &ModelsArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
     let home = std::env::var("HOME").ok();
     let default_cache = home.map(|h| PathBuf::from(h).join(".cache/avicull/models"));
     let cache_dir: Cow<'_, Path> = match &args.cache_dir {
@@ -378,6 +506,15 @@ fn run_models(args: &ModelsArgs) -> Result<()> {
     println!("Avian Model & Taxonomy Cache: '{}'", cache_dir.display());
 
     if args.action == "update" {
+        check_cancelled(cancel, "Models update")?;
+        emit_progress(
+            progress,
+            "models",
+            0,
+            Some(2),
+            "Updating taxonomy and embeddings",
+            false,
+        );
         println!("Fetching latest Cornell eBird global taxonomy and recomputing embeddings...");
         std::fs::create_dir_all(&cache_dir)?;
         let build_script = crate::classifier::resolve_build_taxonomy_script()?;
@@ -385,10 +522,27 @@ fn run_models(args: &ModelsArgs) -> Result<()> {
             crate::organizer::engine::build_taxonomy_embeddings_command(&build_script, &cache_dir)
                 .status()?;
         if status.success() {
+            check_cancelled(cancel, "Models update")?;
+            emit_progress(
+                progress,
+                "models",
+                1,
+                Some(2),
+                "Syncing regional checklists",
+                false,
+            );
             crate::classifier::sync_regional_checklists(&cache_dir)?;
             println!(
                 "✓ Successfully updated model and taxonomy cache in '{}'",
                 cache_dir.display()
+            );
+            emit_progress(
+                progress,
+                "models",
+                2,
+                Some(2),
+                "Models cache updated",
+                false,
             );
         } else {
             return Err(anyhow!("Failed to update models"));
@@ -781,7 +935,12 @@ fn count_legacy_jpg_previews(previews_dir: &Path) -> (usize, u64) {
 }
 
 /// Zero-ML, zero-SQLite compaction of legacy `.jpg`/`.jpeg` previews to 800px lossy WebP Q75.
-fn run_compact_previews(args: &CompactPreviewsArgs) -> Result<()> {
+fn run_compact_previews(
+    args: &CompactPreviewsArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Preview compaction")?;
     println!("== avicull compact-previews ==");
     if !args.input.is_dir() {
         return Err(anyhow!(
@@ -804,10 +963,20 @@ fn run_compact_previews(args: &CompactPreviewsArgs) -> Result<()> {
     let mut total_failed = 0usize;
     let mut total_legacy_count = 0usize;
     let mut total_legacy_bytes = 0u64;
+    let total_dirs = preview_dirs.len();
 
-    for previews_dir in &preview_dirs {
+    for (idx, previews_dir) in preview_dirs.iter().enumerate() {
+        check_cancelled(cancel, "Preview compaction")?;
         let (count, bytes) = count_legacy_jpg_previews(previews_dir);
         if count == 0 {
+            emit_progress(
+                progress,
+                "compact-previews",
+                idx + 1,
+                Some(total_dirs),
+                format!("No legacy JPEGs in {}", previews_dir.display()),
+                false,
+            );
             continue;
         }
         total_legacy_count += count;
@@ -819,6 +988,14 @@ fn run_compact_previews(args: &CompactPreviewsArgs) -> Result<()> {
                 previews_dir.display(),
                 count,
                 bytes as f64 / 1_048_576.0
+            );
+            emit_progress(
+                progress,
+                "compact-previews",
+                idx + 1,
+                Some(total_dirs),
+                format!("Scanned {}", previews_dir.display()),
+                false,
             );
             continue;
         }
@@ -834,6 +1011,20 @@ fn run_compact_previews(args: &CompactPreviewsArgs) -> Result<()> {
             stats.skipped,
             stats.failed,
             bytes as f64 / 1_048_576.0
+        );
+        emit_progress(
+            progress,
+            "compact-previews",
+            idx + 1,
+            Some(total_dirs),
+            format!(
+                "Compacted {} ({} converted, {} skipped, {} failed)",
+                previews_dir.display(),
+                stats.converted,
+                stats.skipped,
+                stats.failed
+            ),
+            stats.failed > 0,
         );
     }
 

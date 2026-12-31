@@ -8,7 +8,7 @@
 //!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
 //!   on subsequent runs.
 
-use crate::types::{AssetBundle, AvicullError, BundleDecision};
+use crate::types::{AssetBundle, AvicullError, BundleDecision, OrganizationMode};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::fs;
@@ -67,6 +67,25 @@ pub struct ChildSyncRecord {
     pub bundle_count: usize,
     /// Deep modification time (maximum mtime among directory nodes) at sync time.
     pub deep_mtime_secs: i64,
+}
+
+/// Summary metadata and row counts for a recorded run in `manifest.sqlite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    /// Unique run identifier.
+    pub run_id: String,
+    /// ISO 8601 start timestamp.
+    pub started_at: String,
+    /// Optional ISO 8601 completion timestamp.
+    pub completed_at: Option<String>,
+    /// Organization mode parsed from `config_json`, if present.
+    pub mode: Option<OrganizationMode>,
+    /// Whether the run was executed in dry-run mode.
+    pub dry_run: bool,
+    /// Number of rows in `bundles` referencing this `run_id`.
+    pub bundle_count: usize,
+    /// Number of rows in `hardlink_operations` referencing this `run_id`.
+    pub op_count: usize,
 }
 
 pub struct ManifestDb {

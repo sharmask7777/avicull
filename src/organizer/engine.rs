@@ -705,39 +705,36 @@ fn resolve_or_prompt_models_dir(
     Ok(resolved)
 }
 
-/// Executes the full organize pipeline for a single target directory.
-///
-/// # Arguments
-/// * `args` - Configuration parameters defining input paths, organization mode, confidence thresholds, and threads.
-///
-/// # Returns
-/// `Ok(())` upon successful completion of scanning, classification, linking/renaming, and catalog generation.
-///
-/// # Errors
-/// Returns error if volume disjointness checks fail, filesystem I/O fails, or SQLite operations fail.
-// Architectural justification: run_organize is the top-level execution coordinator bridging filesystem
-// scanning, model inference, APFS hard-linking, SQLite journaling, and HTML catalog emission.
-#[allow(clippy::cognitive_complexity)]
-pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -> Result<()> {
-    let args = args.into();
-    let args = args.as_ref();
-    println!("== avicull organize ==");
-    if let Some(t) = args.threads {
-        rayon::ThreadPoolBuilder::new()
-            .num_threads(t)
-            .build_global()
-            .ok();
-    }
-
-    let storage_backend = crate::storage::detect_storage_backend(&args.input);
-    crate::organizer::validate_organization_mode_for_backend(storage_backend.as_ref(), args.mode)?;
-
+/// Resolves `(operating_root, db_path, skip_dir)` for an organize/reclassify invocation.
+fn resolve_organize_target_paths(
+    args: &OrganizeConfig,
+    db_path_override: Option<&Path>,
+) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
     let is_inplace = matches!(
         args.mode,
         OrganizationMode::InPlace | OrganizationMode::InPlaceRename
     );
 
-    let (operating_root, db_path, skip_dir) = if is_inplace {
+    if let Some(explicit_db) = db_path_override {
+        let operating_root = if is_inplace {
+            crate::catalog::resolve_operating_root(explicit_db)
+        } else {
+            let output_dir = args
+                .output
+                .clone()
+                .unwrap_or_else(|| crate::catalog::resolve_operating_root(explicit_db));
+            validate_volume_and_disjointness(&args.input, &output_dir)?;
+            output_dir
+        };
+        let skip_dir = if is_inplace {
+            None
+        } else {
+            Some(operating_root.clone())
+        };
+        return Ok((operating_root, explicit_db.to_path_buf(), skip_dir));
+    }
+
+    if is_inplace {
         if args.output.is_some() {
             println!(
                 "[avicull] Note: In in-place mode, photos and manifests are organized directly in '--input'; '--output' is ignored."
@@ -756,7 +753,7 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
         } else {
             unhidden_db
         };
-        (args.input.clone(), db_p, None)
+        Ok((args.input.clone(), db_p, None))
     } else {
         let output_dir = args
             .output
@@ -774,8 +771,67 @@ pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -
         } else {
             unhidden_db
         };
-        (output_dir.clone(), db_p, Some(output_dir))
-    };
+        Ok((output_dir.clone(), db_p, Some(output_dir)))
+    }
+}
+
+/// Executes the full organize pipeline for a single target directory.
+///
+/// # Arguments
+/// * `args` - Configuration parameters defining input paths, organization mode, confidence thresholds, and threads.
+///
+/// # Returns
+/// `Ok(())` upon successful completion of scanning, classification, linking/renaming, and catalog generation.
+///
+/// # Errors
+/// Returns error if volume disjointness checks fail, filesystem I/O fails, or SQLite operations fail.
+pub fn run_organize<'a>(args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>) -> Result<()> {
+    run_organize_with_options(args, None, None, None)
+}
+
+/// Runs the core `organize` / `reclassify` pipeline with optional explicit manifest DB override,
+/// progress callback sink, and cooperative cancellation token.
+///
+/// # Arguments
+/// * `args` - Configuration parameters defining input paths, organization mode, confidence thresholds, and threads.
+/// * `db_path_override` - Optional explicit `manifest.sqlite` path (used by `reclassify --db`).
+/// * `progress` - Optional progress event callback sink.
+/// * `cancel` - Optional cooperative cancellation token checked before pipeline stages.
+///
+/// # Returns
+/// `Ok(())` upon successful completion of scanning, classification, linking/renaming, and catalog generation.
+///
+/// # Errors
+/// Returns error if cancelled, volume disjointness checks fail, filesystem I/O fails, or SQLite operations fail.
+// Architectural justification: run_organize_with_options is the top-level execution coordinator
+// bridging filesystem scanning, model inference, APFS hard-linking, SQLite journaling, and HTML catalog emission.
+#[allow(clippy::cognitive_complexity)]
+pub fn run_organize_with_options<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>,
+    db_path_override: Option<&Path>,
+    progress: Option<&crate::types::ProgressSink>,
+    cancel: Option<&crate::types::CancelToken>,
+) -> Result<()> {
+    if cancel.is_some_and(crate::types::CancelToken::is_cancelled) {
+        return Err(anyhow!("Organize cancelled before start"));
+    }
+
+    let args = args.into();
+    let args = args.as_ref();
+    crate::types::emit_progress(progress, "organize", 0, None, "Starting organize pipeline", false);
+    println!("== avicull organize ==");
+    if let Some(t) = args.threads {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(t)
+            .build_global()
+            .ok();
+    }
+
+    let storage_backend = crate::storage::detect_storage_backend(&args.input);
+    crate::organizer::validate_organization_mode_for_backend(storage_backend.as_ref(), args.mode)?;
+
+    let (operating_root, db_path, skip_dir) =
+        resolve_organize_target_paths(args, db_path_override)?;
 
     let db = ManifestDb::open_or_create(&db_path)?;
 

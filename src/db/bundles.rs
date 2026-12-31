@@ -484,11 +484,29 @@ impl ManifestDb {
         Ok(list)
     }
 
-    /// Looks up the bundle ID for a given file inode from recorded hardlink operations.
+    /// Looks up all stored bundle decisions and metadata, omitting the `visual_embedding` BLOB column.
     ///
     /// # Errors
     /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn get_all_bundles(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
+        self.get_all_bundles_lightweight(run_id)
+    }
+
+    /// Reads all stored `(BundleDecision, AssetBundle)` rows while explicitly omitting the
+    /// `visual_embedding` BLOB column from the SQL `SELECT`.
+    ///
+    /// # Arguments
+    /// * `run_id` - Optional run identifier filter; `None` returns bundles across all runs.
+    ///
+    /// # Returns
+    /// A vector of `(BundleDecision, AssetBundle)` pairs.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or deserialized.
+    pub fn get_all_bundles_lightweight(
         &self,
         run_id: Option<&str>,
     ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
