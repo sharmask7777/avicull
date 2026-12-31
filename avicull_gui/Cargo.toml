@@ -16,6 +16,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
+[dev-dependencies]
+tempfile = "3.13"
+
 [lints.clippy]
 disallowed_methods = "deny"
 disallowed_types = "deny"

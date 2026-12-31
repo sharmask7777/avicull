@@ -1,0 +1,418 @@
+//! Bounded LRU RGBA texture cache with viewport-generation cancellation.
+//!
+//! Fetches raw encoded preview bytes exclusively via
+//! [`avicull::catalog::previews::resolve_preview_bytes`] and never opens archive files directly.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+
+use avicull::catalog::previews::{resolve_preview_bytes, PreviewBytesResult};
+use avicull::catalog::service::CatalogRow;
+
+/// Default memory budget for grid thumbnail textures (256 MiB).
+pub const DEFAULT_GRID_BUDGET_BYTES: usize = 256 * 1024 * 1024;
+/// Default memory budget for loupe/detail textures (128 MiB).
+pub const DEFAULT_LOUPE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
+/// Default fixed decode worker count (kept inside 2–4 threads).
+pub const DEFAULT_DECODE_WORKERS: usize = 3;
+
+/// Decoded RGBA image stored in the bounded LRU cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedImage {
+    /// Image width in pixels.
+    pub width: u32,
+    /// Image height in pixels.
+    pub height: u32,
+    /// Tightly packed 8-bit RGBA pixel buffer (`width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+    /// Source encoded MIME type reported by [`resolve_preview_bytes`].
+    pub mime: &'static str,
+}
+
+impl CachedImage {
+    /// Constructs a cached image from pre-decoded RGBA bytes.
+    #[must_use]
+    pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>, mime: &'static str) -> Self {
+        Self {
+            width,
+            height,
+            rgba,
+            mime,
+        }
+    }
+
+    /// Returns the resident pixel buffer size in bytes.
+    #[must_use]
+    pub fn byte_size(&self) -> usize {
+        self.rgba.len()
+    }
+}
+
+/// Runtime snapshot of [`TextureCache`] occupancy and eviction/cancellation counters.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Number of decoded images currently retained.
+    pub entry_count: usize,
+    /// Total pixel bytes currently retained.
+    pub bytes_used: usize,
+    /// Total number of LRU evictions performed.
+    pub evicted_count: u64,
+    /// Total number of decode requests cancelled due to stale viewport generations.
+    pub cancelled_count: u64,
+}
+
+struct LruEntry {
+    image: Arc<CachedImage>,
+    bytes: usize,
+    last_access: u64,
+}
+
+struct LruStore {
+    budget_bytes: usize,
+    bytes_used: usize,
+    next_seq: u64,
+    evicted_count: u64,
+    entries: HashMap<String, LruEntry>,
+    order: BTreeMap<u64, String>,
+}
+
+impl LruStore {
+    fn new(budget_bytes: usize) -> Self {
+        Self {
+            budget_bytes,
+            bytes_used: 0,
+            next_seq: 0,
+            evicted_count: 0,
+            entries: HashMap::new(),
+            order: BTreeMap::new(),
+        }
+    }
+
+    fn touch_seq(&mut self) -> u64 {
+        self.next_seq = self.next_seq.wrapping_add(1);
+        self.next_seq
+    }
+
+    fn get(&mut self, key: &str) -> Option<Arc<CachedImage>> {
+        let new_seq = self.touch_seq();
+        let entry = self.entries.get_mut(key)?;
+        let old_seq = entry.last_access;
+        entry.last_access = new_seq;
+        let image = Arc::clone(&entry.image);
+        self.order.remove(&old_seq);
+        self.order.insert(new_seq, key.to_string());
+        Some(image)
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn insert(&mut self, key: String, image: Arc<CachedImage>) -> bool {
+        let item_bytes = image.byte_size();
+        if item_bytes > self.budget_bytes {
+            return false;
+        }
+
+        // Replace existing entry without counting it as an LRU eviction.
+        if let Some(prev) = self.entries.remove(&key) {
+            self.order.remove(&prev.last_access);
+            self.bytes_used = self.bytes_used.saturating_sub(prev.bytes);
+        }
+
+        while self.bytes_used.saturating_add(item_bytes) > self.budget_bytes {
+            let Some((_, oldest_key)) = self.order.pop_first() else {
+                break;
+            };
+            if let Some(evicted) = self.entries.remove(&oldest_key) {
+                self.bytes_used = self.bytes_used.saturating_sub(evicted.bytes);
+                self.evicted_count = self.evicted_count.saturating_add(1);
+            }
+        }
+
+        let seq = self.touch_seq();
+        self.order.insert(seq, key.clone());
+        self.entries.insert(
+            key,
+            LruEntry {
+                image,
+                bytes: item_bytes,
+                last_access: seq,
+            },
+        );
+        self.bytes_used = self.bytes_used.saturating_add(item_bytes);
+        true
+    }
+}
+
+struct DecodeJob {
+    key: String,
+    row: CatalogRow,
+    root: PathBuf,
+    high_res: bool,
+    generation: u64,
+}
+
+struct JobQueue {
+    pending: VecDeque<DecodeJob>,
+    in_flight: HashMap<String, u64>,
+}
+
+struct SharedState {
+    lru: Mutex<LruStore>,
+    queue: Mutex<JobQueue>,
+    condvar: Condvar,
+    current_generation: AtomicU64,
+    cancelled_count: AtomicU64,
+    shutdown: AtomicBool,
+}
+
+impl SharedState {
+    fn is_stale(&self, job_generation: u64) -> bool {
+        job_generation < self.current_generation.load(Ordering::Acquire)
+    }
+
+    fn finish_in_flight(&self, key: &str, generation: u64) {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if queue.in_flight.get(key) == Some(&generation) {
+            queue.in_flight.remove(key);
+        }
+    }
+
+    fn record_cancelled(&self) {
+        self.cancelled_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn run_job(&self, job: DecodeJob) {
+        if self.is_stale(job.generation) {
+            self.record_cancelled();
+            self.finish_in_flight(&job.key, job.generation);
+            return;
+        }
+
+        {
+            let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if queue
+                .in_flight
+                .get(&job.key)
+                .is_some_and(|&latest| latest > job.generation)
+            {
+                self.record_cancelled();
+                return;
+            }
+        }
+
+        let preview = resolve_preview_bytes(&job.row, &job.root, job.high_res);
+        let PreviewBytesResult::Bytes { data, mime, .. } = preview else {
+            self.finish_in_flight(&job.key, job.generation);
+            return;
+        };
+
+        // Check viewport generation again right before the expensive RGBA decode.
+        if self.is_stale(job.generation) {
+            self.record_cancelled();
+            self.finish_in_flight(&job.key, job.generation);
+            return;
+        }
+
+        let Ok(decoded) = image::load_from_memory(&data) else {
+            self.finish_in_flight(&job.key, job.generation);
+            return;
+        };
+        let rgba = decoded.to_rgba8();
+        let width = rgba.width();
+        let height = rgba.height();
+        let cached = Arc::new(CachedImage::from_rgba(width, height, rgba.into_raw(), mime));
+
+        if self.is_stale(job.generation) {
+            self.record_cancelled();
+            self.finish_in_flight(&job.key, job.generation);
+            return;
+        }
+
+        {
+            let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
+            lru.insert(job.key.clone(), cached);
+        }
+        self.finish_in_flight(&job.key, job.generation);
+    }
+
+    fn pop_next_job(&self) -> Option<DecodeJob> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        // LIFO favors the most recently scrolled-to visible cards.
+        queue.pending.pop_back()
+    }
+}
+
+/// Bounded LRU texture cache backed by a fixed background decode thread pool.
+pub struct TextureCache {
+    shared: Arc<SharedState>,
+    workers: Vec<JoinHandle<()>>,
+}
+
+impl TextureCache {
+    /// Creates a grid thumbnail cache using [`DEFAULT_GRID_BUDGET_BYTES`] and [`DEFAULT_DECODE_WORKERS`].
+    #[must_use]
+    pub fn grid() -> Self {
+        Self::with_budget_and_workers(DEFAULT_GRID_BUDGET_BYTES, DEFAULT_DECODE_WORKERS)
+    }
+
+    /// Creates a loupe texture cache using [`DEFAULT_LOUPE_BUDGET_BYTES`] and [`DEFAULT_DECODE_WORKERS`].
+    #[must_use]
+    pub fn loupe() -> Self {
+        Self::with_budget_and_workers(DEFAULT_LOUPE_BUDGET_BYTES, DEFAULT_DECODE_WORKERS)
+    }
+
+    /// Creates a texture cache with an explicit byte budget and worker thread count.
+    ///
+    /// Passing `worker_count == 0` disables background threads so queued jobs can be stepped
+    /// deterministically via [`Self::process_next_job`].
+    #[must_use]
+    pub fn with_budget_and_workers(budget_bytes: usize, worker_count: usize) -> Self {
+        let shared = Arc::new(SharedState {
+            lru: Mutex::new(LruStore::new(budget_bytes)),
+            queue: Mutex::new(JobQueue {
+                pending: VecDeque::new(),
+                in_flight: HashMap::new(),
+            }),
+            condvar: Condvar::new(),
+            current_generation: AtomicU64::new(0),
+            cancelled_count: AtomicU64::new(0),
+            shutdown: AtomicBool::new(false),
+        });
+
+        let mut workers = Vec::with_capacity(worker_count);
+        for index in 0..worker_count {
+            let shared_worker = Arc::clone(&shared);
+            let handle = thread::Builder::new()
+                .name(format!("avicull-tex-{index}"))
+                .spawn(move || worker_loop(shared_worker));
+            if let Ok(join_handle) = handle {
+                workers.push(join_handle);
+            }
+        }
+
+        Self { shared, workers }
+    }
+
+    /// Advances or sets the active viewport generation; older queued jobs cancel before decoding.
+    pub fn set_viewport_generation(&self, generation: u64) {
+        self.shared
+            .current_generation
+            .store(generation, Ordering::Release);
+    }
+
+    /// Enqueues a preview load/decode request for `key` tagged with viewport `generation`.
+    pub fn request(
+        &self,
+        key: String,
+        row: CatalogRow,
+        root: PathBuf,
+        high_res: bool,
+        generation: u64,
+    ) {
+        if self.shared.is_stale(generation) {
+            self.shared.record_cancelled();
+            return;
+        }
+
+        {
+            let mut lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+            if lru.contains(&key) {
+                let _ = lru.get(&key);
+                return;
+            }
+        }
+
+        {
+            let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if queue
+                .in_flight
+                .get(&key)
+                .is_some_and(|&existing| existing >= generation)
+            {
+                return;
+            }
+            queue.in_flight.insert(key.clone(), generation);
+            queue.pending.push_back(DecodeJob {
+                key,
+                row,
+                root,
+                high_res,
+                generation,
+            });
+        }
+        self.shared.condvar.notify_one();
+    }
+
+    /// Looks up `key` in the cache, marking it most recently used on hit.
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<Arc<CachedImage>> {
+        let mut lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+        lru.get(key)
+    }
+
+    /// Inserts a pre-decoded RGBA image directly, evicting LRU entries to respect the byte budget.
+    ///
+    /// Returns `false` without modifying existing entries if `image.byte_size()` alone exceeds the budget.
+    pub fn insert(&self, key: String, image: Arc<CachedImage>) -> bool {
+        let mut lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+        lru.insert(key, image)
+    }
+
+    /// Processes a single queued decode job synchronously, returning `true` if a job was popped.
+    pub fn process_next_job(&self) -> bool {
+        let Some(job) = self.shared.pop_next_job() else {
+            return false;
+        };
+        self.shared.run_job(job);
+        true
+    }
+
+    /// Returns a snapshot of cache occupancy, eviction count, and cancellation count.
+    #[must_use]
+    pub fn stats(&self) -> CacheStats {
+        let lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+        CacheStats {
+            entry_count: lru.entries.len(),
+            bytes_used: lru.bytes_used,
+            evicted_count: lru.evicted_count,
+            cancelled_count: self.shared.cancelled_count.load(Ordering::Relaxed),
+        }
+    }
+}
+
+impl Drop for TextureCache {
+    fn drop(&mut self) {
+        self.shared.shutdown.store(true, Ordering::Release);
+        self.shared.condvar.notify_all();
+        for worker in self.workers.drain(..) {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn worker_loop(shared: Arc<SharedState>) {
+    loop {
+        let job = {
+            let mut queue = shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            while queue.pending.is_empty() && !shared.shutdown.load(Ordering::Acquire) {
+                queue = shared
+                    .condvar
+                    .wait(queue)
+                    .unwrap_or_else(|e| e.into_inner());
+            }
+            if shared.shutdown.load(Ordering::Acquire) {
+                return;
+            }
+            queue.pending.pop_back()
+        };
+
+        if let Some(job) = job {
+            shared.run_job(job);
+        }
+    }
+}

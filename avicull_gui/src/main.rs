@@ -1,20 +1,29 @@
+use avicull_gui::prefs::GuiPrefs;
+use avicull_gui::theme::ThemePalette;
 use gpui::{
-    App, Bounds, Context, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, size,
+    div, prelude::*, px, size, App, Bounds, Context, TitlebarOptions, Window, WindowAppearance,
+    WindowBounds, WindowOptions,
 };
 use gpui_platform::application;
 
 struct AvicullWindow;
 
 impl Render for AvicullWindow {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full()
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let is_dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let palette = ThemePalette::for_appearance(is_dark);
+        div().size_full().bg(palette.surface_base)
     }
 }
 
 fn main() {
-    application().run(|cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+    let prefs = GuiPrefs::load();
+    let (width, height) = prefs.window_size.unwrap_or((1200.0, 800.0));
+    application().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
