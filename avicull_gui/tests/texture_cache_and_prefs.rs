@@ -222,7 +222,7 @@ fn test_texture_cache_decodes_via_resolve_preview_bytes_on_worker_pool() {
 
     assert_eq!(decoded.width, 12);
     assert_eq!(decoded.height, 8);
-    assert_eq!(decoded.rgba.len(), 12 * 8 * 4);
+    assert_eq!(decoded.byte_size(), 12 * 8 * 4);
     assert_eq!(cache.stats().entry_count, 1);
     assert_eq!(cache.stats().bytes_used, 12 * 8 * 4);
 }

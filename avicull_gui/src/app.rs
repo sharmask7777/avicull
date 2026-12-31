@@ -261,6 +261,9 @@ enum DbWriteJob {
         rows: Vec<ReclassifyDiffRow>,
         reply: mpsc::Sender<std::result::Result<Vec<EditOutcome>, String>>,
     },
+    FlushBarrier {
+        reply: mpsc::SyncSender<()>,
+    },
 }
 
 fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
@@ -422,6 +425,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                             .map_err(|e| e.to_string());
                         let _ = reply.send(res);
                     }
+                    DbWriteJob::FlushBarrier { reply } => {
+                        let _ = reply.send(());
+                    }
                 }
             }
         });
@@ -523,6 +529,24 @@ impl AvicullApp {
         })
         .detach();
 
+        let grid_cache = Arc::new(TextureCache::grid());
+        let loupe_cache = Arc::new(TextureCache::loupe());
+
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(32))
+                .await;
+            let alive = this.update(cx, |app, cx| {
+                if app.grid_cache.take_dirty() || app.loupe_cache.take_dirty() {
+                    cx.notify();
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
+
         Self {
             prefs,
             snapshot: None,
@@ -546,8 +570,8 @@ impl AvicullApp {
             active_job: None,
             undo_stack: Vec::new(),
             html_sync: HtmlSyncCoordinator::new(),
-            grid_cache: Arc::new(TextureCache::grid()),
-            loupe_cache: Arc::new(TextureCache::loupe()),
+            grid_cache,
+            loupe_cache,
             commands,
             sidebar_width,
             is_loading_archive: false,
@@ -566,6 +590,7 @@ impl AvicullApp {
     /// monotonically increasing generation counter so slower superseded archive loads never
     /// overwrite a newer selection.
     pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.drain_db_writer();
         if self.html_sync.dirty_count() > 0 {
             if let Err(err) = self.flush_html_now() {
                 self.push_toast(
@@ -711,7 +736,19 @@ impl AvicullApp {
 
     /// Switches the center workspace view.
     pub fn set_active_view(&mut self, view: ActiveView, cx: &mut Context<Self>) {
+        let prev = self.active_view;
         self.active_view = view;
+        if view == ActiveView::NeedsReview {
+            self.grid.status_filter = StatusFilter::NeedsReview;
+            if let Some(snap) = self.snapshot.clone() {
+                self.grid.recompute(&snap);
+            }
+        } else if prev == ActiveView::NeedsReview && view == ActiveView::CatalogGrid {
+            self.grid.status_filter = StatusFilter::All;
+            if let Some(snap) = self.snapshot.clone() {
+                self.grid.recompute(&snap);
+            }
+        }
         if view != ActiveView::HelpGuide {
             self.help_state.search_focused = false;
         }
@@ -1270,51 +1307,70 @@ impl AvicullApp {
                     cx.notify();
                 });
             }
-            if let Ok(done_res) = done_rx.try_recv() {
-                let _ = this.update(cx, |app, cx| {
-                    app.evicted.is_hydrating = false;
-                    app.active_job = None;
-                    match done_res {
-                        Ok((stats, refreshed)) => {
-                            let msg = if stats.cancelled {
-                                format!("Hydration cancelled ({} done)", stats.hydrated)
-                            } else {
-                                format!(
-                                    "Hydrated {} file(s) ({} skipped, {} failed)",
-                                    stats.hydrated, stats.skipped, stats.failed
-                                )
-                            };
-                            let level = if stats.cancelled {
-                                ToastLevel::Warning
-                            } else if stats.failed > 0 {
-                                ToastLevel::Error
-                            } else {
-                                ToastLevel::Success
-                            };
-                            app.evicted.last_stats = Some(stats);
-                            if !refreshed.is_empty() {
-                                if let Some(arc_snap) = app.snapshot.as_mut() {
-                                    let snap = Arc::make_mut(arc_snap);
-                                    for (bid, is_local, is_evicted) in refreshed {
-                                        if let Some(row) =
-                                            snap.rows.iter_mut().find(|r| r.bundle_id == bid)
-                                        {
-                                            row.is_local = is_local;
-                                            row.is_evicted = is_evicted;
+            match done_rx.try_recv() {
+                Ok(done_res) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.evicted.is_hydrating = false;
+                        app.active_job = None;
+                        match done_res {
+                            Ok((stats, refreshed)) => {
+                                let msg = if stats.cancelled {
+                                    format!("Hydration cancelled ({} done)", stats.hydrated)
+                                } else {
+                                    format!(
+                                        "Hydrated {} file(s) ({} skipped, {} failed)",
+                                        stats.hydrated, stats.skipped, stats.failed
+                                    )
+                                };
+                                let level = if stats.cancelled {
+                                    ToastLevel::Warning
+                                } else if stats.failed > 0 {
+                                    ToastLevel::Error
+                                } else {
+                                    ToastLevel::Success
+                                };
+                                app.evicted.last_stats = Some(stats);
+                                if !refreshed.is_empty() {
+                                    if let Some(arc_snap) = app.snapshot.as_mut() {
+                                        let snap = Arc::make_mut(arc_snap);
+                                        for (bid, is_local, is_evicted) in refreshed {
+                                            if let Some(row) =
+                                                snap.rows.iter_mut().find(|r| r.bundle_id == bid)
+                                            {
+                                                row.is_local = is_local;
+                                                row.is_evicted = is_evicted;
+                                            }
                                         }
                                     }
                                 }
+                                app.push_toast(level, msg, None, cx);
                             }
-                            app.push_toast(level, msg, None, cx);
+                            Err(err) => {
+                                app.evicted.error = Some(err.clone());
+                                app.push_toast(
+                                    ToastLevel::Error,
+                                    "Hydration failed",
+                                    Some(err),
+                                    cx,
+                                );
+                            }
                         }
-                        Err(err) => {
-                            app.evicted.error = Some(err.clone());
-                            app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
-                        }
-                    }
-                    cx.notify();
-                });
-                break;
+                        cx.notify();
+                    });
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.evicted.is_hydrating = false;
+                        app.active_job = None;
+                        let err = "Hydration worker exited unexpectedly".to_string();
+                        app.evicted.error = Some(err.clone());
+                        app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
+                        cx.notify();
+                    });
+                    break;
+                }
             }
             cx.background_executor()
                 .timer(Duration::from_millis(16))
@@ -1348,8 +1404,17 @@ impl AvicullApp {
         cx.notify();
     }
 
-    /// Closes any open action sheet modal.
+    /// Closes any open action sheet modal unless a background job is currently running.
     pub fn close_action_sheet(&mut self, cx: &mut Context<Self>) {
+        if self.action_sheet.as_ref().is_some_and(|s| s.running) {
+            self.push_toast(
+                ToastLevel::Warning,
+                "Cancel the running job before closing this sheet",
+                None,
+                cx,
+            );
+            return;
+        }
         self.active_action_sheet = None;
         self.action_sheet = None;
         cx.notify();
@@ -1432,45 +1497,63 @@ impl AvicullApp {
             let (tx, rx) =
                 mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
             std::thread::spawn(move || {
-                let res = check_latest_release_readonly(env!("CARGO_PKG_VERSION"))
-                    .map_err(|e| e.to_string());
+                let res =
+                    check_latest_release_readonly(avicull::APP_VERSION).map_err(|e| e.to_string());
                 let _ = tx.send(res);
             });
             cx.notify();
             cx.spawn(async move |this, cx| loop {
-                if let Ok(res) = rx.try_recv() {
-                    let _ = this.update(cx, |app, cx| {
-                        if let Some(s) = app.action_sheet.as_mut() {
-                            if s.command_id == CommandId::Update {
-                                s.running = false;
-                                s.cancel = None;
-                                match res {
-                                    Ok(check) => {
-                                        let msg = if check.update_available {
-                                            format!(
-                                                "Update available: {} (current {}) — check-only (#116)",
-                                                check.latest_version, check.current_version
-                                            )
-                                        } else {
-                                            format!(
-                                                "Up to date: {} (latest {}) — check-only (#116)",
-                                                check.current_version, check.latest_version
-                                            )
-                                        };
-                                        s.push_log(msg.clone());
-                                        s.last_result = Some(Ok(msg));
-                                        s.update_check = Some(check);
+                match rx.try_recv() {
+                    Ok(res) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(s) = app.action_sheet.as_mut() {
+                                if s.command_id == CommandId::Update {
+                                    s.running = false;
+                                    s.cancel = None;
+                                    match res {
+                                        Ok(check) => {
+                                            let msg = if check.update_available {
+                                                format!(
+                                                    "Update available: {} (current {}) — check-only (#116)",
+                                                    check.latest_version, check.current_version
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Up to date: {} (latest {}) — check-only (#116)",
+                                                    check.current_version, check.latest_version
+                                                )
+                                            };
+                                            s.push_log(msg.clone());
+                                            s.last_result = Some(Ok(msg));
+                                            s.update_check = Some(check);
+                                        }
+                                        Err(err) => {
+                                            s.push_log(format!("Update check failed: {err}"));
+                                            s.last_result = Some(Err(err));
+                                        }
                                     }
-                                    Err(err) => {
-                                        s.push_log(format!("Update check failed: {err}"));
-                                        s.last_result = Some(Err(err));
-                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
                             }
-                        }
-                    });
-                    break;
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(s) = app.action_sheet.as_mut() {
+                                if s.command_id == CommandId::Update {
+                                    s.running = false;
+                                    s.cancel = None;
+                                    let err = "Update check worker exited unexpectedly".to_string();
+                                    s.push_log(format!("Update check failed: {err}"));
+                                    s.last_result = Some(Err(err));
+                                    cx.notify();
+                                }
+                            }
+                        });
+                        break;
+                    }
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -1538,33 +1621,51 @@ impl AvicullApp {
             });
             cx.notify();
             cx.spawn(async move |this, cx| loop {
-                if let Ok(res) = rx.try_recv() {
-                    let _ = this.update(cx, |app, cx| {
-                        if let Some(s) = app.action_sheet.as_mut() {
-                            if s.command_id == CommandId::Report {
-                                s.running = false;
-                                s.cancel = None;
-                                match res {
-                                    Ok((rows, raw, total)) => {
-                                        let msg = format!(
-                                            "Report ready: {} species across {total} bundles",
-                                            rows.len()
-                                        );
-                                        s.report_rows = rows;
-                                        s.report_raw_preview = Some(raw);
-                                        s.push_log(msg.clone());
-                                        s.last_result = Some(Ok(msg));
+                match rx.try_recv() {
+                    Ok(res) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(s) = app.action_sheet.as_mut() {
+                                if s.command_id == CommandId::Report {
+                                    s.running = false;
+                                    s.cancel = None;
+                                    match res {
+                                        Ok((rows, raw, total)) => {
+                                            let msg = format!(
+                                                "Report ready: {} species across {total} bundles",
+                                                rows.len()
+                                            );
+                                            s.report_rows = rows;
+                                            s.report_raw_preview = Some(raw);
+                                            s.push_log(msg.clone());
+                                            s.last_result = Some(Ok(msg));
+                                        }
+                                        Err(err) => {
+                                            s.push_log(format!("Report failed: {err}"));
+                                            s.last_result = Some(Err(err));
+                                        }
                                     }
-                                    Err(err) => {
-                                        s.push_log(format!("Report failed: {err}"));
-                                        s.last_result = Some(Err(err));
-                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
                             }
-                        }
-                    });
-                    break;
+                        });
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if let Some(s) = app.action_sheet.as_mut() {
+                                if s.command_id == CommandId::Report {
+                                    s.running = false;
+                                    s.cancel = None;
+                                    let err = "Report worker exited unexpectedly".to_string();
+                                    s.push_log(format!("Report failed: {err}"));
+                                    s.last_result = Some(Err(err));
+                                    cx.notify();
+                                }
+                            }
+                        });
+                        break;
+                    }
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(16))
@@ -1609,8 +1710,16 @@ impl AvicullApp {
             let mut finished = false;
             while !finished {
                 let mut batch = Vec::new();
-                while let Ok(msg) = rx.try_recv() {
-                    batch.push(msg);
+                let mut disconnected = false;
+                loop {
+                    match rx.try_recv() {
+                        Ok(msg) => batch.push(msg),
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => {
+                            disconnected = true;
+                            break;
+                        }
+                    }
                 }
                 if !batch.is_empty() {
                     let _ = this.update(cx, |app, cx| {
@@ -1649,13 +1758,29 @@ impl AvicullApp {
                                     }
                                     if res.is_ok() && command_mutates_archive(cmd_id) {
                                         if let Some(root) = target_archive.clone() {
-                                            app.open_archive(root, cx);
+                                            if app.active_archive.as_deref() == Some(root.as_path())
+                                            {
+                                                app.open_archive(root, cx);
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                         cx.notify();
+                    });
+                }
+                if disconnected && !finished {
+                    finished = true;
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(s) = app.action_sheet.as_mut() {
+                            s.running = false;
+                            s.cancel = None;
+                            let err = format!("{} worker exited unexpectedly", cmd_id.cli_name());
+                            s.push_log(format!("Error: {err}"));
+                            s.last_result = Some(Err(err));
+                            cx.notify();
+                        }
                     });
                 }
                 if finished {
@@ -1708,13 +1833,26 @@ impl AvicullApp {
         }
     }
 
-    /// Synchronously flushes all dirty HTML catalog roots to disk.
+    /// Blocks until all previously queued writes on `avicull-db-writer` have finished.
+    pub fn drain_db_writer(&self) {
+        let (tx, rx) = mpsc::sync_channel(0);
+        if self
+            .db_writer
+            .send(DbWriteJob::FlushBarrier { reply: tx })
+            .is_ok()
+        {
+            let _ = rx.recv_timeout(Duration::from_secs(10));
+        }
+    }
+
+    /// Synchronously flushes all dirty HTML catalog roots to disk after draining pending DB writes.
     ///
     /// Called on `Open HTML ↗`, archive switch, and app quit.
     ///
     /// # Errors
     /// Returns the first error encountered while regenerating any dirty root.
     pub fn flush_html_now(&mut self) -> Result<Vec<PathBuf>> {
+        self.drain_db_writer();
         self.html_sync.flush_all()
     }
 
@@ -2316,7 +2454,7 @@ impl AvicullApp {
                 row.current_path = bundle.primary_image.clone();
                 row.assigned_species = decision.assigned_species_slug().replace('_', " ");
                 row.assigned_species_slug = decision.assigned_species_slug().to_string();
-                row.category = decision.classification.category.clone();
+                row.category = avicull::organizer::resolve_category_for_decision(decision);
                 row.routing_tier = decision.routing_tier;
                 row.review_state = decision.review_state;
                 row.is_user_override = decision.is_user_override;
@@ -3597,10 +3735,10 @@ impl Render for AvicullApp {
 
         let center_content = match self.active_view {
             ActiveView::HelpGuide => render_help_view(self, &palette, cx).into_any_element(),
-            ActiveView::CatalogGrid if self.snapshot.is_none() => {
+            ActiveView::CatalogGrid | ActiveView::NeedsReview if self.snapshot.is_none() => {
                 self.render_empty_state(&palette, cx).into_any_element()
             }
-            ActiveView::CatalogGrid => {
+            ActiveView::CatalogGrid | ActiveView::NeedsReview => {
                 render_catalog_grid(self, &palette, grid_width, cx).into_any_element()
             }
             ActiveView::SpeciesTally => {
@@ -3613,9 +3751,6 @@ impl Render for AvicullApp {
             ActiveView::EvictedFiles => {
                 render_evicted_files_view(self, &palette, cx).into_any_element()
             }
-            view => self
-                .render_secondary_view_placeholder(view, &palette)
-                .into_any_element(),
         };
 
         div()

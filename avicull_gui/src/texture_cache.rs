@@ -20,15 +20,15 @@ pub const DEFAULT_LOUPE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// Default fixed decode worker count (kept inside 2–4 threads).
 pub const DEFAULT_DECODE_WORKERS: usize = 3;
 
-/// Decoded RGBA image stored in the bounded LRU cache.
+/// Decoded image stored in the bounded LRU cache.
 #[derive(Debug, Clone)]
 pub struct CachedImage {
     /// Image width in pixels.
     pub width: u32,
     /// Image height in pixels.
     pub height: u32,
-    /// Tightly packed 8-bit RGBA pixel buffer (`width * height * 4` bytes).
-    pub rgba: Vec<u8>,
+    /// Resident pixel buffer size in bytes (`width * height * 4` for BGRA frame).
+    byte_size: usize,
     /// Pre-swizzled BGRA GPUI render image built once on decode to avoid per-frame copies.
     pub render_image: Arc<RenderImage>,
     /// Source encoded MIME type reported by [`resolve_preview_bytes`].
@@ -39,7 +39,7 @@ impl PartialEq for CachedImage {
     fn eq(&self, other: &Self) -> bool {
         self.width == other.width
             && self.height == other.height
-            && self.rgba == other.rgba
+            && self.byte_size == other.byte_size
             && self.mime == other.mime
     }
 }
@@ -47,20 +47,21 @@ impl PartialEq for CachedImage {
 impl Eq for CachedImage {}
 
 impl CachedImage {
-    /// Constructs a cached image from pre-decoded RGBA bytes, building the BGRA [`RenderImage`] once.
+    /// Constructs a cached image from pre-decoded RGBA bytes, swizzling in-place into the BGRA
+    /// [`RenderImage`] and dropping the redundant RGBA buffer.
     #[must_use]
-    pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>, mime: &'static str) -> Self {
-        let mut bgra = rgba.clone();
-        for pixel in bgra.as_chunks_mut::<4>().0 {
+    pub fn from_rgba(width: u32, height: u32, mut rgba: Vec<u8>, mime: &'static str) -> Self {
+        let byte_size = rgba.len();
+        for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
-        let buf = image::RgbaImage::from_raw(width, height, bgra)
+        let buf = image::RgbaImage::from_raw(width, height, rgba)
             .unwrap_or_else(|| image::RgbaImage::new(1, 1));
         let render_image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
         Self {
             width,
             height,
-            rgba,
+            byte_size,
             render_image,
             mime,
         }
@@ -69,7 +70,7 @@ impl CachedImage {
     /// Returns the resident pixel buffer size in bytes.
     #[must_use]
     pub fn byte_size(&self) -> usize {
-        self.rgba.len()
+        self.byte_size
     }
 }
 
@@ -189,6 +190,7 @@ struct SharedState {
     condvar: Condvar,
     current_generation: AtomicU64,
     cancelled_count: AtomicU64,
+    dirty: AtomicBool,
     shutdown: AtomicBool,
 }
 
@@ -259,6 +261,7 @@ impl SharedState {
             let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
             lru.insert(job.key.clone(), cached);
         }
+        self.dirty.store(true, Ordering::Release);
         self.finish_in_flight(&job.key, job.generation);
     }
 
@@ -303,6 +306,7 @@ impl TextureCache {
             condvar: Condvar::new(),
             current_generation: AtomicU64::new(0),
             cancelled_count: AtomicU64::new(0),
+            dirty: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
         });
 
@@ -409,6 +413,12 @@ impl TextureCache {
         };
         self.shared.run_job(job);
         true
+    }
+
+    /// Atomically returns whether new images have finished decoding since the last call.
+    #[must_use]
+    pub fn take_dirty(&self) -> bool {
+        self.shared.dirty.swap(false, Ordering::AcqRel)
     }
 
     /// Returns a snapshot of cache occupancy, eviction count, and cancellation count.

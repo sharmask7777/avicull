@@ -31,7 +31,10 @@ fn run_open(args: &[&std::ffi::OsStr], action: &str) -> Result<()> {
 /// # Errors
 /// Returns an error if `/usr/bin/open` cannot be invoked or exits non-zero.
 pub fn open_path_in_default_app(path: &Path) -> Result<()> {
-    run_open(&[path.as_os_str()], &format!("open {}", path.display()))
+    run_open(
+        &[std::ffi::OsStr::new("--"), path.as_os_str()],
+        &format!("open {}", path.display()),
+    )
 }
 
 /// Reveals `path` in Finder using `/usr/bin/open -R`.
@@ -40,7 +43,11 @@ pub fn open_path_in_default_app(path: &Path) -> Result<()> {
 /// Returns an error if `/usr/bin/open -R` cannot be invoked or exits non-zero.
 pub fn reveal_in_finder(path: &Path) -> Result<()> {
     run_open(
-        &[std::ffi::OsStr::new("-R"), path.as_os_str()],
+        &[
+            std::ffi::OsStr::new("-R"),
+            std::ffi::OsStr::new("--"),
+            path.as_os_str(),
+        ],
         &format!("reveal {} in Finder", path.display()),
     )
 }

@@ -446,189 +446,192 @@ pub fn render_species_tally_view(
         ));
     }
 
-    let detail_panel = if let Some(entry) = selected_entry {
-        let detail = app.species_tally.detail_for(snap, &entry);
-        let jump_species = entry.species.clone();
-        let mut samples_row = div().flex().flex_row().flex_wrap().gap_2();
-        for &row_idx in &detail.sample_row_indices {
-            if let Some(row) = snap.rows.get(row_idx) {
-                let key = row.bundle_id.clone();
-                let cached = app.grid_cache.get(&key);
-                if cached.is_none() && row.is_local {
-                    app.grid_cache
-                        .request(key, row.clone(), snap.archive_root.clone(), false, 0);
-                }
-                let thumb = if let Some(cached_img) = cached {
-                    img(ImageSource::Render(std::sync::Arc::clone(
-                        &cached_img.render_image,
-                    )))
-                    .w(px(120.0))
-                    .h(px(88.0))
-                    .rounded_md()
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element()
-                } else {
-                    div()
+    let detail_panel =
+        if let Some(entry) = selected_entry {
+            let detail = app.species_tally.detail_for(snap, &entry);
+            let jump_species = entry.species.clone();
+            let mut samples_row = div().flex().flex_row().flex_wrap().gap_2();
+            for &row_idx in &detail.sample_row_indices {
+                if let Some(row) = snap.rows.get(row_idx) {
+                    let key = format!("grid:{}", row.bundle_id);
+                    let cached = app.grid_cache.get(&key);
+                    if cached.is_none() && row.is_local {
+                        app.grid_cache.request(
+                            key,
+                            row.clone(),
+                            snap.archive_root.clone(),
+                            false,
+                            app.grid.viewport_generation,
+                        );
+                    }
+                    let thumb = if let Some(cached_img) = cached {
+                        img(ImageSource::Render(std::sync::Arc::clone(
+                            &cached_img.render_image,
+                        )))
                         .w(px(120.0))
                         .h(px(88.0))
                         .rounded_md()
-                        .bg(palette.surface_sidebar)
-                        .border_1()
-                        .border_color(palette.border)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .child(row.original_stem.clone())
+                        .object_fit(ObjectFit::Cover)
                         .into_any_element()
-                };
-                samples_row = samples_row.child(thumb);
-            }
-        }
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .p_5()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .overflow_hidden()
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(palette.text_primary)
-                                    .child(entry.species.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.text_muted)
-                                    .child(format!("{} · {}", entry.category.as_str(), entry.slug)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("tally-jump-to-grid")
-                            .px_3()
-                            .py_1p5()
-                            .rounded_md()
-                            .bg(palette.accent)
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(gpui::rgb(0xFF_FF_FF))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(palette.accent_hover))
-                            .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                this.jump_to_species_in_grid(&jump_species, cx);
-                            }))
-                            .child("Filter in Catalog Grid →"),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_3()
-                    .child(metric_card(
-                        "Total",
-                        entry.count,
-                        palette.text_primary,
-                        palette,
-                    ))
-                    .child(metric_card(
-                        "Confirmed",
-                        entry.confirmed_count,
-                        palette.confirmed,
-                        palette,
-                    ))
-                    .child(metric_card(
-                        "Needs Review",
-                        entry.needs_review_count,
-                        palette.review,
-                        palette,
-                    )),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_secondary)
-                            .child("Observed Locations"),
-                    )
-                    .child(if detail.locations.is_empty() {
-                        div()
-                            .text_xs()
-                            .text_color(palette.text_muted)
-                            .child("No resolved locations recorded for this species.")
-                            .into_any_element()
                     } else {
                         div()
+                            .w(px(120.0))
+                            .h(px(88.0))
+                            .rounded_md()
+                            .bg(palette.surface_sidebar)
+                            .border_1()
+                            .border_color(palette.border)
                             .flex()
-                            .flex_row()
-                            .flex_wrap()
-                            .gap_1p5()
-                            .children(detail.locations.into_iter().map(|loc| {
-                                div()
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_full()
-                                    .bg(palette.surface_card)
-                                    .border_1()
-                                    .border_color(palette.border)
-                                    .text_xs()
-                                    .text_color(palette.text_secondary)
-                                    .child(loc)
-                            }))
-                            .into_any_element()
-                    }),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
+                            .items_center()
+                            .justify_center()
                             .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(palette.text_secondary)
-                            .child("Sample Frames"),
-                    )
-                    .child(samples_row),
-            )
-            .into_any_element()
-    } else {
-        div()
-            .flex_1()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(palette.text_muted)
-            .child("Select a species to inspect counts, locations, and sample frames.")
-            .into_any_element()
-    };
+                            .text_color(palette.text_muted)
+                            .child(row.original_stem.clone())
+                            .into_any_element()
+                    };
+                    samples_row = samples_row.child(thumb);
+                }
+            }
+
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .p_5()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(palette.text_primary)
+                                        .child(entry.species.clone()),
+                                )
+                                .child(div().text_xs().text_color(palette.text_muted).child(
+                                    format!("{} · {}", entry.category.as_str(), entry.slug),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id("tally-jump-to-grid")
+                                .px_3()
+                                .py_1p5()
+                                .rounded_md()
+                                .bg(palette.accent)
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(gpui::rgb(0xFF_FF_FF))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(palette.accent_hover))
+                                .on_click(cx.listener(move |this, _ev, _window, cx| {
+                                    this.jump_to_species_in_grid(&jump_species, cx);
+                                }))
+                                .child("Filter in Catalog Grid →"),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_3()
+                        .child(metric_card(
+                            "Total",
+                            entry.count,
+                            palette.text_primary,
+                            palette,
+                        ))
+                        .child(metric_card(
+                            "Confirmed",
+                            entry.confirmed_count,
+                            palette.confirmed,
+                            palette,
+                        ))
+                        .child(metric_card(
+                            "Needs Review",
+                            entry.needs_review_count,
+                            palette.review,
+                            palette,
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_secondary)
+                                .child("Observed Locations"),
+                        )
+                        .child(if detail.locations.is_empty() {
+                            div()
+                                .text_xs()
+                                .text_color(palette.text_muted)
+                                .child("No resolved locations recorded for this species.")
+                                .into_any_element()
+                        } else {
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .gap_1p5()
+                                .children(detail.locations.into_iter().map(|loc| {
+                                    div()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(palette.surface_card)
+                                        .border_1()
+                                        .border_color(palette.border)
+                                        .text_xs()
+                                        .text_color(palette.text_secondary)
+                                        .child(loc)
+                                }))
+                                .into_any_element()
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_secondary)
+                                .child("Sample Frames"),
+                        )
+                        .child(samples_row),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(palette.text_muted)
+                .child("Select a species to inspect counts, locations, and sample frames.")
+                .into_any_element()
+        };
 
     div()
         .id("species-tally-view")

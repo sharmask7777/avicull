@@ -436,3 +436,40 @@ fn test_sanitize_window_size_handles_invalid_and_tiny_values(_cx: &mut TestAppCo
         (1728.0, 1117.0)
     );
 }
+
+#[gpui::test]
+fn test_needs_review_view_filters_grid_to_needs_review_rows(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_valid_archive(tmp.path(), false);
+
+    let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
+    window
+        .update(cx, |app, _window, cx| {
+            app.open_archive(tmp.path().to_path_buf(), cx);
+        })
+        .expect("open archive");
+    cx.run_until_parked();
+
+    window
+        .update(cx, |app, _window, cx| {
+            app.set_active_view(ActiveView::NeedsReview, cx);
+            assert_eq!(app.active_view, ActiveView::NeedsReview);
+            assert_eq!(
+                app.grid.status_filter,
+                avicull_gui::catalog_grid::StatusFilter::NeedsReview
+            );
+            let snap = app.snapshot.as_ref().expect("snapshot loaded");
+            assert!(!app.grid.filtered_indices.is_empty());
+            for &idx in &app.grid.filtered_indices {
+                assert_eq!(
+                    snap.rows[idx].routing_tier,
+                    avicull::types::RoutingTier::NeedsReview
+                );
+            }
+        })
+        .expect("verify needs review view");
+
+    // Verify rendering succeeds (no panic) on NeedsReview view.
+    let vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.run_until_parked();
+}
