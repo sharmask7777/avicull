@@ -85,6 +85,7 @@ mod test_regional_prior;
 mod test_remote_cache;
 mod test_remote_opendal;
 mod test_render_catalog_cli;
+mod test_rollup_write_through;
 mod test_rust_python_contracts;
 mod test_scanner;
 mod test_spec_conformance;

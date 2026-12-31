@@ -95,6 +95,19 @@ impl ManifestDb {
         Ok(())
     }
 
+    /// Removes any saved directory location override for `path_key`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or written.
+    pub fn delete_directory_location(&self, path_key: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM directory_locations WHERE path_key = ?1",
+            params![path_key],
+        )?;
+        Ok(())
+    }
+
     /// Retrieves the persisted directory signature for the given `path_key` (typically `"."` for trip root).
     ///
     /// # Arguments
@@ -389,6 +402,19 @@ impl ManifestDb {
                 loc.source,
                 updated_at,
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Removes any saved location override for `bundle_id`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or written.
+    pub fn delete_bundle_location(&self, bundle_id: &str) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "DELETE FROM bundle_locations WHERE bundle_id = ?1",
+            params![bundle_id],
         )?;
         Ok(())
     }

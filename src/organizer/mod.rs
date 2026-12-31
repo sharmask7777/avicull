@@ -17,6 +17,7 @@ pub mod naming;
 pub mod reclassify;
 pub mod reconcile;
 pub mod region_sync;
+pub mod rollup_sync;
 pub use crate::catalog::DEFAULT_CATALOG_FILENAME;
 pub use batch::*;
 pub use chunk::*;
@@ -29,6 +30,7 @@ pub use naming::*;
 pub use reclassify::*;
 pub use reconcile::*;
 pub use region_sync::*;
+pub use rollup_sync::*;
 
 use crate::catalog::CatalogItem;
 use crate::db::{HardlinkOperation, ManifestDb};

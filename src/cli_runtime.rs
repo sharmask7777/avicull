@@ -700,6 +700,8 @@ pub fn resolve_location_override(
     })
 }
 
+pub use crate::organizer::{LocationOutcome, LocationUndoEntry};
+
 /// Applies the override and builds the confirmation block for the `location` command.
 ///
 /// # Errors
@@ -707,7 +709,18 @@ pub fn resolve_location_override(
 pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> Result<String> {
     let resolved = resolve_location_override(&args.location)?;
     let directory_key = args.dir.unwrap_or_else(|| ".".to_string());
-    let outcome = apply_location(db, &directory_key, &args.file, &resolved)?;
+    let outcome = crate::organizer::apply_location_ext(
+        db,
+        db_path,
+        &directory_key,
+        args.file.as_deref(),
+        &resolved,
+        crate::organizer::EditOptions {
+            no_prompt: true,
+            refresh_catalog: true,
+            propagate_burst: false,
+        },
+    )?;
     let refreshed = refresh_catalog_after_location(db, &resolve_operating_root(db_path));
 
     let mut confirmation = outcome.summary;
@@ -749,98 +762,32 @@ pub fn refresh_catalog_after_location(db: &ManifestDb, operating_root: &Path) ->
     Some(destination)
 }
 
-/// Outcome of [`apply_location`]: the confirmation line, plus the catalog written by a
-/// per-photo update.
-pub struct LocationOutcome {
-    /// User-facing confirmation naming the subject, the resolved place, and the region.
-    pub summary: String,
-    /// Catalog regenerated for a per-photo update, if the project directory exists.
-    pub catalog_path: Option<PathBuf>,
-}
-
 /// Applies a resolved location to one photo bundle (when `file_target` is set) or to a directory
-/// key, and writes the updated catalog into the bundle's project directory.
+/// key, writing through parent rollups child-first and refreshing the catalog.
+///
+/// Delegates to [`crate::organizer::apply_location_ext`] with catalog refresh enabled.
 ///
 /// # Errors
-/// Returns an error when the named bundle is absent from the manifest, the manifest write fails,
-/// or the per-bundle catalog cannot be regenerated.
+/// Returns an error when the named bundle is absent/ambiguous, an owning child manifest is
+/// missing or unreadable, the manifest write fails, or the per-bundle catalog cannot be regenerated.
 pub fn apply_location(
     db: &ManifestDb,
     directory_key: &str,
     file_target: &Option<String>,
     resolved: &crate::location::resolver::ResolvedLocation,
 ) -> Result<LocationOutcome> {
-    if let Some(target) = file_target {
-        let bundle = db
-            .find_bundle_by_query(target)?
-            .ok_or_else(|| anyhow!("Photo bundle '{target}' not found in database"))?;
-        db.set_bundle_location(&bundle.bundle_id, resolved)?;
-        let mut bundle = bundle;
-        crate::location::resolver::apply_location_precedence_cached(
-            &mut bundle,
-            &db.get_all_bundle_locations()?,
-            &db.get_all_directory_locations()?,
-        );
-        let summary = format!(
-            "✓ Set photo '{}' ({}) location to '{}' (region: '{}')",
-            bundle.original_stem, bundle.bundle_id, resolved.name, resolved.region_code
-        );
-        let catalog_path = write_catalog_for_bundle(db, &bundle)?;
-        return Ok(LocationOutcome {
-            summary,
-            catalog_path,
-        });
-    }
-
-    db.set_directory_location(directory_key, resolved)?;
-    Ok(LocationOutcome {
-        summary: format!(
-            "✓ Set directory '{directory_key}' location to '{}' (region: '{}')",
-            resolved.name, resolved.region_code
-        ),
-        catalog_path: None,
-    })
-}
-
-/// Regenerates the catalog inside the bundle's project directory, if that directory exists.
-fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Option<PathBuf>> {
-    let root_buf: Option<PathBuf> = if let Some(rel) = &bundle.relative_path {
-        let depth = rel.components().count();
-        let mut cur = Some(bundle.primary_image.as_path());
-        for _ in 0..depth {
-            cur = cur.and_then(Path::parent);
-        }
-        cur.map(Path::to_path_buf)
-    } else {
-        bundle
-            .primary_image
-            .parent()
-            .and_then(Path::parent)
-            .map(Path::to_path_buf)
-    };
-    let Some(root) = root_buf.as_deref() else {
-        return Ok(None);
-    };
-    if !root.exists() {
-        return Ok(None);
-    }
-    let mut legacy = crate::organizer::project_legacy_catalog(db, root, None, None)?;
-    // A bundle whose relative path omits its trip folder does not resolve against the directory
-    // location table, so stamp the resolved override onto its catalog row explicitly.
-    for item in &mut legacy.items {
-        if item.bundle_id == bundle.bundle_id {
-            item.location_name = Some(bundle.resolved_location_name.clone().unwrap_or_default());
-        }
-    }
-    let catalog_path = root.join(crate::catalog::DEFAULT_CATALOG_FILENAME);
-    crate::catalog::generate_html_catalog_with_policy(
-        &legacy.trip_name,
-        &legacy.items,
-        legacy.mode,
-        &catalog_path,
-        crate::catalog::ThumbnailEmbeddingPolicy::Auto,
-    )?;
-    Ok(Some(catalog_path))
+    crate::organizer::apply_location_ext(
+        db,
+        Path::new(""),
+        directory_key,
+        file_target.as_deref(),
+        resolved,
+        crate::organizer::EditOptions {
+            no_prompt: false,
+            refresh_catalog: true,
+            propagate_burst: false,
+        },
+    )
 }
 
 /// Generates a trimmed local dataset for offline testing from a user photo tree.

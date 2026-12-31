@@ -137,6 +137,13 @@ impl ManifestDb {
                 }
             }
 
+            // Import child bundle location overrides
+            if let Ok(child_bundle_locs) = child_db.list_bundle_location_entries() {
+                for (bundle_id, loc) in child_bundle_locs {
+                    let _ = self.set_bundle_location(&bundle_id, &loc);
+                }
+            }
+
             // Import child skipped directory locations
             if let Ok(child_skipped) = child_db.get_all_skipped_directory_locations() {
                 for key in child_skipped {
@@ -466,8 +473,9 @@ impl ManifestDb {
     /// Finds the most specific imported child manifest owning `bundle`, if any.
     ///
     /// Matches `bundle.relative_path` component-wise against each recorded `child_rel_path`
-    /// (preferring the deepest match so nested child manifests take precedence over parents),
-    /// then falls back to an exact match on `bundle.trip_folder_name`.
+    /// (preferring the deepest match so nested child manifests take precedence over parents).
+    /// Falls back to an exact match on `bundle.trip_folder_name` only when `relative_path` is
+    /// absent or has no parent directory component, avoiding cross-child mismatches.
     ///
     /// # Arguments
     /// * `bundle` - Asset bundle to resolve to an owning child manifest.
@@ -482,6 +490,13 @@ impl ManifestDb {
         bundle: &crate::types::AssetBundle,
     ) -> Result<Option<ChildSyncRecord>> {
         let syncs = self.get_all_child_syncs()?;
+        let has_rel_dir = bundle.relative_path.as_ref().is_some_and(|rel| {
+            let rel_clean = rel.strip_prefix(".").unwrap_or(rel);
+            rel_clean
+                .parent()
+                .is_some_and(|p| !p.as_os_str().is_empty())
+        });
+
         if let Some(rel) = &bundle.relative_path {
             let rel_clean = rel.strip_prefix(".").unwrap_or(rel);
             let mut best: Option<(usize, ChildSyncRecord)> = None;
@@ -503,7 +518,7 @@ impl ManifestDb {
             }
         }
 
-        if !bundle.trip_folder_name.is_empty() {
+        if !has_rel_dir && !bundle.trip_folder_name.is_empty() {
             if let Some(rec) = syncs
                 .into_iter()
                 .find(|r| r.child_rel_path == bundle.trip_folder_name)

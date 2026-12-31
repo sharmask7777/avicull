@@ -282,6 +282,23 @@ impl ManifestDb {
         Ok(())
     }
 
+    /// Returns the filesystem path of the primary (`main`) SQLite database file, if file-backed.
+    pub(crate) fn database_file_path(&self) -> Option<PathBuf> {
+        let conn = self.lock_conn().ok()?;
+        let mut stmt = conn.prepare("PRAGMA database_list;").ok()?;
+        let mut rows = stmt.query([]).ok()?;
+        while let Some(row) = rows.next().ok()? {
+            let name: String = row.get(1).ok()?;
+            if name == "main" {
+                let file: String = row.get(2).ok()?;
+                if !file.is_empty() {
+                    return Some(PathBuf::from(file));
+                }
+            }
+        }
+        None
+    }
+
     /// Acquires a lock on the database connection, mapping mutex poison errors to [`AvicullError::DatabaseError`].
     ///
     /// # Errors
