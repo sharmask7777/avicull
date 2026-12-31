@@ -1825,6 +1825,180 @@ pub fn run_organize_with_options<'a>(
     Ok(())
 }
 
+/// Reads persisted 512-d visual embeddings from `bundle_decisions` without
+/// running schema migrations or writing to SQLite.
+fn load_embedding_map_readonly(db: &ManifestDb) -> std::collections::HashMap<String, Vec<f32>> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(conn) = db.raw_conn().lock() else {
+        return map;
+    };
+    let has_table = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bundle_decisions'",
+            [],
+            |_| Ok(()),
+        )
+        .is_ok();
+    if !has_table {
+        return map;
+    }
+    let has_col = conn
+        .prepare("PRAGMA table_info(bundle_decisions)")
+        .and_then(|mut stmt| {
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let name: String = row.get(1)?;
+                if name == "visual_embedding" {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })
+        .unwrap_or(false);
+    if !has_col {
+        return map;
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT bundle_id, visual_embedding FROM bundle_decisions WHERE visual_embedding IS NOT NULL",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            let id: String = row.get(0)?;
+            let blob: Vec<u8> = row.get(1)?;
+            Ok((id, blob))
+        }) {
+            for (id, blob) in rows.flatten() {
+                if let Ok(emb) = crate::db::deserialize_embedding_512(&blob) {
+                    map.insert(id, emb);
+                }
+            }
+        }
+    }
+    map
+}
+
+/// Pure scoring helper shared by [`reclassify_from_cached_embeddings`] and
+/// [`preview_reclassify`]. Re-ranks stored predictions under `checklists`,
+/// re-runs burst consensus smoothing, and restores human-reviewed decisions
+/// verbatim via [`BundleDecision::is_human_reviewed`].
+pub(crate) fn score_cached_reclassify(
+    existing_records: &[(crate::types::BundleDecision, AssetBundle)],
+    embedding_map: &std::collections::HashMap<String, Vec<f32>>,
+    checklists: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+    geo_prior_weight: f32,
+    burst_window_ms: i64,
+    conf_mode: ConfidenceMode,
+    min_confidence: f32,
+) -> Vec<crate::types::BundleDecision> {
+    let mut classified_items = Vec::with_capacity(existing_records.len());
+    for (dec, bundle) in existing_records {
+        let mut reranked = dec.top_predictions.clone();
+        apply_refreshed_prior_to_predictions(&mut reranked, bundle, checklists, geo_prior_weight);
+        reranked.sort_by(|a, b| {
+            b.combined_score
+                .partial_cmp(&a.combined_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let posteriors: Vec<(String, f32)> = reranked
+            .iter()
+            .map(|p| (p.taxon_id.clone(), p.combined_score))
+            .collect();
+        let emb = embedding_map
+            .get(&bundle.bundle_id)
+            .cloned()
+            .unwrap_or_default();
+
+        classified_items.push(ClassifiedBundleItem {
+            bundle_id: bundle.bundle_id.clone(),
+            trip_folder: bundle.trip_folder_name.clone(),
+            capture_timestamp_ms: bundle.capture_timestamp_ms,
+            detection_confidence: dec.detection_confidence,
+            bbox_norm: dec.bbox_xyxy_norm,
+            embedding: emb,
+            top_predictions: reranked,
+            posteriors,
+        });
+    }
+
+    let mut updated_decisions = smooth_burst_consensus(
+        &classified_items,
+        burst_window_ms,
+        0.80,
+        conf_mode,
+        min_confidence,
+    );
+
+    let human_reviewed_by_id: std::collections::HashMap<&str, &crate::types::BundleDecision> =
+        existing_records
+            .iter()
+            .filter(|(dec, _)| dec.is_human_reviewed())
+            .map(|(dec, _)| (dec.bundle_id.as_str(), dec))
+            .collect();
+    for decision in &mut updated_decisions {
+        if let Some(existing_dec) = human_reviewed_by_id.get(decision.bundle_id.as_str()) {
+            *decision = super::reclassify::restore_human_reviewed_decision(existing_dec);
+        }
+    }
+
+    updated_decisions
+}
+
+/// Computes a non-mutating reclassification preview against cached SQLite
+/// decisions and 512-d visual embeddings using the same scoring helper as
+/// [`reclassify_from_cached_embeddings`].
+///
+/// Guarantees zero SQLite writes, zero filesystem mutations, zero stdin prompts,
+/// and zero network refreshes. Human-reviewed rows
+/// ([`crate::types::BundleDecision::is_human_reviewed`]) and rows lacking a
+/// valid 512-d embedding are returned unchanged with `changed == false`.
+///
+/// # Arguments
+/// * `db` - Open [`ManifestDb`] to read existing bundles, decisions, and embeddings from.
+/// * `_operating_root` - Active archive/hierarchy root directory.
+/// * `args` - Reclassification configuration (`&OrganizeArgs`, `&OrganizeConfig`, or owned).
+///
+/// # Returns
+/// Deterministic list of [`super::reclassify::ReclassifyDiffRow`] sorted by `bundle_id`.
+///
+/// # Errors
+/// Returns an error if reading bundles from SQLite fails or `confidence_mode` is invalid.
+pub fn preview_reclassify<'a>(
+    db: &ManifestDb,
+    _operating_root: &Path,
+    args: impl Into<std::borrow::Cow<'a, OrganizeConfig>>,
+) -> Result<Vec<super::reclassify::ReclassifyDiffRow>> {
+    let args = args.into();
+    let args = args.as_ref();
+    let existing_records = db.get_all_bundles(None)?;
+    if existing_records.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
+    let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), true)?;
+    let mut readonly_args = args.clone();
+    readonly_args.dry_run = true;
+    readonly_args.update_region_cache = false;
+    readonly_args.no_prompt = true;
+    let checklists = fast_prior_checklists(models_dir.as_deref(), &readonly_args);
+    let embedding_map = load_embedding_map_readonly(db);
+
+    let proposed_decisions = score_cached_reclassify(
+        &existing_records,
+        &embedding_map,
+        &checklists,
+        args.geo_prior_weight,
+        args.burst_window_ms,
+        conf_mode,
+        args.min_confidence,
+    );
+
+    Ok(super::reclassify::build_reclassify_diff_rows(
+        &existing_records,
+        &proposed_decisions,
+        &embedding_map,
+    ))
+}
+
 /// Re-evaluates species assignments, priors, and confidence thresholds directly from
 /// cached predictions and stored visual embeddings in SQLite without touching raw files
 /// or executing neural network models.
@@ -1855,14 +2029,12 @@ pub fn reclassify_from_cached_embeddings(
         existing_records.len()
     );
 
-    // Fast reclassification must not silently ignore refreshed geographic priors:
-    // `--update-region-cache` (or a stale cache) has to re-rank stored visual
-    // probabilities under the current lists. Per documented precedence
-    // (CODING_STANDARDS.md §Reclassification Precedence) this entry point is only
-    // reached via explicit `--reclassify`, which resets user overrides — surface
-    // that loudly instead of clobbering silently.
     let fast_models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
-    let fast_checklists = fast_prior_checklists(fast_models_dir.as_deref(), args);
+    let mut checklist_args = args.clone();
+    if args.dry_run {
+        checklist_args.update_region_cache = false;
+    }
+    let fast_checklists = fast_prior_checklists(fast_models_dir.as_deref(), &checklist_args);
     let override_count = existing_records
         .iter()
         .filter(|(dec, _)| dec.is_human_reviewed())
@@ -1873,160 +2045,87 @@ pub fn reclassify_from_cached_embeddings(
         );
     }
 
-    // Retrieve stored visual embeddings
-    let queried_decisions = db.query_decisions().unwrap_or_default();
-    let mut embedding_map: std::collections::HashMap<String, Vec<f32>> =
-        std::collections::HashMap::new();
-    for (dec, _cat, emb_opt) in queried_decisions {
-        if let Some(emb) = emb_opt {
-            embedding_map.insert(dec.bundle_id, emb);
-        }
-    }
-
-    // Build intermediate ClassifiedBundleItem structures. Override bundles are
-    // re-scored here because explicit --reclassify is a full reset (documented
-    // precedence); the loud warning above makes that visible. Other bundles get
-    // stored visual probabilities fused with the refreshed prior.
-    let mut classified_items = Vec::with_capacity(existing_records.len());
-    for (dec, bundle) in &existing_records {
-        let mut reranked = dec.top_predictions.clone();
-        apply_refreshed_prior_to_predictions(
-            &mut reranked,
-            bundle,
-            &fast_checklists,
-            args.geo_prior_weight,
-        );
-        reranked.sort_by(|a, b| {
-            b.combined_score
-                .partial_cmp(&a.combined_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        let posteriors: Vec<(String, f32)> = reranked
-            .iter()
-            .map(|p| (p.taxon_id.clone(), p.combined_score))
-            .collect();
-        let emb = embedding_map
-            .get(&bundle.bundle_id)
-            .cloned()
-            .unwrap_or_default();
-
-        classified_items.push(ClassifiedBundleItem {
-            bundle_id: bundle.bundle_id.clone(),
-            trip_folder: bundle.trip_folder_name.clone(),
-            capture_timestamp_ms: bundle.capture_timestamp_ms,
-            detection_confidence: dec.detection_confidence,
-            bbox_norm: dec.bbox_xyxy_norm,
-            embedding: emb,
-            top_predictions: reranked,
-            posteriors,
-        });
-    }
-
-    // Re-evaluate burst consensus smoothing with updated min_confidence threshold
+    let embedding_map = load_embedding_map_readonly(db);
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
-    let mut updated_decisions = smooth_burst_consensus(
-        &classified_items,
+    let updated_decisions = score_cached_reclassify(
+        &existing_records,
+        &embedding_map,
+        &fast_checklists,
+        args.geo_prior_weight,
         args.burst_window_ms,
-        0.80,
         conf_mode,
         args.min_confidence,
     );
 
-    // Preserve human-reviewed decisions (Fast mode never overwrites them).
-    let human_reviewed_by_id: std::collections::HashMap<&str, &crate::types::BundleDecision> =
-        existing_records
-            .iter()
-            .filter(|(dec, _)| dec.is_human_reviewed())
-            .map(|(dec, _)| (dec.bundle_id.as_str(), dec))
-            .collect();
-    for decision in &mut updated_decisions {
-        if let Some(existing_dec) = human_reviewed_by_id.get(decision.bundle_id.as_str()) {
-            decision
-                .classification
-                .clone_from(&existing_dec.classification);
-            decision.routing_tier = existing_dec.routing_tier;
-            decision.final_confidence = existing_dec.final_confidence;
-            decision.detection_confidence = existing_dec.detection_confidence;
-            decision.bbox_xyxy_norm = existing_dec.bbox_xyxy_norm;
-            decision.frame_confidence = existing_dec.frame_confidence;
-            decision.burst_id = existing_dec.burst_id.clone();
-            decision
-                .top_predictions
-                .clone_from(&existing_dec.top_predictions);
-            decision.is_user_override = existing_dec.has_user_override();
-            decision.review_state = existing_dec.review_state;
-        }
-    }
-
-    let embeddings_by_id: std::collections::HashMap<&str, &[f32]> = classified_items
-        .iter()
-        .filter(|item| item.embedding.len() == 512 && item.embedding.iter().any(|&v| v != 0.0))
-        .map(|item| (item.bundle_id.as_str(), item.embedding.as_slice()))
-        .collect();
-
-    // Persist updated decisions in SQLite
-    for decision in &updated_decisions {
-        let emb = embeddings_by_id.get(decision.bundle_id.as_str()).copied();
-        let category = resolve_category_for_decision(decision);
-        db.insert_bundle_decision(decision, &category, emb)?;
-    }
-
-    let effective_mode = match db.get_latest_run_mode()? {
-        Some(saved_mode) if args.mode == OrganizationMode::InPlace => saved_mode,
-        _ => args.mode,
-    };
-
-    if effective_mode != OrganizationMode::InPlace {
-        let bundles_by_id: std::collections::HashMap<&str, &AssetBundle> = existing_records
-            .iter()
-            .map(|(_, b)| (b.bundle_id.as_str(), b))
-            .collect();
-        let old_by_id: std::collections::HashMap<&str, &crate::BundleDecision> = existing_records
-            .iter()
-            .map(|(d, _)| (d.bundle_id.as_str(), d))
-            .collect();
-        let sync_run_id = format!("reclassify_{}", chrono::Utc::now().timestamp_millis());
+    if !args.dry_run {
+        // Persist updated decisions in SQLite
         for decision in &updated_decisions {
-            let changed = old_by_id
+            let emb = embedding_map
                 .get(decision.bundle_id.as_str())
-                .is_some_and(|old| {
-                    old.routing_tier != decision.routing_tier
-                        || old.classification != decision.classification
-                });
-            if changed {
-                if let Some(bundle) = bundles_by_id.get(decision.bundle_id.as_str()) {
-                    let _ = super::reclassify::sync_bundle_disk_state_after_reclassify(
-                        effective_mode,
-                        bundle,
-                        decision,
-                        operating_root,
-                        db,
-                        &sync_run_id,
-                        args.dry_run,
-                    )?;
+                .filter(|e| super::reclassify::has_valid_embedding(e))
+                .map(Vec::as_slice);
+            let category = resolve_category_for_decision(decision);
+            db.insert_bundle_decision(decision, &category, emb)?;
+        }
+
+        let effective_mode = match db.get_latest_run_mode()? {
+            Some(saved_mode) if args.mode == OrganizationMode::InPlace => saved_mode,
+            _ => args.mode,
+        };
+
+        if effective_mode != OrganizationMode::InPlace {
+            let bundles_by_id: std::collections::HashMap<&str, &AssetBundle> = existing_records
+                .iter()
+                .map(|(_, b)| (b.bundle_id.as_str(), b))
+                .collect();
+            let old_by_id: std::collections::HashMap<&str, &crate::BundleDecision> =
+                existing_records
+                    .iter()
+                    .map(|(d, _)| (d.bundle_id.as_str(), d))
+                    .collect();
+            let sync_run_id = format!("reclassify_{}", chrono::Utc::now().timestamp_millis());
+            for decision in &updated_decisions {
+                let changed = old_by_id
+                    .get(decision.bundle_id.as_str())
+                    .is_some_and(|old| {
+                        old.routing_tier != decision.routing_tier
+                            || old.classification != decision.classification
+                    });
+                if changed {
+                    if let Some(bundle) = bundles_by_id.get(decision.bundle_id.as_str()) {
+                        let _ = super::reclassify::sync_bundle_disk_state_after_reclassify(
+                            effective_mode,
+                            bundle,
+                            decision,
+                            operating_root,
+                            db,
+                            &sync_run_id,
+                            args.dry_run,
+                        )?;
+                    }
                 }
             }
         }
-    }
 
-    maybe_migrate_legacy_previews(operating_root);
+        maybe_migrate_legacy_previews(operating_root);
 
-    // Regenerate catalog.html view
-    let trip_name = args
-        .input
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Avian Photos");
+        // Regenerate catalog.html view
+        let trip_name = args
+            .input
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Avian Photos");
 
-    crate::organizer::regenerate_catalog_from_manifest(
-        db,
-        operating_root,
-        Some(trip_name),
-        Some(effective_mode),
-    )?;
+        crate::organizer::regenerate_catalog_from_manifest(
+            db,
+            operating_root,
+            Some(trip_name),
+            Some(effective_mode),
+        )?;
 
-    if let Ok(sig) = crate::scanner::probe::compute_directory_signature(&args.input) {
-        let _ = db.set_directory_sync_state(".", &sig);
+        if let Ok(sig) = crate::scanner::probe::compute_directory_signature(&args.input) {
+            let _ = db.set_directory_sync_state(".", &sig);
+        }
     }
 
     let confirmed = updated_decisions
@@ -2042,7 +2141,13 @@ pub fn reclassify_from_cached_embeddings(
         .filter(|d| d.routing_tier == RoutingTier::NoBirdDetected)
         .count();
 
-    println!("✓ Done! Confirmed: {confirmed}, Needs Review: {review}, No Bird: {no_bird}.");
+    if args.dry_run {
+        println!(
+            "✓ Dry run complete (no changes written). Confirmed: {confirmed}, Needs Review: {review}, No Bird: {no_bird}."
+        );
+    } else {
+        println!("✓ Done! Confirmed: {confirmed}, Needs Review: {review}, No Bird: {no_bird}.");
+    }
 
     Ok(())
 }

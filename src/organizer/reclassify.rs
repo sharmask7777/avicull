@@ -7,10 +7,122 @@
 use super::hardlinks::materialize_bundle_hardlinks;
 use super::inplace::execute_inplace_bundle_rename_with_category;
 use crate::db::{HardlinkOperation, ManifestDb};
-use crate::types::{AssetBundle, BundleDecision, OrganizationMode, ReclassifyMode, RoutingTier};
+use crate::types::{
+    AssetBundle, AssetCategory, BundleDecision, OrganizationMode, ReclassifyMode, RoutingTier,
+};
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+
+/// Diff row comparing a bundle's persisted decision against its proposed
+/// decision from a non-mutating cached-embedding reclassification preview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReclassifyDiffRow {
+    pub bundle_id: String,
+    pub original_stem: String,
+    pub relative_path: Option<String>,
+    pub current_category: AssetCategory,
+    pub current_species_slug: String,
+    pub current_tier: RoutingTier,
+    pub current_confidence: f32,
+    pub proposed_category: AssetCategory,
+    pub proposed_species_slug: String,
+    pub proposed_tier: RoutingTier,
+    pub proposed_confidence: f32,
+    pub is_human_reviewed: bool,
+    pub missing_embedding: bool,
+    pub changed: bool,
+}
+
+/// Returns `true` if `embedding` is a valid non-zero 512-dimensional vector.
+#[must_use]
+pub(crate) fn has_valid_embedding(embedding: &[f32]) -> bool {
+    embedding.len() == 512 && embedding.iter().any(|&v| v != 0.0)
+}
+
+/// Builds deterministic diff rows comparing existing manifest records against
+/// proposed decisions produced by the shared cached-embedding scoring helper.
+///
+/// Human-reviewed rows ([`BundleDecision::is_human_reviewed`]) and rows lacking
+/// a valid 512-d embedding are kept at their current values with `changed = false`.
+#[must_use]
+pub(crate) fn build_reclassify_diff_rows(
+    existing_records: &[(BundleDecision, AssetBundle)],
+    proposed_decisions: &[BundleDecision],
+    embedding_map: &HashMap<String, Vec<f32>>,
+) -> Vec<ReclassifyDiffRow> {
+    let proposed_by_id: HashMap<&str, &BundleDecision> = proposed_decisions
+        .iter()
+        .map(|d| (d.bundle_id.as_str(), d))
+        .collect();
+
+    let mut rows = Vec::with_capacity(existing_records.len());
+    for (current_dec, bundle) in existing_records {
+        let current_category = super::resolve_category_for_decision(current_dec);
+        let current_species_slug = current_dec.assigned_species_slug().to_string();
+        let current_tier = current_dec.routing_tier;
+        let current_confidence = current_dec.final_confidence;
+
+        let is_human_reviewed = current_dec.is_human_reviewed();
+        let missing_embedding = !embedding_map
+            .get(&bundle.bundle_id)
+            .is_some_and(|e| has_valid_embedding(e));
+
+        let (proposed_category, proposed_species_slug, proposed_tier, proposed_confidence, changed) =
+            if is_human_reviewed || missing_embedding {
+                (
+                    current_category.clone(),
+                    current_species_slug.clone(),
+                    current_tier,
+                    current_confidence,
+                    false,
+                )
+            } else if let Some(proposed_dec) = proposed_by_id.get(bundle.bundle_id.as_str()) {
+                let prop_cat = super::resolve_category_for_decision(proposed_dec);
+                let prop_slug = proposed_dec.assigned_species_slug().to_string();
+                let prop_tier = proposed_dec.routing_tier;
+                let prop_conf = proposed_dec.final_confidence;
+                let is_changed = prop_cat != current_category
+                    || prop_slug != current_species_slug
+                    || prop_tier != current_tier
+                    || (prop_conf - current_confidence).abs() > 1e-4;
+                (prop_cat, prop_slug, prop_tier, prop_conf, is_changed)
+            } else {
+                (
+                    current_category.clone(),
+                    current_species_slug.clone(),
+                    current_tier,
+                    current_confidence,
+                    false,
+                )
+            };
+
+        rows.push(ReclassifyDiffRow {
+            bundle_id: bundle.bundle_id.clone(),
+            original_stem: bundle.original_stem.clone(),
+            relative_path: bundle
+                .relative_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            current_category,
+            current_species_slug,
+            current_tier,
+            current_confidence,
+            proposed_category,
+            proposed_species_slug,
+            proposed_tier,
+            proposed_confidence,
+            is_human_reviewed,
+            missing_embedding,
+            changed,
+        });
+    }
+
+    rows.sort_by(|a, b| a.bundle_id.cmp(&b.bundle_id));
+    rows
+}
 
 /// Determines whether `bundle` should be re-run through ML inference under `mode`.
 ///
