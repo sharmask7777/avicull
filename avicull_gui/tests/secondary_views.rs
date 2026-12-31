@@ -458,7 +458,12 @@ fn seed_review_diff_archive(root: &Path) {
         .expect("record run");
     db.record_bundles(
         "run-1",
-        &[d_human.clone(), d_no_emb.clone(), d_c1.clone(), d_c2.clone()],
+        &[
+            d_human.clone(),
+            d_no_emb.clone(),
+            d_c1.clone(),
+            d_c2.clone(),
+        ],
         &[b_human, b_no_emb, b_c1, b_c2],
     )
     .expect("record bundles");

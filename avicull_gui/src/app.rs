@@ -241,6 +241,12 @@ enum DbWriteJob {
         resolved: ResolvedLocation,
         reply: mpsc::Sender<std::result::Result<LocationOutcome, String>>,
     },
+    SetLocationBatch {
+        manifest_path: PathBuf,
+        targets: Vec<(String, String)>,
+        resolved: ResolvedLocation,
+        reply: mpsc::Sender<std::result::Result<Vec<LocationOutcome>, String>>,
+    },
     ApplyDiffBatch {
         manifest_path: PathBuf,
         operating_root: PathBuf,
@@ -342,6 +348,35 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                             .map_err(|e| e.to_string());
                         let _ = reply.send(res);
                     }
+                    DbWriteJob::SetLocationBatch {
+                        manifest_path,
+                        targets,
+                        resolved,
+                        reply,
+                    } => {
+                        let res = ManifestDb::open(&manifest_path)
+                            .and_then(|db| {
+                                let mut outcomes = Vec::with_capacity(targets.len());
+                                for (directory_key, bundle_id) in targets {
+                                    let outcome = apply_location_ext(
+                                        &db,
+                                        &manifest_path,
+                                        &directory_key,
+                                        Some(bundle_id.as_str()),
+                                        &resolved,
+                                        EditOptions {
+                                            no_prompt: true,
+                                            refresh_catalog: false,
+                                            propagate_burst: false,
+                                        },
+                                    )?;
+                                    outcomes.push(outcome);
+                                }
+                                Ok(outcomes)
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
                     DbWriteJob::ApplyDiffBatch {
                         manifest_path,
                         operating_root,
@@ -353,7 +388,9 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                             .and_then(|db| {
                                 let mut outcomes = Vec::with_capacity(rows.len());
                                 for row in rows {
-                                    if row.is_human_reviewed || row.missing_embedding || !row.changed
+                                    if row.is_human_reviewed
+                                        || row.missing_embedding
+                                        || !row.changed
                                     {
                                         continue;
                                     }
@@ -834,11 +871,7 @@ impl AvicullApp {
     }
 
     /// Resolves and applies a location override for the current scope in the `Locations` view.
-    pub fn apply_location_from_current_scope(
-        &mut self,
-        query: String,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn apply_location_from_current_scope(&mut self, query: String, cx: &mut Context<Self>) {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
@@ -866,17 +899,143 @@ impl AvicullApp {
                 );
             }
             LocationTargetScope::SelectedMultiple => {
-                let ids: Vec<String> = self.grid.selected_bundle_ids.iter().cloned().collect();
-                if ids.is_empty() {
+                let targets: Vec<(String, String)> = snap
+                    .rows
+                    .iter()
+                    .filter(|r| self.grid.selected_bundle_ids.contains(&r.bundle_id))
+                    .map(|r| (r.trip_folder_name.clone(), r.bundle_id.clone()))
+                    .collect();
+                if targets.is_empty() {
                     self.locations.error = Some("No photos selected.".to_string());
                     cx.notify();
                     return;
                 }
-                for bid in ids {
-                    self.apply_location_override(trip_key.clone(), Some(bid), query.clone(), cx);
-                }
+                self.apply_location_override_batch(targets, query, cx);
             }
         }
+    }
+
+    /// Resolves `query` once and applies a batch of `(directory_key, bundle_id)` overrides
+    /// sequentially inside a single background DB job, emitting a single summary toast.
+    pub fn apply_location_override_batch(
+        &mut self,
+        targets: Vec<(String, String)>,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.locations.error =
+                Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
+            cx.notify();
+            return;
+        }
+        if targets.is_empty() {
+            return;
+        }
+        self.locations.is_applying = true;
+        self.locations.error = None;
+        self.locations.status_message = None;
+        cx.notify();
+
+        let cached_gaz = self.gazetteer.clone();
+        let resolve_task = cx.background_executor().spawn(async move {
+            let gaz = match cached_gaz {
+                Some(g) => g,
+                None => Arc::new(GazetteerEngine::load_embedded().map_err(|e| e.to_string())?),
+            };
+            let resolved = resolve_from_override(&trimmed, &gaz)
+                .ok_or_else(|| format!("Could not resolve location '{trimmed}'."))?;
+            Ok::<_, String>((gaz, resolved))
+        });
+
+        let manifest_path = snap.manifest_path.clone();
+        let db_tx = self.db_writer.clone();
+
+        cx.spawn(async move |this, cx| {
+            let (gaz, resolved) = match resolve_task.await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        app.locations.is_applying = false;
+                        app.locations.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Location resolution failed",
+                            Some(err),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let batch_targets = targets.clone();
+            let (reply_tx, reply_rx) = mpsc::channel();
+            let _ = db_tx.send(DbWriteJob::SetLocationBatch {
+                manifest_path,
+                targets: batch_targets,
+                resolved: resolved.clone(),
+                reply: reply_tx,
+            });
+
+            let write_res = cx
+                .background_executor()
+                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) })
+                .await
+                .and_then(|inner| inner);
+
+            let _ = this.update(cx, |app, cx| {
+                app.gazetteer = Some(gaz);
+                app.locations.is_applying = false;
+                match write_res {
+                    Ok(outcomes) => {
+                        let count = outcomes.len();
+                        let summary = format!(
+                            "Updated location to '{}' for {count} photo(s)",
+                            resolved.name
+                        );
+                        app.locations.resolved_preview = Some(resolved.clone());
+                        app.locations.status_message = Some(summary.clone());
+                        app.locations.error = None;
+                        if let Some(arc_snap) = app.snapshot.as_mut() {
+                            let snap = Arc::make_mut(arc_snap);
+                            for (_, bid) in &targets {
+                                snap.bundle_locations.insert(bid.clone(), resolved.clone());
+                                if let Some(row) =
+                                    snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
+                                {
+                                    row.location_name = Some(resolved.name.clone());
+                                    row.location_source = Some(resolved.source.clone());
+                                }
+                            }
+                        }
+                        for outcome in outcomes {
+                            for root in outcome.dirty_catalog_roots {
+                                app.html_sync.mark_dirty(root);
+                            }
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                        app.push_toast(ToastLevel::Success, summary, None, cx);
+                    }
+                    Err(err) => {
+                        app.locations.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Failed to save locations",
+                            Some(err),
+                            cx,
+                        );
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Resolves `query` via the embedded gazetteer/coordinate parser and writes through
@@ -893,7 +1052,8 @@ impl AvicullApp {
         };
         let trimmed = query.trim().to_string();
         if trimmed.is_empty() {
-            self.locations.error = Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
+            self.locations.error =
+                Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
             cx.notify();
             return;
         }
@@ -962,7 +1122,8 @@ impl AvicullApp {
                             let snap = Arc::make_mut(arc_snap);
                             if let Some(ref bid) = file_target {
                                 snap.bundle_locations.insert(bid.clone(), resolved.clone());
-                                if let Some(row) = snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
+                                if let Some(row) =
+                                    snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
                                 {
                                     row.location_name = Some(resolved.name.clone());
                                     row.location_source = Some(resolved.source.clone());
@@ -971,15 +1132,13 @@ impl AvicullApp {
                                 snap.directory_locations
                                     .insert(directory_key.clone(), resolved.clone());
                                 for row in &mut snap.rows {
-                                    let matches_dir = row
-                                        .subdirectory
-                                        .as_deref()
-                                        .is_some_and(|s| {
+                                    let matches_dir =
+                                        row.subdirectory.as_deref().is_some_and(|s| {
                                             s == directory_key
                                                 || s.starts_with(&format!("{directory_key}/"))
-                                        })
-                                        || row.trip_folder_name == directory_key;
-                                    if matches_dir && !snap.bundle_locations.contains_key(&row.bundle_id)
+                                        }) || row.trip_folder_name == directory_key;
+                                    if matches_dir
+                                        && !snap.bundle_locations.contains_key(&row.bundle_id)
                                     {
                                         row.location_name = Some(resolved.name.clone());
                                         row.location_source = Some(resolved.source.clone());
@@ -995,12 +1154,7 @@ impl AvicullApp {
                     }
                     Err(err) => {
                         app.locations.error = Some(err.clone());
-                        app.push_toast(
-                            ToastLevel::Error,
-                            "Failed to save location",
-                            Some(err),
-                            cx,
-                        );
+                        app.push_toast(ToastLevel::Error, "Failed to save location", Some(err), cx);
                     }
                 }
                 cx.notify();
@@ -1055,8 +1209,22 @@ impl AvicullApp {
         });
         cx.notify();
 
+        let evicted_probes: Vec<(String, PathBuf)> = self
+            .snapshot
+            .as_ref()
+            .map(|snap| {
+                snap.rows
+                    .iter()
+                    .filter(|r| r.is_evicted)
+                    .map(|r| (r.bundle_id.clone(), r.active_primary_path().to_path_buf()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
         let (prog_tx, prog_rx) = mpsc::channel::<ProgressEvent>();
-        let (done_tx, done_rx) = mpsc::channel::<std::result::Result<HydrationStats, String>>();
+        let (done_tx, done_rx) = mpsc::channel::<
+            std::result::Result<(HydrationStats, Vec<(String, bool, bool)>), String>,
+        >();
         let sink: ProgressSink = Arc::new(move |event: &ProgressEvent| {
             let _ = prog_tx.send(event.clone());
         });
@@ -1065,79 +1233,82 @@ impl AvicullApp {
             .name("avicull-hydrate".to_string())
             .spawn(move || {
                 let res = hydrate_dataless_files(&paths, Some(&sink), Some(&bg_cancel))
+                    .map(|stats| {
+                        let refreshed = evicted_probes
+                            .into_iter()
+                            .map(|(bid, p)| {
+                                let evicted = avicull::types::is_dataless_file(&p);
+                                let is_local = !evicted && p.exists();
+                                (bid, is_local, evicted)
+                            })
+                            .collect();
+                        (stats, refreshed)
+                    })
                     .map_err(|e| e.to_string());
                 let _ = done_tx.send(res);
             });
 
-        cx.spawn(async move |this, cx| {
-            loop {
-                while let Ok(ev) = prog_rx.try_recv() {
-                    let _ = this.update(cx, |app, cx| {
-                        if let Some(job) = &mut app.active_job {
-                            job.stage = ev.stage;
-                            job.current = ev.current;
-                            job.total = ev.total;
-                            job.message = ev.message;
-                        }
-                        cx.notify();
-                    });
-                }
-                if let Ok(done_res) = done_rx.try_recv() {
-                    let _ = this.update(cx, |app, cx| {
-                        app.evicted.is_hydrating = false;
-                        app.active_job = None;
-                        match done_res {
-                            Ok(stats) => {
-                                let msg = if stats.cancelled {
-                                    format!(
-                                        "Hydration cancelled ({} done)",
-                                        stats.hydrated
-                                    )
-                                } else {
-                                    format!(
-                                        "Hydrated {} file(s) ({} skipped, {} failed)",
-                                        stats.hydrated, stats.skipped, stats.failed
-                                    )
-                                };
-                                let level = if stats.cancelled {
-                                    ToastLevel::Warning
-                                } else if stats.failed > 0 {
-                                    ToastLevel::Error
-                                } else {
-                                    ToastLevel::Success
-                                };
-                                app.evicted.last_stats = Some(stats);
+        cx.spawn(async move |this, cx| loop {
+            while let Ok(ev) = prog_rx.try_recv() {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(job) = &mut app.active_job {
+                        job.stage = ev.stage;
+                        job.current = ev.current;
+                        job.total = ev.total;
+                        job.message = ev.message;
+                    }
+                    cx.notify();
+                });
+            }
+            if let Ok(done_res) = done_rx.try_recv() {
+                let _ = this.update(cx, |app, cx| {
+                    app.evicted.is_hydrating = false;
+                    app.active_job = None;
+                    match done_res {
+                        Ok((stats, refreshed)) => {
+                            let msg = if stats.cancelled {
+                                format!("Hydration cancelled ({} done)", stats.hydrated)
+                            } else {
+                                format!(
+                                    "Hydrated {} file(s) ({} skipped, {} failed)",
+                                    stats.hydrated, stats.skipped, stats.failed
+                                )
+                            };
+                            let level = if stats.cancelled {
+                                ToastLevel::Warning
+                            } else if stats.failed > 0 {
+                                ToastLevel::Error
+                            } else {
+                                ToastLevel::Success
+                            };
+                            app.evicted.last_stats = Some(stats);
+                            if !refreshed.is_empty() {
                                 if let Some(arc_snap) = app.snapshot.as_mut() {
                                     let snap = Arc::make_mut(arc_snap);
-                                    for row in &mut snap.rows {
-                                        if row.is_evicted {
-                                            let p = row.active_primary_path().to_path_buf();
-                                            let evicted = avicull::types::is_dataless_file(&p);
-                                            row.is_evicted = evicted;
-                                            row.is_local = !evicted && p.exists();
+                                    for (bid, is_local, is_evicted) in refreshed {
+                                        if let Some(row) =
+                                            snap.rows.iter_mut().find(|r| r.bundle_id == bid)
+                                        {
+                                            row.is_local = is_local;
+                                            row.is_evicted = is_evicted;
                                         }
                                     }
                                 }
-                                app.push_toast(level, msg, None, cx);
                             }
-                            Err(err) => {
-                                app.evicted.error = Some(err.clone());
-                                app.push_toast(
-                                    ToastLevel::Error,
-                                    "Hydration failed",
-                                    Some(err),
-                                    cx,
-                                );
-                            }
+                            app.push_toast(level, msg, None, cx);
                         }
-                        cx.notify();
-                    });
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                        Err(err) => {
+                            app.evicted.error = Some(err.clone());
+                            app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
+                        }
+                    }
+                    cx.notify();
+                });
+                break;
             }
+            cx.background_executor()
+                .timer(Duration::from_millis(16))
+                .await;
         })
         .detach();
     }

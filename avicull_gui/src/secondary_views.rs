@@ -12,9 +12,7 @@ use avicull::location::resolver::ResolvedLocation;
 use avicull::organizer::reclassify::ReclassifyDiffRow;
 use avicull::storage::cloud::HydrationStats;
 use avicull::types::{AssetCategory, RoutingTier};
-use gpui::{
-    div, img, prelude::*, px, Context, FontWeight, ImageSource, ObjectFit, SharedString,
-};
+use gpui::{div, img, prelude::*, px, Context, FontWeight, ImageSource, ObjectFit, SharedString};
 
 use crate::app::{ActiveView, AvicullApp};
 use crate::theme::ThemePalette;
@@ -304,11 +302,7 @@ impl EvictedFilesState {
 
     /// Resolves selected (or all, when `bundle_ids` is `None`) evicted file paths.
     #[must_use]
-    pub fn paths_for(
-        &self,
-        snap: &CatalogSnapshot,
-        bundle_ids: Option<&[String]>,
-    ) -> Vec<PathBuf> {
+    pub fn paths_for(&self, snap: &CatalogSnapshot, bundle_ids: Option<&[String]>) -> Vec<PathBuf> {
         self.evicted_rows(snap)
             .into_iter()
             .filter(|row| match bundle_ids {
@@ -420,16 +414,21 @@ pub fn render_species_tally_view(
         }
     }
 
-    let mut cat_pills = div().flex().flex_row().flex_wrap().gap_1().child(pill_button(
-        "tally-cat-all",
-        "All",
-        app.species_tally.category_filter.is_none(),
-        palette,
-        cx.listener(|this, _ev, _window, cx| {
-            this.species_tally.category_filter = None;
-            cx.notify();
-        }),
-    ));
+    let mut cat_pills = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .gap_1()
+        .child(pill_button(
+            "tally-cat-all",
+            "All",
+            app.species_tally.category_filter.is_none(),
+            palette,
+            cx.listener(|this, _ev, _window, cx| {
+                this.species_tally.category_filter = None;
+                cx.notify();
+            }),
+        ));
     for cat in categories {
         let is_active = app.species_tally.category_filter.as_ref() == Some(&cat);
         let label = cat.as_str().to_string();
@@ -456,23 +455,18 @@ pub fn render_species_tally_view(
                 let key = row.bundle_id.clone();
                 let cached = app.grid_cache.get(&key);
                 if cached.is_none() && row.is_local {
-                    app.grid_cache.request(
-                        key,
-                        row.clone(),
-                        snap.archive_root.clone(),
-                        false,
-                        0,
-                    );
+                    app.grid_cache
+                        .request(key, row.clone(), snap.archive_root.clone(), false, 0);
                 }
                 let thumb = if let Some(cached_img) = cached {
                     img(ImageSource::Render(std::sync::Arc::clone(
                         &cached_img.render_image,
                     )))
-                        .w(px(120.0))
-                        .h(px(88.0))
-                        .rounded_md()
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element()
+                    .w(px(120.0))
+                    .h(px(88.0))
+                    .rounded_md()
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
                 } else {
                     div()
                         .w(px(120.0))
@@ -525,11 +519,7 @@ pub fn render_species_tally_view(
                                 div()
                                     .text_xs()
                                     .text_color(palette.text_muted)
-                                    .child(format!(
-                                        "{} · {}",
-                                        entry.category.as_str(),
-                                        entry.slug
-                                    )),
+                                    .child(format!("{} · {}", entry.category.as_str(), entry.slug)),
                             ),
                     )
                     .child(
@@ -555,7 +545,12 @@ pub fn render_species_tally_view(
                     .flex()
                     .flex_row()
                     .gap_3()
-                    .child(metric_card("Total", entry.count, palette.text_primary, palette))
+                    .child(metric_card(
+                        "Total",
+                        entry.count,
+                        palette.text_primary,
+                        palette,
+                    ))
                     .child(metric_card(
                         "Confirmed",
                         entry.confirmed_count,
@@ -714,9 +709,10 @@ pub fn render_species_tally_view(
                 .child(cat_pills)
                 .child(
                     div()
+                        .id("tally-sidebar-scroll")
                         .flex_1()
                         .min_h_0()
-                        .overflow_hidden()
+                        .overflow_y_scroll()
                         .child(sidebar_list),
                 ),
         )
@@ -774,7 +770,11 @@ pub fn render_review_diff_view(
                 ))
             } else if row.changed {
                 Some(status_badge(
-                    if is_taken { "Take Proposed" } else { "Keep Current" },
+                    if is_taken {
+                        "Take Proposed"
+                    } else {
+                        "Keep Current"
+                    },
                     if is_taken {
                         palette.confirmed
                     } else {
@@ -972,7 +972,14 @@ pub fn render_review_diff_view(
                     .child(err),
             )
         })
-        .child(div().flex_1().min_h_0().overflow_hidden().child(table))
+        .child(
+            div()
+                .id("review-diff-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(table),
+        )
         .into_any_element()
 }
 
@@ -1105,15 +1112,10 @@ pub fn render_locations_view(
                         )),
                 )
                 .when_some(app.locations.resolved_preview.clone(), |el, loc| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.confirmed)
-                            .child(format!(
-                                "Resolved: {} ({:.4}, {:.4}) [{}]",
-                                loc.name, loc.latitude, loc.longitude, loc.source
-                            )),
-                    )
+                    el.child(div().text_xs().text_color(palette.confirmed).child(format!(
+                        "Resolved: {} ({:.4}, {:.4}) [{}]",
+                        loc.name, loc.latitude, loc.longitude, loc.source
+                    )))
                 })
                 .into_any_element()
         }
@@ -1305,7 +1307,14 @@ pub fn render_locations_view(
                     .child(msg),
             )
         })
-        .child(div().flex_1().min_h_0().overflow_hidden().child(body))
+        .child(
+            div()
+                .id("locations-body-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(body),
+        )
         .into_any_element()
 }
 
@@ -1324,13 +1333,10 @@ pub fn render_evicted_files_view(
 
     let mut list = div().flex().flex_col().gap_1();
     if evicted.is_empty() {
-        list = list.child(
-            div()
-                .p_6()
-                .text_sm()
-                .text_color(palette.confirmed)
-                .child("All archive files are materialized locally (0 SF_DATALESS evicted files)."),
-        );
+        list =
+            list.child(div().p_6().text_sm().text_color(palette.confirmed).child(
+                "All archive files are materialized locally (0 SF_DATALESS evicted files).",
+            ));
     } else {
         for (idx, row) in evicted.iter().enumerate() {
             let is_selected = app.evicted.selected_bundle_ids.contains(&row.bundle_id);
@@ -1479,7 +1485,14 @@ pub fn render_evicted_files_view(
                     )),
             )
         })
-        .child(div().flex_1().min_h_0().overflow_hidden().child(list))
+        .child(
+            div()
+                .id("evicted-list-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(list),
+        )
         .into_any_element()
 }
 
@@ -1535,12 +1548,7 @@ fn metric_card(
         .flex()
         .flex_col()
         .gap_0p5()
-        .child(
-            div()
-                .text_xs()
-                .text_color(palette.text_muted)
-                .child(label),
-        )
+        .child(div().text_xs().text_color(palette.text_muted).child(label))
         .child(
             div()
                 .text_xl()
