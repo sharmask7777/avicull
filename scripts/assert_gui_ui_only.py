@@ -52,9 +52,7 @@ FORBIDDEN_FUNCTIONAL_DEPS: frozenset[str] = frozenset(
     }
 )
 
-DEFAULT_MANIFEST_PATH: Path = (
-    Path(__file__).resolve().parent.parent / "avicull_gui" / "Cargo.toml"
-)
+DEFAULT_MANIFEST_PATH: Path = Path(__file__).resolve().parent.parent / "avicull_gui" / "Cargo.toml"
 
 
 def normal_dependency_names(metadata: dict[str, object]) -> frozenset[str]:
