@@ -1090,3 +1090,57 @@ fn test_inplace_rename_pre_mutation_journaling_uses_explicit_bundle_id_no_dummy_
         "must not insert dummy {{stem}}_inplace bundle_id rows"
     );
 }
+
+#[test]
+fn test_parse_inplace_filename_preserves_internal_dots_in_stem() {
+    let ext_less_stem =
+        "1X7A8356_raw-denoise.birdproc-bsrgan_x2_Bird_Indian_Golden_Oriole_20261229_12_4438__75_0047";
+    let original_stem = "1X7A8356_raw-denoise.birdproc-bsrgan_x2";
+
+    let parsed = parse_inplace_filename(ext_less_stem, original_stem)
+        .expect("should parse extensionless dotted stem");
+    assert_eq!(parsed.0, AssetCategory::Bird);
+    assert_eq!(parsed.1, "Indian_Golden_Oriole");
+    assert_eq!(parsed.2, RoutingTier::ConfirmedSpecies);
+    assert_eq!(parsed.3.as_deref(), Some("20261229"));
+
+    let nr_dotted =
+        "1X7A8356_raw-denoise.birdproc-bsrgan_x2_Needs_Review_Bird_Indian_Golden_Oriole_20261229";
+    let parsed_nr = parse_inplace_filename(nr_dotted, original_stem)
+        .expect("should parse Needs_Review dotted stem");
+    assert_eq!(parsed_nr.0, AssetCategory::Bird);
+    assert_eq!(parsed_nr.1, "Indian_Golden_Oriole");
+    assert_eq!(parsed_nr.2, RoutingTier::NeedsReview);
+}
+
+#[test]
+fn test_is_already_inplace_named_matches_needs_review_with_category() {
+    let nr_stem = "1X7A0019_Needs_Review_Bird_Cliff_Parakeet_20261229_Coorg";
+    assert!(
+        is_already_inplace_named(nr_stem, "Needs_Review_Cliff Parakeet"),
+        "Must recognize Needs_Review_<Category>_<Species> as already named"
+    );
+    assert!(
+        is_already_inplace_named(nr_stem, "Needs Review Cliff Parakeet"),
+        "Must recognize space-separated 'Needs Review <Species>' as already named"
+    );
+    assert!(
+        is_already_inplace_named(nr_stem, "needsreview_Cliff_Parakeet"),
+        "Must recognize case-insensitive NeedsReview_ prefix as already named"
+    );
+    assert!(
+        !is_already_inplace_named(nr_stem, "Needs_Review_"),
+        "Bare Needs_Review_ prefix with empty species must return false"
+    );
+
+    let confirmed_stem = "1X7A0019_Bird_Cliff_Parakeet_20261229_Coorg";
+    assert!(
+        !is_already_inplace_named(confirmed_stem, "Needs_Review_Cliff Parakeet"),
+        "Confirmed stem without Needs_Review_ must not match Needs_Review_ target"
+    );
+
+    assert!(
+        !is_already_inplace_named("IMG_01_Bird_Robin_20261229", "Rob"),
+        "Token-boundary check must not match 'Rob' inside 'Robin'"
+    );
+}

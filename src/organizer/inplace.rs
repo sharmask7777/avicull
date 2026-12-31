@@ -208,7 +208,7 @@ pub type InplaceFilenameParts = (
 /// (e.g. `DSC_0042_Painted_Stork.CR2` promoted to [`AssetCategory::Bird`]).
 ///
 /// # Arguments
-/// * `filename` - Filename with or without extension.
+/// * `filename` - Extensionless stem, or filename carrying a recognized image/sidecar extension.
 /// * `original_stem` - Base un-renamed asset stem (e.g. `"DSC_0042"`).
 ///
 /// # Returns
@@ -216,13 +216,7 @@ pub type InplaceFilenameParts = (
 /// renamed asset distinct from `original_stem`, or `None` otherwise.
 #[must_use]
 pub fn parse_inplace_filename(filename: &str, original_stem: &str) -> Option<InplaceFilenameParts> {
-    let file_stem = if let Some((stem, _)) = decompose_filename(filename) {
-        stem
-    } else if let Some(dot_pos) = filename.find('.') {
-        filename[..dot_pos].to_string()
-    } else {
-        filename.to_string()
-    };
+    let file_stem = decompose_filename(filename).map_or_else(|| filename.to_string(), |(s, _)| s);
 
     if file_stem == original_stem {
         return None;
@@ -446,18 +440,45 @@ pub fn infer_prediction_from_stem(
     Some((category, pred, tier))
 }
 
-/// Idempotency guard: checks if the stem already contains the species slug
-/// to prevent double-suffixing on repeated runs.
+fn strip_needs_review_prefix(slug: &str) -> Option<&str> {
+    let lower = slug.to_ascii_lowercase();
+    let rest = if lower == "needs_review" || lower == "needsreview" {
+        ""
+    } else if lower.starts_with("needs_review_") {
+        &slug["needs_review_".len()..]
+    } else if lower.starts_with("needsreview_") {
+        &slug["needsreview_".len()..]
+    } else {
+        return None;
+    };
+    Some(rest.trim_start_matches('_'))
+}
+
+/// Idempotency guard: checks whether `stem` already encodes the sanitized `species`
+/// as an underscore-delimited token (and, when `species` carries a `Needs_Review_` /
+/// `NeedsReview_` prefix, also requires that tier marker in `stem`) to prevent
+/// repeated suffixing on re-runs.
 pub fn is_already_inplace_named(stem: &str, species: &str) -> bool {
-    let clean_species = species.trim_matches('_');
-    let species_slug = sanitize_species_slug(clean_species);
-    if species_slug.is_empty() {
+    let sanitized_input = sanitize_species_slug(species.trim_matches('_'));
+    let (requires_needs_review, base_slug) =
+        if let Some(rest) = strip_needs_review_prefix(&sanitized_input) {
+            (true, rest)
+        } else {
+            (false, sanitized_input.as_str())
+        };
+    if base_slug.is_empty() {
         return false;
     }
 
-    stem.contains(&format!("_{species_slug}"))
-        || stem.ends_with(&species_slug)
-        || stem == species_slug
+    let padded_stem = format!("_{stem}_");
+    let has_species = padded_stem.contains(&format!("_{base_slug}_"));
+    if requires_needs_review {
+        let lower_padded = padded_stem.to_ascii_lowercase();
+        has_species
+            && (lower_padded.contains("_needs_review_") || lower_padded.contains("_needsreview_"))
+    } else {
+        has_species
+    }
 }
 
 /// Renames the primary image, companion images, and sidecar files in lockstep
