@@ -306,6 +306,49 @@ fn test_unpack_release_archive_success() {
 }
 
 #[test]
+fn test_unpack_release_archive_into_dot_prefixed_tempdir() {
+    let src_tmp = tempdir().unwrap();
+    let package_dir = src_tmp.path().join("avicull-aarch64-apple-darwin");
+    fs::create_dir_all(&package_dir).unwrap();
+    fs::write(package_dir.join("avicull"), b"mock_release_binary").unwrap();
+    fs::write(package_dir.join("README.md"), b"readme").unwrap();
+
+    let extract_tmp = tempdir().unwrap();
+    let extract_name = extract_tmp
+        .path()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap();
+    assert!(
+        extract_name.starts_with('.'),
+        "expected tempfile::tempdir() basename to start with '.', got {extract_name}"
+    );
+
+    let tarball_path = extract_tmp.path().join("avicull-latest.tar.gz");
+    let status = std::process::Command::new("tar")
+        .args([
+            "-czf",
+            tarball_path.to_str().unwrap(),
+            "-C",
+            src_tmp.path().to_str().unwrap(),
+            "avicull-aarch64-apple-darwin",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let extracted_bin = unpack_release_archive(&tarball_path, extract_tmp.path()).unwrap();
+    assert_eq!(
+        extracted_bin,
+        extract_tmp
+            .path()
+            .join("avicull-aarch64-apple-darwin")
+            .join("avicull")
+    );
+    assert_eq!(fs::read(&extracted_bin).unwrap(), b"mock_release_binary");
+}
+
+#[test]
 fn test_unpack_release_archive_corrupted_and_missing() {
     let tmp = tempdir().unwrap();
     let extract_dir = tmp.path().join("extracted");
