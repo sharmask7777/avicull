@@ -10,6 +10,20 @@ fn main() {
     let (width, height) = sanitize_window_size(prefs.window_size);
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        let app_slot: std::rc::Rc<std::cell::RefCell<Option<gpui::Entity<AvicullApp>>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(None));
+        let app_slot_quit = std::rc::Rc::clone(&app_slot);
+
+        cx.on_app_quit(move |cx: &mut App| {
+            if let Some(entity) = app_slot_quit.borrow().clone() {
+                entity.update(cx, |app, _cx| {
+                    let _ = app.flush_html_now();
+                });
+            }
+            async {}
+        })
+        .detach();
+
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -21,6 +35,7 @@ fn main() {
             },
             move |window, cx| {
                 let entity = cx.new(|cx| AvicullApp::with_prefs(prefs.clone(), true, cx));
+                *app_slot.borrow_mut() = Some(entity.clone());
                 let focus = entity.read(cx).focus_handle.clone();
                 window.focus(&focus, cx);
                 entity

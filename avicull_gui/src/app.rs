@@ -6,25 +6,43 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Duration;
 
+use anyhow::Result;
 use avicull::catalog::service::{CatalogSnapshot, HtmlSyncCoordinator};
 use avicull::cli_descriptors::{all_command_descriptors, CommandDescriptor, CommandId};
+use avicull::db::ManifestDb;
 use avicull::help::HelpTopic;
-use avicull::organizer::rollup_sync::BundleUndoEntry;
-use avicull::types::{CancelToken, OrganizationMode, RenderCatalogConfig, RoutingTier};
+use avicull::organizer::rollup_sync::{
+    apply_bundle_correction_ext, apply_bundle_validation_ext, revert_edit_undo_entries,
+    BundleUndoEntry, EditOptions, EditOutcome,
+};
+use avicull::organizer::taxonomy_search::TaxonomyIndex;
+use avicull::storage::cloud::hydrate_dataless_files;
+use avicull::types::{
+    AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode,
+    RenderCatalogConfig, ReviewState, RoutingTier,
+};
 use gpui::{
     div, prelude::*, px, rgba, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     PathPromptOptions, SharedString, Window, WindowAppearance,
 };
 
+use crate::catalog_grid::{render_catalog_grid, CatalogGridState, StatusFilter};
 use crate::help_view::{render_help_view, HelpViewState};
-use crate::os_open::open_path_in_default_app;
+use crate::inspector::{render_inspector, InspectorState};
+use crate::loupe::render_loupe;
+use crate::os_open::{open_path_in_default_app, reveal_in_finder};
 use crate::palette::{render_palette_overlay, CommandPalette, PaletteItem, PaletteItemKind};
 use crate::prefs::GuiPrefs;
 use crate::sidebar::render_sidebar;
 use crate::texture_cache::TextureCache;
 use crate::theme::ThemePalette;
+
+/// Debounce duration for background HTML regeneration after rapid curation edits.
+pub const HTML_SYNC_DEBOUNCE: Duration = Duration::from_secs(2);
 
 /// Default window width used when persisted size is absent or invalid.
 pub const DEFAULT_WINDOW_WIDTH: f32 = 1280.0;
@@ -184,6 +202,104 @@ pub struct ViewCounts {
     pub has_rollup: bool,
 }
 
+enum DbWriteJob {
+    Validate {
+        manifest_path: PathBuf,
+        operating_root: PathBuf,
+        mode: OrganizationMode,
+        bundle_id: String,
+        propagate_burst: bool,
+        reply: mpsc::Sender<std::result::Result<EditOutcome, String>>,
+    },
+    Correct {
+        manifest_path: PathBuf,
+        operating_root: PathBuf,
+        mode: OrganizationMode,
+        bundle_id: String,
+        category: String,
+        new_species: String,
+        propagate_burst: bool,
+        reply: mpsc::Sender<std::result::Result<EditOutcome, String>>,
+    },
+    Undo {
+        entries: Vec<BundleUndoEntry>,
+        reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
+    },
+}
+
+fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
+    let (tx, rx) = mpsc::channel::<DbWriteJob>();
+    let _ = thread::Builder::new()
+        .name("avicull-db-writer".to_string())
+        .spawn(move || {
+            while let Ok(job) = rx.recv() {
+                match job {
+                    DbWriteJob::Validate {
+                        manifest_path,
+                        operating_root,
+                        mode,
+                        bundle_id,
+                        propagate_burst,
+                        reply,
+                    } => {
+                        let res = ManifestDb::open(&manifest_path)
+                            .and_then(|db| {
+                                apply_bundle_validation_ext(
+                                    &db,
+                                    &operating_root,
+                                    mode,
+                                    &bundle_id,
+                                    None,
+                                    EditOptions {
+                                        no_prompt: true,
+                                        refresh_catalog: false,
+                                        propagate_burst,
+                                    },
+                                )
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
+                    DbWriteJob::Correct {
+                        manifest_path,
+                        operating_root,
+                        mode,
+                        bundle_id,
+                        category,
+                        new_species,
+                        propagate_burst,
+                        reply,
+                    } => {
+                        let res = ManifestDb::open(&manifest_path)
+                            .and_then(|db| {
+                                apply_bundle_correction_ext(
+                                    &db,
+                                    &operating_root,
+                                    mode,
+                                    &bundle_id,
+                                    &category,
+                                    &new_species,
+                                    None,
+                                    EditOptions {
+                                        no_prompt: true,
+                                        refresh_catalog: false,
+                                        propagate_burst,
+                                    },
+                                )
+                            })
+                            .map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
+                    DbWriteJob::Undo { entries, reply } => {
+                        let res = revert_edit_undo_entries(&entries).map_err(|e| e.to_string());
+                        let _ = reply.send(res);
+                    }
+                }
+            }
+        });
+    tx
+}
+
 /// Root GPUI entity for the `avicull` Hybrid A + C desktop shell.
 pub struct AvicullApp {
     /// Persisted UI layout and session preferences.
@@ -198,6 +314,12 @@ pub struct AvicullApp {
     pub active_action_sheet: Option<CommandId>,
     /// Currently open Loupe state, if any.
     pub loupe: Option<LoupeState>,
+    /// Virtualized catalog grid state (filters, sort, selection, scroll).
+    pub grid: CatalogGridState,
+    /// Collapsible right rapid-curation inspector state.
+    pub inspector: InspectorState,
+    /// Embedded taxonomy search index loaded asynchronously off the UI thread.
+    pub taxonomy: Option<Arc<TaxonomyIndex>>,
     /// Fuzzy `⌘K` Command Palette state.
     pub palette: CommandPalette,
     /// Searchable Help Guide state covering all 9 `HelpTopic` manuals.
@@ -226,6 +348,8 @@ pub struct AvicullApp {
     pub focus_handle: FocusHandle,
     next_toast_id: u64,
     archive_load_gen: u64,
+    html_debounce_gen: u64,
+    db_writer: mpsc::Sender<DbWriteJob>,
     persist_prefs: bool,
 }
 
@@ -242,6 +366,23 @@ impl AvicullApp {
         let commands = all_command_descriptors();
         let palette = CommandPalette::new(&commands);
         let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
+        let db_writer = spawn_db_writer();
+
+        let tax_task = cx
+            .background_executor()
+            .spawn(async move { Arc::new(TaxonomyIndex::load_embedded()) });
+        cx.spawn(async move |this, cx| {
+            let idx = tax_task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.taxonomy = Some(idx);
+                if app.inspector.species_input_focused {
+                    app.inspector.refresh_suggestions(app.taxonomy.as_deref());
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
         Self {
             prefs,
             snapshot: None,
@@ -249,6 +390,9 @@ impl AvicullApp {
             active_view: ActiveView::CatalogGrid,
             active_action_sheet: None,
             loupe: None,
+            grid: CatalogGridState::default(),
+            inspector: InspectorState::default(),
+            taxonomy: None,
             palette,
             help_state: HelpViewState::default(),
             toasts: VecDeque::new(),
@@ -264,16 +408,28 @@ impl AvicullApp {
             focus_handle: cx.focus_handle(),
             next_toast_id: 1,
             archive_load_gen: 0,
+            html_debounce_gen: 0,
+            db_writer,
             persist_prefs: persist,
         }
     }
 
     /// Loads an archive snapshot asynchronously off the UI thread via [`CatalogSnapshot::load`].
     ///
-    /// Uses a monotonically increasing generation counter so slower superseded archive loads
-    /// never overwrite a newer selection. Missing or corrupt manifests surface an error banner
-    /// and toast without panicking.
+    /// Flushes any dirty HTML catalogs synchronously before switching archives. Uses a
+    /// monotonically increasing generation counter so slower superseded archive loads never
+    /// overwrite a newer selection.
     pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.html_sync.dirty_count() > 0 {
+            if let Err(err) = self.flush_html_now() {
+                self.push_toast(
+                    ToastLevel::Error,
+                    "Failed to flush HTML before switching archives",
+                    Some(err.to_string()),
+                    cx,
+                );
+            }
+        }
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let req_gen = self.archive_load_gen;
         self.is_loading_archive = true;
@@ -306,10 +462,14 @@ impl AvicullApp {
             Ok(snap) => {
                 let count = snap.rows.len();
                 let mode = mode_badge_label(snap.mode);
+                self.grid = CatalogGridState::default();
+                self.grid.recompute(&snap);
+                self.inspector = InspectorState::default();
                 self.snapshot = Some(Arc::new(snap));
                 self.active_archive = Some(path.clone());
                 self.error_banner = None;
                 self.loupe = None;
+                self.undo_stack.clear();
                 self.record_recent_archive(path);
                 self.push_toast(
                     ToastLevel::Success,
@@ -464,6 +624,561 @@ impl AvicullApp {
         }
     }
 
+    /// Synchronously flushes all dirty HTML catalog roots to disk.
+    ///
+    /// Called on `Open HTML ↗`, archive switch, and app quit.
+    ///
+    /// # Errors
+    /// Returns the first error encountered while regenerating any dirty root.
+    pub fn flush_html_now(&mut self) -> Result<Vec<PathBuf>> {
+        self.html_sync.flush_all()
+    }
+
+    /// Updates the catalog grid status filter pill and recomputes filtered indices.
+    pub fn set_grid_status_filter(&mut self, filter: StatusFilter, cx: &mut Context<Self>) {
+        self.grid.status_filter = filter;
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        cx.notify();
+    }
+
+    /// Updates the catalog grid category filter and recomputes filtered indices.
+    pub fn set_grid_category_filter(
+        &mut self,
+        category: Option<AssetCategory>,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.category_filter = category;
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        cx.notify();
+    }
+
+    /// Updates the catalog grid subdirectory/trip filter and recomputes filtered indices.
+    pub fn set_grid_subdirectory_filter(
+        &mut self,
+        subdir: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.grid.subdirectory_filter = subdir;
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        cx.notify();
+    }
+
+    /// Updates the catalog grid search query and recomputes filtered indices.
+    pub fn set_grid_search_query(&mut self, query: String, cx: &mut Context<Self>) {
+        self.grid.search_query = query;
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        cx.notify();
+    }
+
+    /// Resets all catalog grid filters back to defaults.
+    pub fn reset_grid_filters(&mut self, cx: &mut Context<Self>) {
+        self.grid.status_filter = StatusFilter::All;
+        self.grid.category_filter = None;
+        self.grid.subdirectory_filter = None;
+        self.grid.search_query.clear();
+        if let Some(snap) = self.snapshot.clone() {
+            self.grid.recompute(&snap);
+        }
+        cx.notify();
+    }
+
+    /// Handles left-clicking a card in the virtualized catalog grid.
+    pub fn handle_grid_card_click(
+        &mut self,
+        pos: usize,
+        shift: bool,
+        cmd: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        if shift {
+            self.grid.extend_select(pos, &snap);
+        } else if cmd {
+            self.grid.toggle_select(pos, &snap);
+        } else {
+            self.grid.select_single(pos, &snap);
+        }
+        if let Some(row) = self.grid.active_row(&snap) {
+            self.inspector.species_category = row.category.clone();
+        }
+        cx.notify();
+    }
+
+    /// Opens the high-resolution Loupe overlay for the currently active grid item.
+    pub fn open_loupe_for_active(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.as_ref() else {
+            return;
+        };
+        let Some(row_index) = self.grid.active_row_index() else {
+            return;
+        };
+        let Some(row) = snap.rows.get(row_index) else {
+            return;
+        };
+        self.loupe = Some(LoupeState {
+            bundle_id: row.bundle_id.clone(),
+            row_index,
+        });
+        cx.notify();
+    }
+
+    /// Steps the active selection and open Loupe by `delta`.
+    pub fn step_loupe(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let _ = self.grid.move_active(delta, &snap);
+        if let (Some(loupe), Some(row_index)) = (&mut self.loupe, self.grid.active_row_index()) {
+            if let Some(row) = snap.rows.get(row_index) {
+                loupe.bundle_id = row.bundle_id.clone();
+                loupe.row_index = row_index;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Focuses the Inspector species autocomplete input, ensuring the Inspector is visible.
+    pub fn focus_species_autocomplete(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs.right_inspector_open {
+            self.prefs.right_inspector_open = true;
+            self.save_prefs_if_enabled();
+        }
+        self.grid.search_focused = false;
+        let active_row = self.snapshot.as_ref().and_then(|s| self.grid.active_row(s));
+        self.inspector
+            .focus_species_input(active_row, self.taxonomy.as_deref());
+        cx.notify();
+    }
+
+    /// Reveals `path` in macOS Finder off the UI thread.
+    pub fn reveal_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { reveal_in_finder(&path).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.push_toast(ToastLevel::Error, "Reveal in Finder failed", Some(err), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// Hydrates a single cloud-evicted (`SF_DATALESS`) file off the UI thread.
+    pub fn hydrate_single_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.push_toast(ToastLevel::Info, "Hydrating file from cloud…", None, cx);
+        let task = cx.background_executor().spawn(async move {
+            hydrate_dataless_files(&[path], None, None).map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(stats) if stats.hydrated > 0 => {
+                    app.push_toast(ToastLevel::Success, "File hydrated locally", None, cx);
+                    if let Some(root) = app.active_archive.clone() {
+                        app.open_archive(root, cx);
+                    }
+                }
+                Ok(_) => {
+                    app.push_toast(ToastLevel::Warning, "File could not be hydrated", None, cx);
+                }
+                Err(err) => {
+                    app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Validates the currently active bundle as human-approved on the serialized DB worker.
+    pub fn validate_active_bundle(&mut self, advance: bool, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(row) = self.grid.active_row(&snap).cloned() else {
+            return;
+        };
+        let propagate_burst = self.inspector.propagate_burst;
+        let targets = collect_target_indices(&snap, &row, propagate_burst);
+        let prev_rows = snapshot_rows(&snap, &targets);
+
+        // Optimistic UI update.
+        self.apply_optimistic_rows(&targets, |r| {
+            r.review_state = ReviewState::HumanValidated;
+            r.is_user_override = true;
+        });
+        if advance {
+            if let Some(new_snap) = self.snapshot.clone() {
+                let _ = self.grid.advance_next(&new_snap);
+            }
+        }
+        cx.notify();
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.db_writer.send(DbWriteJob::Validate {
+            manifest_path: snap.manifest_path.clone(),
+            operating_root: snap.archive_root.clone(),
+            mode: snap.mode,
+            bundle_id: row.bundle_id.clone(),
+            propagate_burst,
+            reply: reply_tx,
+        });
+
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = wait_task.await.and_then(|inner| inner);
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(outcome) => {
+                    app.finish_edit_outcome(outcome, "Validated", cx);
+                }
+                Err(err) => {
+                    app.rollback_rows(&prev_rows);
+                    app.push_toast(ToastLevel::Error, "Validation failed", Some(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Validates all currently selected bundles sequentially on the serialized DB worker.
+    pub fn validate_selected_bundles(&mut self, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let ids: Vec<String> = self.grid.selected_bundle_ids.iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        for id in ids {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            let _ = self.db_writer.send(DbWriteJob::Validate {
+                manifest_path: snap.manifest_path.clone(),
+                operating_root: snap.archive_root.clone(),
+                mode: snap.mode,
+                bundle_id: id,
+                propagate_burst: false,
+                reply: reply_tx,
+            });
+            let wait_task = cx
+                .background_executor()
+                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+            cx.spawn(async move |this, cx| {
+                let result = wait_task.await.and_then(|inner| inner);
+                let _ = this.update(cx, |app, cx| match result {
+                    Ok(outcome) => app.finish_edit_outcome(outcome, "Validated", cx),
+                    Err(err) => {
+                        app.push_toast(ToastLevel::Error, "Batch validation failed", Some(err), cx);
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
+    /// Applies the top-N AI prediction candidate (`0..3`) to the active bundle.
+    pub fn apply_candidate_index(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(row) = self.grid.active_row(&snap).cloned() else {
+            return;
+        };
+        let Some(pred) = row.top_predictions.get(idx) else {
+            return;
+        };
+        let cat = row.category.as_str().to_string();
+        let species = pred.common_name.clone();
+        self.apply_species_correction(&cat, &species, false, cx);
+    }
+
+    /// Commits the current Inspector species autocomplete selection (or typed text).
+    pub fn commit_inspector_species(&mut self, advance: bool, cx: &mut Context<Self>) {
+        let (cat, species) = if let Some(m) = self.inspector.selected_suggestion() {
+            (m.category.clone(), m.common_name.clone())
+        } else {
+            let typed = self.inspector.species_query.trim().to_string();
+            if typed.is_empty() {
+                return;
+            }
+            (self.inspector.species_category.as_str().to_string(), typed)
+        };
+        self.inspector.blur_species_input();
+        self.inspector.species_query.clear();
+        self.inspector.taxonomy_suggestions.clear();
+        self.apply_species_correction(&cat, &species, advance, cx);
+    }
+
+    /// Applies a species correction on the serialized DB worker with optimistic update & rollback.
+    pub fn apply_species_correction(
+        &mut self,
+        category: &str,
+        new_species: &str,
+        advance: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(row) = self.grid.active_row(&snap).cloned() else {
+            return;
+        };
+        let propagate_burst = self.inspector.propagate_burst;
+        let targets = collect_target_indices(&snap, &row, propagate_burst);
+        let prev_rows = snapshot_rows(&snap, &targets);
+        let opt_species = new_species.to_string();
+        let opt_slug = avicull::organizer::sanitize_species_slug(new_species);
+        let opt_cat = category.to_string();
+
+        self.apply_optimistic_rows(&targets, |r| {
+            r.assigned_species.clone_from(&opt_species);
+            r.assigned_species_slug.clone_from(&opt_slug);
+            r.review_state = ReviewState::HumanCorrected;
+            r.is_user_override = true;
+            r.routing_tier = RoutingTier::ConfirmedSpecies;
+            let Ok(parsed) = opt_cat.parse::<AssetCategory>();
+            r.category = parsed;
+        });
+        if advance {
+            if let Some(new_snap) = self.snapshot.clone() {
+                let _ = self.grid.advance_next(&new_snap);
+            }
+        }
+        cx.notify();
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.db_writer.send(DbWriteJob::Correct {
+            manifest_path: snap.manifest_path.clone(),
+            operating_root: snap.archive_root.clone(),
+            mode: snap.mode,
+            bundle_id: row.bundle_id.clone(),
+            category: category.to_string(),
+            new_species: new_species.to_string(),
+            propagate_burst,
+            reply: reply_tx,
+        });
+
+        let label = format!("Set {new_species}");
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = wait_task.await.and_then(|inner| inner);
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(outcome) => app.finish_edit_outcome(outcome, &label, cx),
+                Err(err) => {
+                    app.rollback_rows(&prev_rows);
+                    app.push_toast(ToastLevel::Error, "Correction failed", Some(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Reverts the most recent edit batch on the serialized DB worker (`⌘Z`).
+    pub fn undo_last_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(entries) = self.undo_stack.pop() else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let entries_bg = entries.clone();
+        let _ = self.db_writer.send(DbWriteJob::Undo {
+            entries: entries_bg,
+            reply: reply_tx,
+        });
+
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let result = wait_task.await.and_then(|inner| inner);
+            let _ = this.update(cx, |app, cx| match result {
+                Ok(dirty_roots) => {
+                    app.apply_undo_to_snapshot(&entries);
+                    for root in dirty_roots {
+                        app.html_sync.mark_dirty(root);
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
+                    cx.notify();
+                }
+                Err(err) => {
+                    app.undo_stack.push(entries);
+                    app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn finish_edit_outcome(
+        &mut self,
+        outcome: EditOutcome,
+        label: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_updated_pairs(&outcome.updated);
+        if !outcome.undo_entries.is_empty() {
+            self.undo_stack.push(outcome.undo_entries);
+        }
+        let count = outcome.updated.len();
+        for root in outcome.dirty_catalog_roots {
+            self.html_sync.mark_dirty(root);
+        }
+        self.schedule_debounced_html_sync(cx);
+        let msg = if count > 1 {
+            format!("{label} ({count} frames)")
+        } else {
+            label.to_string()
+        };
+        self.push_toast(ToastLevel::Success, msg, None, cx);
+        cx.notify();
+    }
+
+    fn schedule_debounced_html_sync(&mut self, cx: &mut Context<Self>) {
+        self.html_debounce_gen = self.html_debounce_gen.wrapping_add(1);
+        let gen = self.html_debounce_gen;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HTML_SYNC_DEBOUNCE).await;
+            let due_roots = this
+                .update(cx, |app, _cx| {
+                    if app.html_debounce_gen != gen {
+                        Vec::new()
+                    } else {
+                        app.html_sync.take_due(HTML_SYNC_DEBOUNCE)
+                    }
+                })
+                .ok()
+                .unwrap_or_default();
+            for root in due_roots {
+                let bg_root = root.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let cfg = RenderCatalogConfig {
+                            input: bg_root,
+                            output_file: None,
+                            trip_name: None,
+                            mode: None,
+                            no_thumbnails: false,
+                        };
+                        avicull::organizer::render_catalog_standalone(&cfg)
+                            .map_err(|e| e.to_string())
+                    })
+                    .await;
+                if let Err(err) = res {
+                    let _ = this.update(cx, |app, cx| {
+                        app.html_sync.mark_dirty(root);
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Background HTML refresh failed",
+                            Some(err),
+                            cx,
+                        );
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn apply_optimistic_rows(
+        &mut self,
+        indices: &[usize],
+        mutate: impl Fn(&mut avicull::catalog::service::CatalogRow),
+    ) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for &idx in indices {
+            if let Some(row) = snap.rows.get_mut(idx) {
+                mutate(row);
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
+    fn rollback_rows(&mut self, prev: &[(usize, avicull::catalog::service::CatalogRow)]) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for (idx, old_row) in prev {
+            if let Some(row) = snap.rows.get_mut(*idx) {
+                *row = old_row.clone();
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
+    fn apply_updated_pairs(&mut self, updated: &[(BundleDecision, AssetBundle)]) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for (decision, bundle) in updated {
+            if let Some(row) = snap
+                .rows
+                .iter_mut()
+                .find(|r| r.bundle_id == bundle.bundle_id)
+            {
+                row.primary_image = bundle.primary_image.clone();
+                row.current_path = bundle.primary_image.clone();
+                row.assigned_species = decision.assigned_species_slug().replace('_', " ");
+                row.assigned_species_slug = decision.assigned_species_slug().to_string();
+                row.category = decision.classification.category.clone();
+                row.routing_tier = decision.routing_tier;
+                row.review_state = decision.review_state;
+                row.is_user_override = decision.is_user_override;
+                row.confidence = decision.final_confidence;
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
+    fn apply_undo_to_snapshot(&mut self, entries: &[BundleUndoEntry]) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for entry in entries {
+            if let Some(row) = snap
+                .rows
+                .iter_mut()
+                .find(|r| r.bundle_id == entry.bundle_id)
+            {
+                row.primary_image = entry.previous_primary_path.clone();
+                row.current_path = entry.previous_primary_path.clone();
+                row.assigned_species = entry.previous_species_slug.replace('_', " ");
+                row.assigned_species_slug = entry.previous_species_slug.clone();
+                let Ok(cat) = entry.previous_category.parse::<AssetCategory>();
+                row.category = cat;
+                row.routing_tier = entry.previous_decision.routing_tier;
+                row.review_state = entry.previous_decision.review_state;
+                row.is_user_override = entry.previous_decision.is_user_override;
+                row.confidence = entry.previous_decision.final_confidence;
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
     /// Regenerates only the active archive's HTML catalog if dirty and opens `catalog.html`
     /// off the UI thread so unrelated dirty roots are not flushed and the UI never blocks.
     pub fn open_html_catalog(&mut self, cx: &mut Context<Self>) {
@@ -473,7 +1188,7 @@ impl AvicullApp {
         };
         let needs_flush = self.html_sync.is_dirty(&root);
         let html_path = root.join("catalog.html");
-        let bg_root = root;
+        let bg_root = root.clone();
         let bg_html = html_path;
 
         let task = cx.background_executor().spawn(async move {
@@ -490,6 +1205,7 @@ impl AvicullApp {
                         "Failed to refresh catalog.html".to_string(),
                         err.to_string(),
                         ToastLevel::Error,
+                        false,
                     ));
                 }
             }
@@ -498,6 +1214,7 @@ impl AvicullApp {
                     "catalog.html not found — run Render Catalog first".to_string(),
                     bg_html.display().to_string(),
                     ToastLevel::Warning,
+                    needs_flush,
                 ));
             }
             if let Err(err) = open_path_in_default_app(&bg_html) {
@@ -505,17 +1222,27 @@ impl AvicullApp {
                     "Could not open catalog.html".to_string(),
                     err.to_string(),
                     ToastLevel::Error,
+                    needs_flush,
                 ));
             }
-            Ok(())
+            Ok(needs_flush)
         });
 
         cx.spawn(async move |this, cx| {
-            if let Err((msg, detail, level)) = task.await {
-                let _ = this.update(cx, |app, cx| {
+            let res = task.await;
+            let _ = this.update(cx, |app, cx| match res {
+                Ok(flushed) => {
+                    if flushed {
+                        app.html_sync.clear_dirty(&root);
+                    }
+                }
+                Err((msg, detail, level, flushed)) => {
+                    if flushed {
+                        app.html_sync.clear_dirty(&root);
+                    }
                     app.push_toast(level, msg, Some(detail), cx);
-                });
-            }
+                }
+            });
         })
         .detach();
     }
@@ -620,6 +1347,12 @@ impl AvicullApp {
             } else if self.loupe.is_some() {
                 self.loupe = None;
                 cx.notify();
+            } else if self.inspector.species_input_focused {
+                self.inspector.blur_species_input();
+                cx.notify();
+            } else if self.grid.search_focused {
+                self.grid.search_focused = false;
+                cx.notify();
             } else if self.help_state.search_focused {
                 self.help_state.search_focused = false;
                 cx.notify();
@@ -649,14 +1382,44 @@ impl AvicullApp {
                     cx.notify();
                 }
                 _ if !mods.platform && !mods.control && !mods.alt => {
-                    if let Some(ch) = &event.keystroke.key_char {
-                        let clean: String = ch.chars().filter(|c| !c.is_control()).collect();
-                        if !clean.is_empty() {
-                            self.help_state.query.push_str(&clean);
-                            cx.notify();
-                        }
-                    } else if key.len() == 1 {
-                        self.help_state.query.push_str(key);
+                    append_printable_key(&mut self.help_state.query, event);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.inspector.species_input_focused {
+            match key {
+                "enter" => {
+                    self.commit_inspector_species(false, cx);
+                }
+                "up" => {
+                    self.inspector.move_cursor(-1);
+                    cx.notify();
+                }
+                "down" => {
+                    self.inspector.move_cursor(1);
+                    cx.notify();
+                }
+                "backspace" => {
+                    let mut q = self.inspector.species_query.clone();
+                    q.pop();
+                    self.inspector.set_query(q, self.taxonomy.as_deref());
+                    cx.notify();
+                }
+                "space" => {
+                    let mut q = self.inspector.species_query.clone();
+                    q.push(' ');
+                    self.inspector.set_query(q, self.taxonomy.as_deref());
+                    cx.notify();
+                }
+                _ if !mods.platform && !mods.control && !mods.alt => {
+                    let mut q = self.inspector.species_query.clone();
+                    if append_printable_key(&mut q, event) {
+                        self.inspector.set_query(q, self.taxonomy.as_deref());
                         cx.notify();
                     }
                 }
@@ -666,9 +1429,160 @@ impl AvicullApp {
             return;
         }
 
-        if !mods.platform && !mods.control && !mods.alt && key == "i" {
-            self.toggle_inspector(cx);
+        if self.grid.search_focused {
+            match key {
+                "enter" => {
+                    self.grid.search_focused = false;
+                    cx.notify();
+                }
+                "backspace" => {
+                    let mut q = self.grid.search_query.clone();
+                    q.pop();
+                    self.set_grid_search_query(q, cx);
+                }
+                "space" => {
+                    let mut q = self.grid.search_query.clone();
+                    q.push(' ');
+                    self.set_grid_search_query(q, cx);
+                }
+                _ if !mods.platform && !mods.control && !mods.alt => {
+                    let mut q = self.grid.search_query.clone();
+                    if append_printable_key(&mut q, event) {
+                        self.set_grid_search_query(q, cx);
+                    }
+                }
+                _ => {}
+            }
             cx.stop_propagation();
+            return;
+        }
+
+        if mods.platform && key == "z" {
+            self.undo_last_edit(cx);
+            cx.stop_propagation();
+            return;
+        }
+
+        if mods.platform && key == "a" && self.snapshot.is_some() {
+            if let Some(snap) = self.snapshot.clone() {
+                self.grid.select_all(&snap);
+                cx.notify();
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if !mods.platform && !mods.control && !mods.alt && key == "i" {
+            if self.active_action_sheet.is_none() && self.loupe.is_none() {
+                self.toggle_inspector(cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
+
+        if self.snapshot.is_some()
+            && self.active_action_sheet.is_none()
+            && !mods.platform
+            && !mods.control
+            && !mods.alt
+        {
+            if self.loupe.is_some() {
+                match key {
+                    "left" | "k" => {
+                        self.step_loupe(-1, cx);
+                        cx.stop_propagation();
+                    }
+                    "right" | "j" => {
+                        self.step_loupe(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "v" => {
+                        self.validate_active_bundle(true, cx);
+                        cx.stop_propagation();
+                    }
+                    "1" => {
+                        self.apply_candidate_index(0, cx);
+                        cx.stop_propagation();
+                    }
+                    "2" => {
+                        self.apply_candidate_index(1, cx);
+                        cx.stop_propagation();
+                    }
+                    "3" => {
+                        self.apply_candidate_index(2, cx);
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+                return;
+            }
+
+            match key {
+                "left" | "k" => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        self.grid.move_active(-1, &snap);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "right" | "j" => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        self.grid.move_active(1, &snap);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "up" => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let cols = self.grid.last_columns.max(1) as isize;
+                        self.grid.move_active(-cols, &snap);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "down" => {
+                    if let Some(snap) = self.snapshot.clone() {
+                        let cols = self.grid.last_columns.max(1) as isize;
+                        self.grid.move_active(cols, &snap);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }
+                "space" | "enter" => {
+                    self.open_loupe_for_active(cx);
+                    cx.stop_propagation();
+                }
+                "v" => {
+                    self.validate_active_bundle(true, cx);
+                    cx.stop_propagation();
+                }
+                "1" => {
+                    self.apply_candidate_index(0, cx);
+                    cx.stop_propagation();
+                }
+                "2" => {
+                    self.apply_candidate_index(1, cx);
+                    cx.stop_propagation();
+                }
+                "3" => {
+                    self.apply_candidate_index(2, cx);
+                    cx.stop_propagation();
+                }
+                "b" => {
+                    self.inspector.toggle_propagate_burst();
+                    cx.notify();
+                    cx.stop_propagation();
+                }
+                "c" => {
+                    self.focus_species_autocomplete(cx);
+                    cx.stop_propagation();
+                }
+                "l" => {
+                    self.set_active_view(ActiveView::Locations, cx);
+                    cx.stop_propagation();
+                }
+                _ => {}
+            }
         }
     }
 
@@ -1398,22 +2312,34 @@ impl Render for AvicullApp {
         );
         let palette = ThemePalette::for_appearance(is_dark);
 
+        let show_inspector = self.prefs.right_inspector_open
+            && self.snapshot.is_some()
+            && self.active_view != ActiveView::HelpGuide;
+        let window_w: f32 = window.viewport_size().width.into();
+        let sidebar_w = if self.prefs.left_sidebar_open {
+            self.sidebar_width
+        } else {
+            0.0
+        };
+        let inspector_w = if show_inspector {
+            self.prefs.right_width.clamp(260.0, 310.0)
+        } else {
+            0.0
+        };
+        let grid_width = (window_w - sidebar_w - inspector_w - 24.0).max(200.0);
+
         let center_content = match self.active_view {
             ActiveView::HelpGuide => render_help_view(self, &palette, cx).into_any_element(),
             ActiveView::CatalogGrid if self.snapshot.is_none() => {
                 self.render_empty_state(&palette, cx).into_any_element()
             }
-            ActiveView::CatalogGrid => self
-                .render_catalog_grid_placeholder(&palette)
-                .into_any_element(),
+            ActiveView::CatalogGrid => {
+                render_catalog_grid(self, &palette, grid_width, cx).into_any_element()
+            }
             view => self
                 .render_secondary_view_placeholder(view, &palette)
                 .into_any_element(),
         };
-
-        let show_inspector = self.prefs.right_inspector_open
-            && self.snapshot.is_some()
-            && self.active_view != ActiveView::HelpGuide;
 
         div()
             .id("avicull-root")
@@ -1453,12 +2379,12 @@ impl Render for AvicullApp {
                             .child(center_content),
                     )
                     .when(show_inspector, |el| {
-                        el.child(self.render_inspector_placeholder(&palette))
+                        el.child(render_inspector(self, &palette, cx))
                     }),
             )
             .child(self.render_status_bar(&palette, cx))
             .when_some(self.loupe.clone(), |el, loupe| {
-                el.child(self.render_loupe_placeholder(&loupe, &palette, cx))
+                el.child(render_loupe(self, &loupe, &palette, cx))
             })
             .when_some(self.active_action_sheet, |el, cmd_id| {
                 el.child(self.render_action_sheet_placeholder(cmd_id, &palette, cx))
@@ -1467,6 +2393,50 @@ impl Render for AvicullApp {
                 el.child(render_palette_overlay(self, &palette, cx))
             })
     }
+}
+
+fn append_printable_key(target: &mut String, event: &KeyDownEvent) -> bool {
+    if let Some(ch) = &event.keystroke.key_char {
+        let clean: String = ch.chars().filter(|c| !c.is_control()).collect();
+        if !clean.is_empty() {
+            target.push_str(&clean);
+            return true;
+        }
+    } else if event.keystroke.key.len() == 1 {
+        target.push_str(&event.keystroke.key);
+        return true;
+    }
+    false
+}
+
+fn collect_target_indices(
+    snap: &CatalogSnapshot,
+    active_row: &avicull::catalog::service::CatalogRow,
+    propagate_burst: bool,
+) -> Vec<usize> {
+    if propagate_burst {
+        if let Some(bid) = active_row.burst_id.as_deref() {
+            let group = snap.burst_group(bid);
+            if !group.is_empty() {
+                return group;
+            }
+        }
+    }
+    snap.rows
+        .iter()
+        .position(|r| r.bundle_id == active_row.bundle_id)
+        .into_iter()
+        .collect()
+}
+
+fn snapshot_rows(
+    snap: &CatalogSnapshot,
+    indices: &[usize],
+) -> Vec<(usize, avicull::catalog::service::CatalogRow)> {
+    indices
+        .iter()
+        .filter_map(|&idx| snap.rows.get(idx).cloned().map(|r| (idx, r)))
+        .collect()
 }
 
 fn mode_badge_label(mode: OrganizationMode) -> &'static str {
