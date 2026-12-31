@@ -19,9 +19,10 @@ use crate::types::{
 };
 use crate::ReviewState;
 use anyhow::{anyhow, Context, Result};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{IsTerminal, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 /// Authoritative record from eBird / AviList taxonomy for typo matching and suggestion.
@@ -484,6 +485,224 @@ fn resolve_species_suggestion(
     (resolved_species, suggestion_declined, has_bird_suggestion)
 }
 
+struct PreEditOpState {
+    op: crate::db::HardlinkOperation,
+    dest_existed: bool,
+}
+
+struct PreEditBundleSnapshot {
+    bundle_id: String,
+    previous_decision: BundleDecision,
+    previous_category: String,
+    previous_species_slug: String,
+    operations: Vec<PreEditOpState>,
+}
+
+impl PreEditBundleSnapshot {
+    fn capture(db: &ManifestDb, decision: &BundleDecision) -> Result<Self> {
+        let ops = db.get_bundle_operations(&decision.bundle_id)?;
+        let mut operations = Vec::with_capacity(ops.len());
+        for op in ops {
+            let dest_existed = fs::symlink_metadata(&op.dest_path).is_ok();
+            operations.push(PreEditOpState { op, dest_existed });
+        }
+        Ok(Self {
+            bundle_id: decision.bundle_id.clone(),
+            previous_decision: decision.clone(),
+            previous_category: decision.category().as_str().to_string(),
+            previous_species_slug: decision.assigned_species_slug().to_string(),
+            operations,
+        })
+    }
+
+    fn restore(&self, db: &ManifestDb) -> Result<()> {
+        let mut errors = Vec::new();
+        match db.get_bundle_operations(&self.bundle_id) {
+            Ok(current_ops) => {
+                if let Err(err) = self.restore_disk(&current_ops) {
+                    errors.push(format!("disk rollback failed: {err:#}"));
+                }
+            }
+            Err(err) => {
+                errors.push(format!(
+                    "failed to read operation journal for disk rollback: {err:#}"
+                ));
+            }
+        }
+        let previous_ops: Vec<crate::db::HardlinkOperation> = self
+            .operations
+            .iter()
+            .map(|state| state.op.clone())
+            .collect();
+        if let Err(err) = db.restore_bundle_operations(&self.bundle_id, &previous_ops) {
+            errors.push(format!("operation journal rollback failed: {err:#}"));
+        }
+        if let Err(err) = db.restore_bundle_decision_state(
+            &self.bundle_id,
+            &self.previous_category,
+            &self.previous_species_slug,
+            &self.previous_decision,
+        ) {
+            errors.push(format!("manifest decision rollback failed: {err:#}"));
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!(
+                "Rollback for bundle '{}' failed: {}",
+                self.bundle_id,
+                errors.join("; ")
+            ))
+        }
+    }
+
+    fn restore_disk(&self, current_ops: &[crate::db::HardlinkOperation]) -> Result<()> {
+        let mut errors = Vec::new();
+        let previous_ids: HashMap<i64, &PreEditOpState> = self
+            .operations
+            .iter()
+            .filter_map(|state| state.op.op_id.map(|id| (id, state)))
+            .collect();
+
+        for curr in current_ops.iter().rev() {
+            let Some(op_id) = curr.op_id else {
+                continue;
+            };
+            if previous_ids.contains_key(&op_id) {
+                continue;
+            }
+            if curr.operation_type == "in_place_rename" {
+                if curr.dest_path == curr.source_path {
+                    continue;
+                }
+                match fs::symlink_metadata(&curr.dest_path) {
+                    Ok(dest_meta) => {
+                        if let Ok(src_meta) = fs::symlink_metadata(&curr.source_path) {
+                            if src_meta.ino() == dest_meta.ino() {
+                                if let Err(err) = fs::remove_file(&curr.dest_path) {
+                                    errors.push(format!(
+                                        "failed to remove duplicate '{}': {err}",
+                                        curr.dest_path.display()
+                                    ));
+                                }
+                            } else {
+                                errors.push(format!(
+                                    "cannot revert rename '{}' -> '{}': destination already exists with different inode",
+                                    curr.dest_path.display(),
+                                    curr.source_path.display()
+                                ));
+                            }
+                            continue;
+                        }
+                        if let Some(parent) = curr.source_path.parent() {
+                            if let Err(err) = fs::create_dir_all(parent) {
+                                errors.push(format!(
+                                    "failed to recreate directory '{}': {err}",
+                                    parent.display()
+                                ));
+                                continue;
+                            }
+                        }
+                        if let Err(err) = fs::rename(&curr.dest_path, &curr.source_path) {
+                            errors.push(format!(
+                                "failed to revert rename '{}' -> '{}': {err}",
+                                curr.dest_path.display(),
+                                curr.source_path.display()
+                            ));
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => errors.push(format!(
+                        "failed to inspect '{}': {err}",
+                        curr.dest_path.display()
+                    )),
+                }
+                continue;
+            }
+            match fs::symlink_metadata(&curr.dest_path) {
+                Ok(dest_meta) => {
+                    let should_remove = if curr.source_inode == 0 {
+                        true
+                    } else {
+                        dest_meta.ino() == curr.source_inode
+                    };
+                    if !should_remove {
+                        errors.push(format!(
+                            "refusing to remove '{}' with unexpected inode {} (expected {})",
+                            curr.dest_path.display(),
+                            dest_meta.ino(),
+                            curr.source_inode
+                        ));
+                        continue;
+                    }
+                    if let Err(err) = fs::remove_file(&curr.dest_path) {
+                        errors.push(format!(
+                            "failed to remove materialized link '{}': {err}",
+                            curr.dest_path.display()
+                        ));
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => errors.push(format!(
+                    "failed to inspect '{}': {err}",
+                    curr.dest_path.display()
+                )),
+            }
+        }
+
+        for state in &self.operations {
+            let Some(prev_id) = state.op.op_id else {
+                continue;
+            };
+            let Some(curr) = current_ops.iter().find(|op| op.op_id == Some(prev_id)) else {
+                continue;
+            };
+            if curr.dest_path == state.op.dest_path {
+                continue;
+            }
+            let prev_path = &state.op.dest_path;
+            let curr_path = &curr.dest_path;
+            let curr_exists = fs::symlink_metadata(curr_path).is_ok();
+            if !curr_exists {
+                continue;
+            }
+            let prev_exists = fs::symlink_metadata(prev_path).is_ok();
+            if prev_exists {
+                continue;
+            }
+            if state.dest_existed {
+                if let Some(parent) = prev_path.parent() {
+                    if let Err(err) = fs::create_dir_all(parent) {
+                        errors.push(format!(
+                            "failed to recreate directory '{}': {err}",
+                            parent.display()
+                        ));
+                        continue;
+                    }
+                }
+                if let Err(err) = fs::rename(curr_path, prev_path) {
+                    errors.push(format!(
+                        "failed to restore '{}' -> '{}': {err}",
+                        curr_path.display(),
+                        prev_path.display()
+                    ));
+                }
+            } else if let Err(err) = fs::remove_file(curr_path) {
+                errors.push(format!(
+                    "failed to remove relocated file '{}': {err}",
+                    curr_path.display()
+                ));
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(anyhow!(errors.join("; ")))
+        }
+    }
+}
+
 pub(crate) struct RelocateContext<'a> {
     pub(crate) target_dir: &'a Path,
     pub(crate) normalized_category: &'a str,
@@ -540,8 +759,19 @@ pub(crate) fn relocate_bundle_hardlinks(
                         if ctx.was_dataless {
                             let _ = ctx.storage_backend.evict(&new_dest);
                         }
-                        ctx.db
-                            .update_operation_dest(op.op_id.unwrap_or(0), &new_dest)?;
+                        if let Err(db_err) = ctx
+                            .db
+                            .update_operation_dest(op.op_id.unwrap_or(0), &new_dest)
+                        {
+                            if let Err(move_err) = fs::rename(&new_dest, current_dest) {
+                                return Err(anyhow!(
+                                    "{db_err:#}; additionally failed to move hard link back '{}' -> '{}': {move_err}",
+                                    new_dest.display(),
+                                    current_dest.display()
+                                ));
+                            }
+                            return Err(db_err);
+                        }
                         moved_any = true;
                     }
                 } else if op.source_path.exists() && !new_dest.exists() {
@@ -555,8 +785,18 @@ pub(crate) fn relocate_bundle_hardlinks(
                     if ctx.was_dataless {
                         let _ = ctx.storage_backend.evict(&new_dest);
                     }
-                    ctx.db
-                        .update_operation_dest(op.op_id.unwrap_or(0), &new_dest)?;
+                    if let Err(db_err) = ctx
+                        .db
+                        .update_operation_dest(op.op_id.unwrap_or(0), &new_dest)
+                    {
+                        if let Err(remove_err) = fs::remove_file(&new_dest) {
+                            return Err(anyhow!(
+                                "{db_err:#}; additionally failed to remove new hard link '{}': {remove_err}",
+                                new_dest.display()
+                            ));
+                        }
+                        return Err(db_err);
+                    }
                     moved_any = true;
                 }
             }
@@ -576,7 +816,23 @@ pub(crate) fn relocate_bundle_hardlinks(
             &latest_run,
             false,
         )?;
-        ctx.db.record_hardlink_operations(&materialized)?;
+        if let Err(record_err) = ctx.db.record_hardlink_operations(&materialized) {
+            let mut cleanup_errors = Vec::new();
+            for op in &materialized {
+                match fs::remove_file(&op.dest_path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => cleanup_errors.push(format!("{}: {err}", op.dest_path.display())),
+                }
+            }
+            if cleanup_errors.is_empty() {
+                return Err(record_err);
+            }
+            return Err(anyhow!(
+                "{record_err:#}; additionally failed to remove materialized hard links: {}",
+                cleanup_errors.join("; ")
+            ));
+        }
     }
 
     Ok(())
@@ -616,21 +872,74 @@ fn execute_bundle_inplace_rename(
         "",
     );
 
-    let renames = execute_inplace_bundle_rename_with_stem(&current_bundle, &new_stem)?;
     let latest_run = ctx
         .db
         .get_latest_run_id()?
         .unwrap_or_else(|| "run-manual".to_string());
-    for (old_path, new_path) in renames {
+    let renames = execute_inplace_bundle_rename_with_stem(&current_bundle, &new_stem)?;
+    for (old_path, new_path) in &renames {
         if ctx.was_dataless {
-            let _ = ctx.storage_backend.evict(&new_path);
+            let _ = ctx.storage_backend.evict(new_path);
         }
-        ctx.db.record_inplace_rename_for_bundle(
+        if let Err(record_err) = ctx.db.record_inplace_rename_for_bundle(
             &latest_run,
             Some(&bundle.bundle_id),
-            &old_path,
-            &new_path,
-        )?;
+            old_path,
+            new_path,
+        ) {
+            let mut reverse_errors = Vec::new();
+            for (orig_path, renamed_path) in renames.iter().rev() {
+                if orig_path == renamed_path {
+                    continue;
+                }
+                match fs::symlink_metadata(renamed_path) {
+                    Ok(renamed_meta) => match fs::symlink_metadata(orig_path) {
+                        Ok(orig_meta) if orig_meta.ino() == renamed_meta.ino() => {
+                            if let Err(err) = fs::remove_file(renamed_path) {
+                                reverse_errors.push(format!(
+                                    "failed to remove duplicate '{}': {err}",
+                                    renamed_path.display()
+                                ));
+                            }
+                        }
+                        Ok(_) => reverse_errors.push(format!(
+                            "cannot restore '{}': original path already exists",
+                            orig_path.display()
+                        )),
+                        Err(_) => {
+                            if let Some(parent) = orig_path.parent() {
+                                if let Err(err) = fs::create_dir_all(parent) {
+                                    reverse_errors.push(format!(
+                                        "failed to recreate directory '{}': {err}",
+                                        parent.display()
+                                    ));
+                                    continue;
+                                }
+                            }
+                            if let Err(err) = fs::rename(renamed_path, orig_path) {
+                                reverse_errors.push(format!(
+                                    "failed to restore '{}' -> '{}': {err}",
+                                    renamed_path.display(),
+                                    orig_path.display()
+                                ));
+                            }
+                        }
+                    },
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => reverse_errors.push(format!(
+                        "failed to inspect '{}': {err}",
+                        renamed_path.display()
+                    )),
+                }
+            }
+            if reverse_errors.is_empty() {
+                return Err(record_err);
+            }
+            return Err(anyhow!(
+                "{record_err:#}; additionally failed to revert renamed files: {}",
+                reverse_errors.join("; ")
+            ));
+        }
     }
 
     Ok(())
@@ -721,6 +1030,40 @@ pub(crate) fn prune_empty_hierarchy_dirs(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_single_bundle_correction(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    input_root: Option<&Path>,
+    resolution: &ClassificationResolution,
+    decision: BundleDecision,
+    bundle: AssetBundle,
+    old_dirs_to_prune: &mut HashSet<PathBuf>,
+) -> Result<(BundleDecision, AssetBundle)> {
+    let snapshot = PreEditBundleSnapshot::capture(db, &decision)?;
+    let result = apply_single_bundle_correction_inner(
+        db,
+        operating_root,
+        mode,
+        input_root,
+        resolution,
+        decision,
+        bundle,
+        old_dirs_to_prune,
+    );
+    match result {
+        Ok(pair) => Ok(pair),
+        Err(err) => match snapshot.restore(db) {
+            Ok(()) => Err(err),
+            Err(rollback_err) => Err(anyhow!(
+                "{err:#}; failed to roll back correction for bundle '{}': {rollback_err:#}",
+                snapshot.bundle_id
+            )),
+        },
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_single_bundle_correction_inner(
     db: &ManifestDb,
     operating_root: &Path,
     mode: OrganizationMode,
@@ -843,6 +1186,37 @@ pub(crate) fn apply_single_bundle_correction(
 }
 
 pub(crate) fn apply_single_bundle_validation(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    input_root: Option<&Path>,
+    decision: BundleDecision,
+    bundle: AssetBundle,
+    old_dirs_to_prune: &mut HashSet<PathBuf>,
+) -> Result<(BundleDecision, AssetBundle)> {
+    let snapshot = PreEditBundleSnapshot::capture(db, &decision)?;
+    let result = apply_single_bundle_validation_inner(
+        db,
+        operating_root,
+        mode,
+        input_root,
+        decision,
+        bundle,
+        old_dirs_to_prune,
+    );
+    match result {
+        Ok(pair) => Ok(pair),
+        Err(err) => match snapshot.restore(db) {
+            Ok(()) => Err(err),
+            Err(rollback_err) => Err(anyhow!(
+                "{err:#}; failed to roll back validation for bundle '{}': {rollback_err:#}",
+                snapshot.bundle_id
+            )),
+        },
+    }
+}
+
+fn apply_single_bundle_validation_inner(
     db: &ManifestDb,
     operating_root: &Path,
     mode: OrganizationMode,

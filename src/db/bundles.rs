@@ -24,6 +24,24 @@ impl ManifestDb {
         config_json: &str,
     ) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::record_run_on_conn(
+            &conn,
+            run_id,
+            input_root.as_ref(),
+            output_root.as_ref(),
+            dry_run,
+            config_json,
+        )
+    }
+
+    pub(super) fn record_run_on_conn(
+        conn: &rusqlite::Connection,
+        run_id: &str,
+        input_root: &Path,
+        output_root: &Path,
+        dry_run: bool,
+        config_json: &str,
+    ) -> Result<()> {
         let started_at = Utc::now().to_rfc3339();
 
         conn.execute(
@@ -32,8 +50,8 @@ impl ManifestDb {
             params![
                 run_id,
                 started_at,
-                input_root.as_ref().to_string_lossy().to_string(),
-                output_root.as_ref().to_string_lossy().to_string(),
+                input_root.to_string_lossy().to_string(),
+                output_root.to_string_lossy().to_string(),
                 i32::from(dry_run),
                 config_json,
             ],
@@ -65,6 +83,10 @@ impl ManifestDb {
     /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
     pub fn complete_run(&self, run_id: &str) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::complete_run_on_conn(&conn, run_id)
+    }
+
+    pub(super) fn complete_run_on_conn(conn: &rusqlite::Connection, run_id: &str) -> Result<()> {
         let completed_at = Utc::now().to_rfc3339();
         conn.execute(
             "UPDATE runs SET completed_at = ?1 WHERE run_id = ?2",
@@ -99,11 +121,27 @@ impl ManifestDb {
         was_dataless_flags: &[bool],
     ) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::record_bundles_with_locality_on_conn(
+            &conn,
+            run_id,
+            decisions,
+            source_bundles,
+            was_dataless_flags,
+        )
+    }
+
+    pub(super) fn record_bundles_with_locality_on_conn(
+        conn: &rusqlite::Connection,
+        run_id: &str,
+        decisions: &[BundleDecision],
+        source_bundles: &[AssetBundle],
+        was_dataless_flags: &[bool],
+    ) -> Result<()> {
         // SAVEPOINT (not BEGIN): rustqlite unchecked_transaction issues BEGIN
         // which fails under rollup's outer BEGIN IMMEDIATE. SAVEPOINT nests
         // correctly and still provides atomicity for standalone callers.
         conn.execute_batch("SAVEPOINT record_bundles_sp;")?;
-        let tx = &*conn;
+        let tx = conn;
 
         let bundle_meta_map: std::collections::HashMap<_, _> =
             source_bundles.iter().map(|b| (&b.bundle_id, b)).collect();

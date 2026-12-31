@@ -23,7 +23,7 @@ use crate::organizer::{
     resolve_rebased_hierarchy_dest, resolve_rebased_inplace_bundle_paths,
 };
 use crate::storage::detect_storage_backend;
-use crate::types::{AssetBundle, BundleDecision, OrganizationMode, ReviewState, RoutingTier};
+use crate::types::{AssetBundle, BundleDecision, OrganizationMode, RoutingTier};
 use anyhow::{anyhow, Context, Result};
 use std::collections::HashSet;
 use std::fs;
@@ -84,6 +84,12 @@ pub struct BundleUndoEntry {
     pub previous_child_bundle: Option<AssetBundle>,
     /// Pre-edit parent `AssetBundle` snapshot used to restore `bundle_json` on undo/rollback.
     pub previous_parent_bundle: Option<AssetBundle>,
+    /// Pre-edit parent decision snapshot for rolled-up edits where parent and child diverged.
+    pub previous_parent_decision: Option<BundleDecision>,
+    /// Pre-edit parent category string for rolled-up edits where parent and child diverged.
+    pub previous_parent_category: Option<String>,
+    /// Pre-edit parent subject slug for rolled-up edits where parent and child diverged.
+    pub previous_parent_species_slug: Option<String>,
     /// Pre-edit directory holding parent-mirrored hierarchy hardlinks, if any.
     pub previous_parent_hardlink_dir: Option<PathBuf>,
 }
@@ -398,21 +404,14 @@ fn mirror_edit_into_parent(
         }
     }
 
-    match review_state {
-        ReviewState::HumanValidated => {
-            parent.db.validate_bundle(&parent_bundle.bundle_id, tier)?;
-        }
-        _ => {
-            parent.db.update_bundle_override_with_category(
-                &parent_bundle.bundle_id,
-                category,
-                slug,
-                tier,
-                conf,
-                review_state,
-            )?;
-        }
-    }
+    parent.db.update_bundle_override_with_category(
+        &parent_bundle.bundle_id,
+        category,
+        slug,
+        tier,
+        conf,
+        review_state,
+    )?;
 
     // Only update parent bundle_json paths for in-place-rename (never replace source path with a hardlink dest).
     if child.mode == OrganizationMode::InPlaceRename {
@@ -451,64 +450,118 @@ fn ensure_compat_symlink(operating_root: &Path, tier: RoutingTier) {
     }
 }
 
-fn revert_child_only_entry(entry: &BundleUndoEntry) -> Result<()> {
-    let Some(child_path) = &entry.child_manifest_path else {
-        return Ok(());
-    };
-    let child_db = ManifestDb::open(child_path).with_context(|| {
-        format!(
-            "Failed to open child manifest '{}' for rollback",
-            child_path.display()
-        )
-    })?;
-    let child_mode = entry.child_mode.unwrap_or(OrganizationMode::InPlace);
-    let child_root = entry
-        .child_operating_root
-        .clone()
-        .unwrap_or_else(|| resolve_operating_root(child_path));
+fn revert_failed_parent_sync_entry(entry: &BundleUndoEntry) -> Result<()> {
+    let mut errors: Vec<String> = Vec::new();
 
-    match child_mode {
-        OrganizationMode::InPlaceRename => revert_inplace_rename_entry(&child_db, entry)?,
-        OrganizationMode::HierarchicalHardlinkHierarchy => {
-            revert_hierarchy_entry(&child_db, entry, &child_root)?;
+    if let Some(child_path) = &entry.child_manifest_path {
+        match ManifestDb::open(child_path) {
+            Ok(child_db) => {
+                let child_mode = entry.child_mode.unwrap_or(OrganizationMode::InPlace);
+                let child_root = entry
+                    .child_operating_root
+                    .clone()
+                    .unwrap_or_else(|| resolve_operating_root(child_path));
+
+                match child_mode {
+                    OrganizationMode::InPlaceRename => {
+                        if let Err(err) = revert_inplace_rename_entry(&child_db, entry) {
+                            errors.push(format!(
+                                "child disk revert (in-place rename) failed: {err:#}"
+                            ));
+                        }
+                    }
+                    OrganizationMode::HierarchicalHardlinkHierarchy => {
+                        if let Err(err) = revert_hierarchy_entry(&child_db, entry, &child_root) {
+                            errors.push(format!("child disk revert (hierarchy) failed: {err:#}"));
+                        }
+                    }
+                    OrganizationMode::InPlace => {}
+                }
+
+                if let Err(err) = child_db.restore_bundle_decision_state(
+                    &entry.bundle_id,
+                    &entry.previous_category,
+                    &entry.previous_species_slug,
+                    &entry.previous_decision,
+                ) {
+                    errors.push(format!("child manifest decision restore failed: {err:#}"));
+                }
+                if let Some(prev_child_bundle) = &entry.previous_child_bundle {
+                    if let Err(err) =
+                        child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle)
+                    {
+                        errors.push(format!(
+                            "child manifest bundle_json restore failed: {err:#}"
+                        ));
+                    }
+                }
+            }
+            Err(err) => errors.push(format!(
+                "failed to open child manifest '{}' for rollback: {err:#}",
+                child_path.display()
+            )),
         }
-        OrganizationMode::InPlace => {}
     }
 
-    child_db.restore_bundle_decision_state(
-        &entry.bundle_id,
-        &entry.previous_category,
-        &entry.previous_species_slug,
-        &entry.previous_decision,
-    )?;
-    if let Some(prev_child_bundle) = &entry.previous_child_bundle {
-        let _ = child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle);
-    }
-
-    // Best-effort cleanup for parent hardlinks/rows if mirror failed partway through.
     if let Some(parent_path) = &entry.parent_manifest_path {
-        if let Ok(parent_db) = ManifestDb::open(parent_path) {
-            let parent_mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);
-            let parent_root = entry
-                .parent_operating_root
-                .clone()
-                .unwrap_or_else(|| resolve_operating_root(parent_path));
-            if parent_mode == OrganizationMode::HierarchicalHardlinkHierarchy {
-                let _ = revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry);
+        match ManifestDb::open(parent_path) {
+            Ok(parent_db) => {
+                let parent_mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);
+                let parent_root = entry
+                    .parent_operating_root
+                    .clone()
+                    .unwrap_or_else(|| resolve_operating_root(parent_path));
+
+                if parent_mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+                    if let Err(err) =
+                        revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry)
+                    {
+                        errors.push(format!("parent hardlink revert failed: {err:#}"));
+                    }
+                }
+
+                let parent_decision = entry
+                    .previous_parent_decision
+                    .as_ref()
+                    .unwrap_or(&entry.previous_decision);
+                let parent_category = entry
+                    .previous_parent_category
+                    .as_deref()
+                    .unwrap_or(&entry.previous_category);
+                let parent_species_slug = entry
+                    .previous_parent_species_slug
+                    .as_deref()
+                    .unwrap_or(&entry.previous_species_slug);
+                if let Err(err) = parent_db.restore_bundle_decision_state(
+                    &entry.bundle_id,
+                    parent_category,
+                    parent_species_slug,
+                    parent_decision,
+                ) {
+                    errors.push(format!("parent manifest decision restore failed: {err:#}"));
+                }
+                if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
+                    if let Err(err) =
+                        parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle)
+                    {
+                        errors.push(format!(
+                            "parent manifest bundle_json restore failed: {err:#}"
+                        ));
+                    }
+                }
             }
-            let _ = parent_db.restore_bundle_decision_state(
-                &entry.bundle_id,
-                &entry.previous_category,
-                &entry.previous_species_slug,
-                &entry.previous_decision,
-            );
-            if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
-                let _ = parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle);
-            }
+            Err(err) => errors.push(format!(
+                "failed to open parent manifest '{}' for rollback: {err:#}",
+                parent_path.display()
+            )),
         }
     }
 
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(errors.join("; ")))
+    }
 }
 
 fn rollback_after_parent_sync_failure(
@@ -517,37 +570,50 @@ fn rollback_after_parent_sync_failure(
     parent_manifest: Option<&Path>,
     parent_err: &anyhow::Error,
 ) -> anyhow::Error {
-    let child_desc =
-        child_manifest.map_or_else(|| "<none>".to_string(), |p| p.display().to_string());
-    let parent_desc = parent_manifest.map_or_else(
-        || "<unknown parent manifest>".to_string(),
-        |p| p.display().to_string(),
-    );
+    let child_desc = child_manifest
+        .or_else(|| {
+            undo_entries
+                .last()
+                .and_then(|entry| entry.child_manifest_path.as_deref())
+        })
+        .map_or_else(|| "<none>".to_string(), |p| p.display().to_string());
+    let parent_desc = parent_manifest
+        .or_else(|| {
+            undo_entries
+                .last()
+                .and_then(|entry| entry.parent_manifest_path.as_deref())
+        })
+        .map_or_else(
+            || "<unknown parent manifest>".to_string(),
+            |p| p.display().to_string(),
+        );
 
     let Some((failing_entry, earlier_entries)) = undo_entries.split_last() else {
         return anyhow!("Failed to sync edit into parent manifest '{parent_desc}': {parent_err}");
     };
 
-    let failing_child_rb = revert_child_only_entry(failing_entry);
-    let earlier_rb = if earlier_entries.is_empty() {
-        Ok(Vec::new())
-    } else {
-        revert_edit_undo_entries(earlier_entries)
-    };
+    let mut rollback_errors: Vec<String> = Vec::new();
+    if let Err(err) = revert_failed_parent_sync_entry(failing_entry) {
+        rollback_errors.push(format!(
+            "failing target '{}' rollback failed: {err:#}",
+            failing_entry.bundle_id
+        ));
+    }
+    if !earlier_entries.is_empty() {
+        if let Err(err) = revert_edit_undo_entries(earlier_entries) {
+            rollback_errors.push(format!("earlier burst entries rollback failed: {err:#}"));
+        }
+    }
 
-    match (failing_child_rb, earlier_rb) {
-        (Ok(()), Ok(_)) => anyhow!(
+    if rollback_errors.is_empty() {
+        anyhow!(
             "Failed to sync edit into parent manifest '{parent_desc}' (rolled back child manifest '{child_desc}'): {parent_err}"
-        ),
-        (Err(rb_err), Ok(_)) => anyhow!(
-            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}) AND failed to roll back child manifest '{child_desc}' ({rb_err})"
-        ),
-        (Ok(()), Err(earlier_err)) => anyhow!(
-            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}); rolled back child manifest '{child_desc}', but failed to roll back earlier burst entries ({earlier_err})"
-        ),
-        (Err(rb_err), Err(earlier_err)) => anyhow!(
-            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}) AND failed to roll back child manifest '{child_desc}' ({rb_err}) and earlier burst entries ({earlier_err})"
-        ),
+        )
+    } else {
+        anyhow!(
+            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}); rollback failed for child manifest '{child_desc}': {}",
+            rollback_errors.join("; ")
+        )
     }
 }
 
@@ -671,6 +737,9 @@ fn run_edit_action(
             let new_inode = fs::metadata(&new_primary).map_or(0, |m| m.ino());
             let prev_child_bundle = child.bundle.clone();
             let prev_parent_bundle = parent_bundle.clone();
+            let prev_parent_decision = parent_decision.clone();
+            let prev_parent_category = parent_decision.category().as_str().to_string();
+            let prev_parent_species_slug = parent_decision.assigned_species_slug().to_string();
             let prev_parent_hardlink_dir =
                 if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
                     let can_parent_root = fs::canonicalize(operating_root).ok();
@@ -709,6 +778,9 @@ fn run_edit_action(
                 parent_mode: Some(mode),
                 previous_child_bundle: Some(prev_child_bundle),
                 previous_parent_bundle: Some(prev_parent_bundle),
+                previous_parent_decision: Some(prev_parent_decision),
+                previous_parent_category: Some(prev_parent_category),
+                previous_parent_species_slug: Some(prev_parent_species_slug),
                 previous_parent_hardlink_dir: prev_parent_hardlink_dir,
             };
             undo_entries.push(entry);
@@ -820,6 +892,9 @@ fn run_edit_action(
                 parent_mode: Some(mode),
                 previous_child_bundle: None,
                 previous_parent_bundle: Some(parent_bundle),
+                previous_parent_decision: None,
+                previous_parent_category: None,
+                previous_parent_species_slug: None,
                 previous_parent_hardlink_dir: None,
             });
             updated.push((new_dec, new_bundle));
@@ -1489,15 +1564,27 @@ fn revert_parent_mirrored_hardlinks(
 ) -> Result<()> {
     let can_root = fs::canonicalize(parent_root).ok();
     let eff_root = can_root.as_deref().unwrap_or(parent_root);
+    let parent_decision = entry
+        .previous_parent_decision
+        .as_ref()
+        .unwrap_or(&entry.previous_decision);
+    let parent_category = entry
+        .previous_parent_category
+        .as_deref()
+        .unwrap_or(&entry.previous_category);
+    let parent_species_slug = entry
+        .previous_parent_species_slug
+        .as_deref()
+        .unwrap_or(&entry.previous_species_slug);
     let prev_dir = entry
         .previous_parent_hardlink_dir
         .clone()
         .unwrap_or_else(|| {
             build_output_destination_path(
                 eff_root,
-                &entry.previous_category,
-                &entry.previous_species_slug,
-                entry.previous_decision.routing_tier,
+                parent_category,
+                parent_species_slug,
+                parent_decision.routing_tier,
             )
         });
     let ops = parent_db.get_bundle_operations(&entry.bundle_id)?;
@@ -1609,11 +1696,23 @@ pub fn revert_edit_undo_entries(entries: &[BundleUndoEntry]) -> Result<Vec<PathB
                 revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry)?;
             }
 
+            let parent_decision = entry
+                .previous_parent_decision
+                .as_ref()
+                .unwrap_or(&entry.previous_decision);
+            let parent_category = entry
+                .previous_parent_category
+                .as_deref()
+                .unwrap_or(&entry.previous_category);
+            let parent_species_slug = entry
+                .previous_parent_species_slug
+                .as_deref()
+                .unwrap_or(&entry.previous_species_slug);
             parent_db.restore_bundle_decision_state(
                 &entry.bundle_id,
-                &entry.previous_category,
-                &entry.previous_species_slug,
-                &entry.previous_decision,
+                parent_category,
+                parent_species_slug,
+                parent_decision,
             )?;
             if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
                 parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle)?;

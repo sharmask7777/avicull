@@ -2449,7 +2449,10 @@ pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_category: alloc::
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_category: core::option::Option<alloc::string::String>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_decision: core::option::Option<avicull::BundleDecision>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_species_slug: core::option::Option<alloc::string::String>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_primary_path: std::path::PathBuf
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_species_slug: alloc::string::String
 impl core::clone::Clone for avicull::BundleUndoEntry
@@ -2544,7 +2547,10 @@ pub avicull::organizer::BundleUndoEntry::previous_category: alloc::string::Strin
 pub avicull::organizer::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::organizer::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::organizer::BundleUndoEntry::previous_parent_category: core::option::Option<alloc::string::String>
+pub avicull::organizer::BundleUndoEntry::previous_parent_decision: core::option::Option<avicull::BundleDecision>
 pub avicull::organizer::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::previous_parent_species_slug: core::option::Option<alloc::string::String>
 pub avicull::organizer::BundleUndoEntry::previous_primary_path: std::path::PathBuf
 pub avicull::organizer::BundleUndoEntry::previous_species_slug: alloc::string::String
 impl core::clone::Clone for avicull::BundleUndoEntry
@@ -3033,7 +3039,10 @@ pub avicull::rollup_sync::BundleUndoEntry::previous_category: alloc::string::Str
 pub avicull::rollup_sync::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::rollup_sync::BundleUndoEntry::previous_parent_category: core::option::Option<alloc::string::String>
+pub avicull::rollup_sync::BundleUndoEntry::previous_parent_decision: core::option::Option<avicull::BundleDecision>
 pub avicull::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::previous_parent_species_slug: core::option::Option<alloc::string::String>
 pub avicull::rollup_sync::BundleUndoEntry::previous_primary_path: std::path::PathBuf
 pub avicull::rollup_sync::BundleUndoEntry::previous_species_slug: alloc::string::String
 impl core::clone::Clone for avicull::BundleUndoEntry
@@ -4658,7 +4667,10 @@ pub avicull::BundleUndoEntry::previous_category: alloc::string::String
 pub avicull::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::BundleUndoEntry::previous_parent_category: core::option::Option<alloc::string::String>
+pub avicull::BundleUndoEntry::previous_parent_decision: core::option::Option<avicull::BundleDecision>
 pub avicull::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::previous_parent_species_slug: core::option::Option<alloc::string::String>
 pub avicull::BundleUndoEntry::previous_primary_path: std::path::PathBuf
 pub avicull::BundleUndoEntry::previous_species_slug: alloc::string::String
 impl core::clone::Clone for avicull::BundleUndoEntry

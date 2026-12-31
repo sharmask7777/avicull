@@ -295,6 +295,85 @@ impl ManifestDb {
         Ok(ops)
     }
 
+    /// Restores the complete `hardlink_operations` journal for a bundle to a previously captured snapshot.
+    ///
+    /// Used to roll back disk/operation mutations after a failed edit while preserving original
+    /// `op_id`, status, and timestamp values.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite execution fails while restoring the journal.
+    pub(crate) fn restore_bundle_operations(
+        &self,
+        bundle_id: &str,
+        previous: &[HardlinkOperation],
+    ) -> Result<()> {
+        let conn = self.lock_conn()?;
+        conn.execute_batch("SAVEPOINT restore_bundle_ops_sp;")?;
+        let res = (|| -> Result<()> {
+            conn.execute(
+                "DELETE FROM hardlink_operations WHERE bundle_id = ?1",
+                params![bundle_id],
+            )?;
+            for op in previous {
+                let op_type = if op.operation_type.is_empty() {
+                    "hardlink"
+                } else {
+                    op.operation_type.as_str()
+                };
+                if let Some(op_id) = op.op_id {
+                    conn.execute(
+                        "INSERT INTO hardlink_operations (op_id, run_id, bundle_id, source_path, dest_path, source_inode, status, operation_type, executed_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            op_id,
+                            op.run_id,
+                            op.bundle_id,
+                            op.source_path.to_string_lossy().to_string(),
+                            op.dest_path.to_string_lossy().to_string(),
+                            op.source_inode as i64,
+                            op.status,
+                            op_type,
+                            op.executed_at,
+                        ],
+                    )?;
+                } else {
+                    conn.execute(
+                        "INSERT INTO hardlink_operations (run_id, bundle_id, source_path, dest_path, source_inode, status, operation_type, executed_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![
+                            op.run_id,
+                            op.bundle_id,
+                            op.source_path.to_string_lossy().to_string(),
+                            op.dest_path.to_string_lossy().to_string(),
+                            op.source_inode as i64,
+                            op.status,
+                            op_type,
+                            op.executed_at,
+                        ],
+                    )?;
+                }
+            }
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT restore_bundle_ops_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                if let Err(rb_err) =
+                    conn.execute_batch("ROLLBACK TO SAVEPOINT restore_bundle_ops_sp;")
+                {
+                    return Err(e.context(format!(
+                        "Failed to roll back operation journal restore: {rb_err}"
+                    )));
+                }
+                conn.execute_batch("RELEASE SAVEPOINT restore_bundle_ops_sp;")?;
+                Err(e)
+            }
+        }
+    }
+
     /// Queries all active (`linked` or `renamed`) operations grouped by `bundle_id`, ordered by `op_id ASC`.
     ///
     /// # Errors
