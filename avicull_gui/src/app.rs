@@ -16,7 +16,6 @@ use avicull::catalog::service::{CatalogSnapshot, HtmlSyncCoordinator};
 use avicull::cli_descriptors::{all_command_descriptors, CommandDescriptor, CommandId};
 use avicull::cli_runtime::{render_models_status, render_report, run_command_with_progress};
 use avicull::db::ManifestDb;
-use avicull::update::check_latest_release_readonly;
 use avicull::help::HelpTopic;
 use avicull::location::gazetteer::GazetteerEngine;
 use avicull::location::resolver::{resolve_from_override, ResolvedLocation};
@@ -32,6 +31,7 @@ use avicull::types::{
     AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode, OrganizeConfig,
     ProgressEvent, ProgressSink, RenderCatalogConfig, ReviewState, RoutingTier,
 };
+use avicull::update::check_latest_release_readonly;
 use gpui::{
     div, prelude::*, px, rgba, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     PathPromptOptions, SharedString, Window, WindowAppearance,
@@ -1429,7 +1429,8 @@ impl AvicullApp {
             .or_else(|| self.active_archive.clone());
 
         if cmd_id == CommandId::Update {
-            let (tx, rx) = mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
+            let (tx, rx) =
+                mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
             std::thread::spawn(move || {
                 let res = check_latest_release_readonly(env!("CARGO_PKG_VERSION"))
                     .map_err(|e| e.to_string());

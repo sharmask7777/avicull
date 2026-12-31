@@ -116,7 +116,8 @@ where
         if done {
             return;
         }
-        vcx.background_executor.advance_clock(Duration::from_millis(20));
+        vcx.background_executor
+            .advance_clock(Duration::from_millis(20));
         std::thread::sleep(Duration::from_millis(15));
     }
     vcx.run_until_parked();
@@ -426,4 +427,36 @@ fn test_update_check_never_calls_self_replace(cx: &mut TestAppContext) {
     let mut state = ActionSheetState::new(&desc, None, None);
     state.set_report_sort(ReportSortColumn::Count);
     assert!(state.report_sort_asc);
+}
+
+#[test]
+fn test_malformed_numeric_fields_return_validation_error() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("input".to_string(), "/tmp/trip".to_string());
+    values.insert("min_confidence".to_string(), "not-a-float".to_string());
+    let err = build_cli_command(CommandId::Organize, &values)
+        .expect_err("malformed min_confidence should fail");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("min_confidence") && msg.contains("not-a-float"),
+        "unexpected error message: {msg}"
+    );
+
+    values.remove("min_confidence");
+    values.insert("threads".to_string(), "abc".to_string());
+    let err =
+        build_cli_command(CommandId::Organize, &values).expect_err("malformed threads should fail");
+    assert!(err.to_string().contains("threads") && err.to_string().contains("abc"));
+
+    values.remove("threads");
+    values.insert("burst_window_ms".to_string(), "1.5".to_string());
+    let err = build_cli_command(CommandId::Organize, &values)
+        .expect_err("malformed burst_window_ms should fail");
+    assert!(err.to_string().contains("burst_window_ms") && err.to_string().contains("1.5"));
+
+    values.remove("burst_window_ms");
+    values.insert("default_lat".to_string(), "north".to_string());
+    let err =
+        build_cli_command(CommandId::Scan, &values).expect_err("malformed default_lat should fail");
+    assert!(err.to_string().contains("default_lat") && err.to_string().contains("north"));
 }

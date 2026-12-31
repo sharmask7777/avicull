@@ -81,7 +81,10 @@ pub const fn command_mutates_archive(id: CommandId) -> bool {
 
 /// Maps a command descriptor and its current form values to a plain-English safety badge label.
 #[must_use]
-pub fn safety_badge_label(desc: &CommandDescriptor, values: &BTreeMap<String, String>) -> &'static str {
+pub fn safety_badge_label(
+    desc: &CommandDescriptor,
+    values: &BTreeMap<String, String>,
+) -> &'static str {
     if desc.id == CommandId::Update {
         return "Network";
     }
@@ -316,7 +319,11 @@ impl ActionSheetState {
             self.report_sort_col = column;
             self.report_sort_asc = matches!(column, ReportSortColumn::Species);
         }
-        sort_report_rows(&mut self.report_rows, self.report_sort_col, self.report_sort_asc);
+        sort_report_rows(
+            &mut self.report_rows,
+            self.report_sort_col,
+            self.report_sort_asc,
+        );
     }
 
     /// Handles keyboard input while a text field in the sheet is focused.
@@ -423,26 +430,42 @@ fn parse_string(values: &BTreeMap<String, String>, key: &str) -> Option<String> 
         .map(str::to_string)
 }
 
-fn parse_f32(values: &BTreeMap<String, String>, key: &str, default: f32) -> f32 {
-    values
-        .get(key)
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .unwrap_or(default)
+fn parse_f32(values: &BTreeMap<String, String>, key: &str, default: f32) -> Result<f32> {
+    match values.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        None => Ok(default),
+        Some(raw) => raw
+            .parse::<f32>()
+            .map_err(|_| anyhow!("Invalid number for '{key}': '{raw}'")),
+    }
 }
 
-fn parse_f64(values: &BTreeMap<String, String>, key: &str) -> Option<f64> {
-    values.get(key).and_then(|v| v.trim().parse::<f64>().ok())
+fn parse_f64(values: &BTreeMap<String, String>, key: &str) -> Result<Option<f64>> {
+    match values.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<f64>()
+            .map(Some)
+            .map_err(|_| anyhow!("Invalid number for '{key}': '{raw}'")),
+    }
 }
 
-fn parse_i64(values: &BTreeMap<String, String>, key: &str, default: i64) -> i64 {
-    values
-        .get(key)
-        .and_then(|v| v.trim().parse::<i64>().ok())
-        .unwrap_or(default)
+fn parse_i64(values: &BTreeMap<String, String>, key: &str, default: i64) -> Result<i64> {
+    match values.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        None => Ok(default),
+        Some(raw) => raw
+            .parse::<i64>()
+            .map_err(|_| anyhow!("Invalid integer for '{key}': '{raw}'")),
+    }
 }
 
-fn parse_usize(values: &BTreeMap<String, String>, key: &str) -> Option<usize> {
-    values.get(key).and_then(|v| v.trim().parse::<usize>().ok())
+fn parse_usize(values: &BTreeMap<String, String>, key: &str) -> Result<Option<usize>> {
+    match values.get(key).map(|v| v.trim()).filter(|v| !v.is_empty()) {
+        None => Ok(None),
+        Some(raw) => raw
+            .parse::<usize>()
+            .map(Some)
+            .map_err(|_| anyhow!("Invalid non-negative integer for '{key}': '{raw}'")),
+    }
 }
 
 fn parse_org_mode(values: &BTreeMap<String, String>) -> Option<OrganizationMode> {
@@ -470,20 +493,20 @@ fn build_archive_io(values: &BTreeMap<String, String>) -> ArchiveIoArgs {
     }
 }
 
-fn build_shared_options(values: &BTreeMap<String, String>) -> SharedOrganizeOptions {
-    SharedOrganizeOptions {
+fn build_shared_options(values: &BTreeMap<String, String>) -> Result<SharedOrganizeOptions> {
+    Ok(SharedOrganizeOptions {
         reclassify_mode: parse_reclassify_mode(values),
-        min_confidence: parse_f32(values, "min_confidence", 0.65),
-        min_detect: parse_f32(values, "min_detect", 0.25),
+        min_confidence: parse_f32(values, "min_confidence", 0.65)?,
+        min_detect: parse_f32(values, "min_detect", 0.25)?,
         locations_file: parse_path(values, "locations_file"),
-        default_lat: parse_f64(values, "default_lat"),
-        default_lon: parse_f64(values, "default_lon"),
+        default_lat: parse_f64(values, "default_lat")?,
+        default_lon: parse_f64(values, "default_lon")?,
         models_dir: parse_path(values, "models_dir"),
-        threads: parse_usize(values, "threads"),
+        threads: parse_usize(values, "threads")?,
         no_prompt: parse_bool(values, "no_prompt"),
         verbose: parse_bool(values, "verbose"),
         update_region_cache: parse_bool(values, "update_region_cache"),
-    }
+    })
 }
 
 /// Builds a typed [`Commands`] invocation directly from `avicull::cli` structs without `clap`.
@@ -492,7 +515,7 @@ fn build_shared_options(values: &BTreeMap<String, String>) -> SharedOrganizeOpti
 /// app can never trigger self-replacement.
 ///
 /// # Errors
-/// Returns an error when a required path or text field is missing.
+/// Returns an error when a required path or text field is missing, or when a numeric field fails to parse.
 pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Result<Commands> {
     let cmd = match id {
         CommandId::Scan => Commands::Scan(ScanArgs {
@@ -500,8 +523,8 @@ pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Re
                 .ok_or_else(|| anyhow!("Scan requires an --input directory"))?,
             output: parse_path(values, "output"),
             locations_file: parse_path(values, "locations_file"),
-            default_lat: parse_f64(values, "default_lat"),
-            default_lon: parse_f64(values, "default_lon"),
+            default_lat: parse_f64(values, "default_lat")?,
+            default_lon: parse_f64(values, "default_lon")?,
             verbose: parse_bool(values, "verbose"),
         }),
         CommandId::Organize => Commands::Organize(OrganizeArgs {
@@ -512,15 +535,15 @@ pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Re
             force: parse_bool(values, "force"),
             reclassify: parse_bool(values, "reclassify"),
             view_only: parse_bool(values, "view_only"),
-            burst_window_ms: parse_i64(values, "burst_window_ms", 3000),
+            burst_window_ms: parse_i64(values, "burst_window_ms", 3000)?,
             confidence_mode: parse_string(values, "confidence_mode")
                 .unwrap_or_else(|| "burst-consensus".to_string()),
             mode: parse_org_mode(values).unwrap_or(OrganizationMode::InPlace),
-            geo_prior_weight: parse_f32(values, "geo_prior_weight", 1.0),
+            geo_prior_weight: parse_f32(values, "geo_prior_weight", 1.0)?,
             location: parse_string(values, "location"),
             max_cache_size: parse_string(values, "max_cache_size")
                 .unwrap_or_else(|| "5GB".to_string()),
-            shared: build_shared_options(values),
+            shared: build_shared_options(values)?,
         }),
         CommandId::OrganizeAll => Commands::OrganizeAll(OrganizeAllArgs {
             input: parse_path(values, "input").unwrap_or_else(|| PathBuf::from(".")),
@@ -529,19 +552,19 @@ pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Re
             mode: parse_org_mode(values).unwrap_or(OrganizationMode::InPlace),
             force: parse_bool(values, "force"),
             view_only: parse_bool(values, "view_only"),
-            shared: build_shared_options(values),
+            shared: build_shared_options(values)?,
         }),
         CommandId::Reclassify => Commands::Reclassify(ReclassifyArgs {
             input: parse_path(values, "input").unwrap_or_else(|| PathBuf::from(".")),
             output: parse_path(values, "output"),
-            burst_window_ms: parse_i64(values, "burst_window_ms", 3000),
+            burst_window_ms: parse_i64(values, "burst_window_ms", 3000)?,
             confidence_mode: parse_string(values, "confidence_mode")
                 .unwrap_or_else(|| "burst-consensus".to_string()),
             mode: parse_org_mode(values),
             db: parse_path(values, "db"),
-            geo_prior_weight: parse_f32(values, "geo_prior_weight", 1.0),
+            geo_prior_weight: parse_f32(values, "geo_prior_weight", 1.0)?,
             location: parse_string(values, "location"),
-            shared: build_shared_options(values),
+            shared: build_shared_options(values)?,
         }),
         CommandId::RenderCatalog => Commands::RenderCatalog(RenderCatalogArgs {
             input: parse_path(values, "input").unwrap_or_else(|| PathBuf::from(".")),
@@ -570,7 +593,7 @@ pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Re
         }),
         CommandId::Relink => Commands::Relink(RelinkArgs {
             io: build_archive_io(values),
-            min_confidence: parse_f32(values, "min_confidence", 0.65),
+            min_confidence: parse_f32(values, "min_confidence", 0.65)?,
             run_id: parse_string(values, "run_id"),
             verbose: parse_bool(values, "verbose"),
         }),
@@ -812,9 +835,10 @@ pub fn render_action_sheet(
                         .when(sheet.command_id == CommandId::Update, |el| {
                             el.child(render_update_panel(sheet, palette, cx))
                         })
-                        .when(sheet.command_id == CommandId::Report && !sheet.report_rows.is_empty(), |el| {
-                            el.child(render_report_panel(sheet, palette, cx))
-                        })
+                        .when(
+                            sheet.command_id == CommandId::Report && !sheet.report_rows.is_empty(),
+                            |el| el.child(render_report_panel(sheet, palette, cx)),
+                        )
                         .children(
                             common_fields
                                 .into_iter()
@@ -823,7 +847,9 @@ pub fn render_action_sheet(
                                         && f.key != "reclassify_mode"
                                         && !(matches!(
                                             sheet.command_id,
-                                            CommandId::Relink | CommandId::Clean | CommandId::Report
+                                            CommandId::Relink
+                                                | CommandId::Clean
+                                                | CommandId::Report
                                         ) && f.key == "run_id"
                                             && !sheet.run_options.is_empty())
                                 })
@@ -959,10 +985,7 @@ fn render_mode_cards(
     palette: &ThemePalette,
     cx: &mut Context<AvicullApp>,
 ) -> impl IntoElement {
-    let active = sheet
-        .values
-        .get("mode")
-        .map_or("in-place", String::as_str);
+    let active = sheet.values.get("mode").map_or("in-place", String::as_str);
     let cards = [
         ("in-place", "In-Place", "Read-only source photos"),
         ("in-place-rename", "In-Place Rename", "Journaled renames"),
@@ -1346,7 +1369,15 @@ fn render_report_panel(
     palette: &ThemePalette,
     cx: &mut Context<AvicullApp>,
 ) -> impl IntoElement {
-    let raw = sheet.report_raw_preview.clone().unwrap_or_default();
+    let raw_copy = sheet.report_raw_preview.clone().unwrap_or_default();
+    let raw_save = raw_copy.clone();
+    let raw_preview = sheet.report_raw_preview.clone();
+    let ext = match sheet.values.get("format").map(String::as_str) {
+        Some("csv") => "csv",
+        Some("table") => "txt",
+        _ => "json",
+    };
+    let suggested = format!("avicull_report.{ext}");
     div()
         .flex()
         .flex_col()
@@ -1399,15 +1430,66 @@ fn render_report_panel(
                             }),
                         )),
                 )
-                .child(action_button(
-                    "report-copy-btn",
-                    "Copy Output",
-                    palette,
-                    false,
-                    cx.listener(move |_this, _ev, _window, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
-                    }),
-                )),
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap_2()
+                        .child(action_button(
+                            "report-copy-btn",
+                            "Copy Output",
+                            palette,
+                            false,
+                            cx.listener(move |_this, _ev, _window, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(raw_copy.clone()));
+                            }),
+                        ))
+                        .child(action_button(
+                            "report-save-btn",
+                            "Save…",
+                            palette,
+                            false,
+                            cx.listener(move |this, _ev, _window, cx| {
+                                let start_dir = this
+                                    .active_archive
+                                    .clone()
+                                    .unwrap_or_else(|| PathBuf::from("."));
+                                let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
+                                let content = raw_save.clone();
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(Ok(Some(dest))) = rx.await {
+                                        let write_res = avicull::types::write_file_atomically(
+                                            &dest,
+                                            content.as_bytes(),
+                                        )
+                                        .map_err(|e| e.to_string());
+                                        let _ = this.update(cx, |app, cx| {
+                                            if let Some(s) = app.action_sheet.as_mut() {
+                                                match write_res {
+                                                    Ok(()) => {
+                                                        let msg = format!(
+                                                            "Saved report to '{}'",
+                                                            dest.display()
+                                                        );
+                                                        s.push_log(msg.clone());
+                                                        s.last_result = Some(Ok(msg));
+                                                    }
+                                                    Err(err) => {
+                                                        let msg =
+                                                            format!("Failed to save report: {err}");
+                                                        s.push_log(msg.clone());
+                                                        s.last_result = Some(Err(msg));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }),
+                        )),
+                ),
         )
         .child(
             div()
@@ -1430,6 +1512,23 @@ fn render_report_panel(
                         .child(format!("{}  |  {:.2}", row.count, row.mean_confidence))
                 })),
         )
+        .when_some(raw_preview.filter(|s| !s.is_empty()), |el, text| {
+            el.child(
+                div()
+                    .id("report-raw-preview")
+                    .max_h(px(160.0))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded_md()
+                    .bg(palette.surface_sidebar)
+                    .border_1()
+                    .border_color(palette.border)
+                    .font_family("Menlo")
+                    .text_xs()
+                    .text_color(palette.text_secondary)
+                    .child(text),
+            )
+        })
 }
 
 fn render_field_row(
@@ -1627,7 +1726,9 @@ fn render_progress_and_logs(sheet: &ActionSheetState, palette: &ThemePalette) ->
                     .text_xs()
                     .text_color(palette.text_primary)
                     .child(match prog.total {
-                        Some(t) => format!("[{}] {}/{} — {}", prog.stage, prog.current, t, prog.message),
+                        Some(t) => {
+                            format!("[{}] {}/{} — {}", prog.stage, prog.current, t, prog.message)
+                        }
                         None => format!("[{}] {}", prog.stage, prog.message),
                     }),
             )
