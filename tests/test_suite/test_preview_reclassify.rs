@@ -390,3 +390,178 @@ fn test_preview_reclassify_preserves_human_reviewed_and_flags_missing_embedding(
     let after = snapshot_db(&db);
     assert_eq!(before, after, "preview_reclassify must not mutate DB");
 }
+
+#[test]
+fn test_reclassify_apply_preserves_missing_and_zero_embeddings_like_preview() {
+    let temp = tempdir().expect("create tempdir");
+    let trip_dir = temp.path().join("Ranthambore");
+    fs::create_dir_all(&trip_dir).expect("create trip dir");
+    let models_dir = make_models_dir_with_in_rj_cache(temp.path());
+
+    let db_path = trip_dir
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().expect("parent")).expect("create catalog dir");
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+    db.record_run("run_init", &trip_dir, &trip_dir, false, "{}")
+        .expect("record run");
+
+    let b_missing = make_bundle(&trip_dir, "b_missing", "DSC_0020", Some("DSC_0020.JPG"));
+    let d_missing = make_saiga_vs_chinkara_decision("b_missing", ReviewState::None, false);
+
+    let b_zero = make_bundle(&trip_dir, "b_zero", "DSC_0021", Some("DSC_0021.JPG"));
+    let d_zero = make_saiga_vs_chinkara_decision("b_zero", ReviewState::None, false);
+
+    let b_valid = make_bundle(&trip_dir, "b_valid", "DSC_0022", Some("DSC_0022.JPG"));
+    let d_valid = make_saiga_vs_chinkara_decision("b_valid", ReviewState::None, false);
+
+    db.record_bundles(
+        "run_init",
+        &[d_missing, d_zero.clone(), d_valid.clone()],
+        &[b_missing, b_zero, b_valid],
+    )
+    .expect("record bundles");
+
+    let zero_blob = vec![0u8; 2048];
+    let valid_emb = valid_embedding();
+    db.insert_bundle_decision(&d_zero, &AssetCategory::Mammalia, None)
+        .expect("insert zero-embedding decision row");
+    db.raw_conn()
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE bundle_decisions SET visual_embedding = ?1 WHERE bundle_id = 'b_zero'",
+            [zero_blob.as_slice()],
+        )
+        .expect("seed raw 2048-byte all-zero embedding blob");
+    db.insert_bundle_decision(&d_valid, &AssetCategory::Mammalia, Some(&valid_emb))
+        .expect("insert valid embedding");
+
+    let cfg = OrganizeConfig {
+        input: trip_dir.clone(),
+        dry_run: false,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.65,
+        models_dir: Some(models_dir),
+        no_prompt: true,
+        ..Default::default()
+    };
+
+    let preview = preview_reclassify(&db, &trip_dir, &cfg).expect("preview must succeed");
+    assert!(
+        !preview
+            .iter()
+            .find(|r| r.bundle_id == "b_missing")
+            .unwrap()
+            .changed
+    );
+    assert!(
+        preview
+            .iter()
+            .find(|r| r.bundle_id == "b_missing")
+            .unwrap()
+            .missing_embedding
+    );
+    assert!(
+        !preview
+            .iter()
+            .find(|r| r.bundle_id == "b_zero")
+            .unwrap()
+            .changed
+    );
+    assert!(
+        preview
+            .iter()
+            .find(|r| r.bundle_id == "b_zero")
+            .unwrap()
+            .missing_embedding
+    );
+    assert!(
+        preview
+            .iter()
+            .find(|r| r.bundle_id == "b_valid")
+            .unwrap()
+            .changed
+    );
+
+    reclassify_from_cached_embeddings(&db, &trip_dir, &cfg).expect("apply must succeed");
+
+    let bundles = db.get_all_bundles(None).expect("load bundles");
+    let by_id: std::collections::HashMap<_, _> = bundles
+        .into_iter()
+        .map(|(d, _)| (d.bundle_id.clone(), d))
+        .collect();
+    assert_eq!(by_id["b_missing"].assigned_species_slug(), "Saiga_Antelope");
+    assert_eq!(by_id["b_zero"].assigned_species_slug(), "Saiga_Antelope");
+    assert_eq!(by_id["b_valid"].assigned_species_slug(), "Chinkara");
+
+    let zero_blob_len: Option<usize> = db
+        .raw_conn()
+        .lock()
+        .expect("lock")
+        .query_row(
+            "SELECT LENGTH(visual_embedding) FROM bundle_decisions WHERE bundle_id = 'b_zero'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query zero embedding length");
+    assert_eq!(
+        zero_blob_len,
+        Some(2048),
+        "apply must preserve existing all-zero embedding blob rather than clearing it to NULL"
+    );
+}
+
+#[test]
+fn test_preview_reclassify_propagates_corrupt_embedding_error() {
+    let temp = tempdir().expect("create tempdir");
+    let trip_dir = temp.path().join("Ranthambore");
+    fs::create_dir_all(&trip_dir).expect("create trip dir");
+    let models_dir = make_models_dir_with_in_rj_cache(temp.path());
+
+    let db_path = trip_dir
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().expect("parent")).expect("create catalog dir");
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+    db.record_run("run_init", &trip_dir, &trip_dir, false, "{}")
+        .expect("record run");
+
+    let bundle = make_bundle(&trip_dir, "b_corrupt", "DSC_0030", Some("DSC_0030.JPG"));
+    let dec = make_saiga_vs_chinkara_decision("b_corrupt", ReviewState::None, false);
+    db.record_bundles(
+        "run_init",
+        std::slice::from_ref(&dec),
+        std::slice::from_ref(&bundle),
+    )
+    .expect("record bundle");
+    let emb = valid_embedding();
+    db.insert_bundle_decision(&dec, &AssetCategory::Mammalia, Some(&emb))
+        .expect("insert decision");
+
+    db.raw_conn()
+        .lock()
+        .expect("lock")
+        .execute(
+            "UPDATE bundle_decisions SET visual_embedding = X'01020304' WHERE bundle_id = 'b_corrupt'",
+            [],
+        )
+        .expect("corrupt embedding blob");
+
+    let cfg = OrganizeConfig {
+        input: trip_dir.clone(),
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        models_dir: Some(models_dir),
+        no_prompt: true,
+        ..Default::default()
+    };
+
+    let err = preview_reclassify(&db, &trip_dir, &cfg)
+        .expect_err("corrupt embedding blob must surface an error");
+    assert!(
+        err.to_string().contains("b_corrupt"),
+        "error should identify bundle id, got: {err}"
+    );
+}

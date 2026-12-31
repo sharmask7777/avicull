@@ -1827,59 +1827,84 @@ pub fn run_organize_with_options<'a>(
 
 /// Reads persisted 512-d visual embeddings from `bundle_decisions` without
 /// running schema migrations or writing to SQLite.
-fn load_embedding_map_readonly(db: &ManifestDb) -> std::collections::HashMap<String, Vec<f32>> {
-    let mut map = std::collections::HashMap::new();
-    let Ok(conn) = db.raw_conn().lock() else {
-        return map;
-    };
-    let has_table = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bundle_decisions'",
-            [],
-            |_| Ok(()),
-        )
-        .is_ok();
-    if !has_table {
-        return map;
-    }
-    let has_col = conn
-        .prepare("PRAGMA table_info(bundle_decisions)")
-        .and_then(|mut stmt| {
-            let mut rows = stmt.query([])?;
-            while let Some(row) = rows.next()? {
-                let name: String = row.get(1)?;
-                if name == "visual_embedding" {
-                    return Ok(true);
-                }
-            }
-            Ok(false)
-        })
-        .unwrap_or(false);
-    if !has_col {
-        return map;
-    }
-    if let Ok(mut stmt) = conn.prepare(
-        "SELECT bundle_id, visual_embedding FROM bundle_decisions WHERE visual_embedding IS NOT NULL",
+///
+/// Returns an empty map only when the `bundle_decisions` table or its
+/// `visual_embedding` column does not yet exist. Lock poisoning, SQLite query
+/// errors, and invalid embedding blob lengths are propagated as errors.
+fn load_embedding_map_readonly(
+    db: &ManifestDb,
+) -> Result<std::collections::HashMap<String, Vec<f32>>> {
+    let conn = db
+        .raw_conn()
+        .lock()
+        .map_err(|e| anyhow!("Failed to lock manifest database: {e}"))?;
+
+    let has_table = match conn.query_row(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='bundle_decisions'",
+        [],
+        |_| Ok(()),
     ) {
-        if let Ok(rows) = stmt.query_map([], |row| {
+        Ok(()) => true,
+        Err(rusqlite::Error::QueryReturnedNoRows) => false,
+        Err(e) => return Err(anyhow!("Failed to inspect SQLite schema: {e}")),
+    };
+    if !has_table {
+        return Ok(std::collections::HashMap::new());
+    }
+
+    let has_col = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(bundle_decisions)")
+            .context("Failed to inspect bundle_decisions columns")?;
+        let mut rows = stmt
+            .query([])
+            .context("Failed to query bundle_decisions columns")?;
+        let mut found = false;
+        while let Some(row) = rows
+            .next()
+            .context("Failed to read bundle_decisions column metadata")?
+        {
+            let name: String = row.get(1).context("Failed to read column name")?;
+            if name == "visual_embedding" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_col {
+        return Ok(std::collections::HashMap::new());
+    }
+
+    let mut stmt = conn
+        .prepare(
+            "SELECT bundle_id, visual_embedding FROM bundle_decisions WHERE visual_embedding IS NOT NULL",
+        )
+        .context("Failed to prepare bundle_decisions embedding query")?;
+    let rows = stmt
+        .query_map([], |row| {
             let id: String = row.get(0)?;
             let blob: Vec<u8> = row.get(1)?;
             Ok((id, blob))
-        }) {
-            for (id, blob) in rows.flatten() {
-                if let Ok(emb) = crate::db::deserialize_embedding_512(&blob) {
-                    map.insert(id, emb);
-                }
-            }
-        }
+        })
+        .context("Failed to query bundle_decisions embeddings")?;
+
+    let mut map = std::collections::HashMap::new();
+    for row_res in rows {
+        let (id, blob) = row_res.context("Failed to read visual_embedding row")?;
+        let emb = crate::db::deserialize_embedding_512(&blob)
+            .with_context(|| format!("Invalid 512-d visual embedding for bundle '{id}'"))?;
+        map.insert(id, emb);
     }
-    map
+    Ok(map)
 }
 
 /// Pure scoring helper shared by [`reclassify_from_cached_embeddings`] and
-/// [`preview_reclassify`]. Re-ranks stored predictions under `checklists`,
-/// re-runs burst consensus smoothing, and restores human-reviewed decisions
-/// verbatim via [`BundleDecision::is_human_reviewed`].
+/// [`preview_reclassify`]. Re-ranks stored predictions under `checklists` and
+/// re-runs burst consensus smoothing only for scoreable bundles (not
+/// human-reviewed via [`BundleDecision::is_human_reviewed`] and backed by a
+/// valid non-zero 512-d embedding). All other decisions are preserved verbatim
+/// so preview and apply never diverge.
 pub(crate) fn score_cached_reclassify(
     existing_records: &[(crate::types::BundleDecision, AssetBundle)],
     embedding_map: &std::collections::HashMap<String, Vec<f32>>,
@@ -1889,8 +1914,14 @@ pub(crate) fn score_cached_reclassify(
     conf_mode: ConfidenceMode,
     min_confidence: f32,
 ) -> Vec<crate::types::BundleDecision> {
-    let mut classified_items = Vec::with_capacity(existing_records.len());
+    let mut classified_items = Vec::new();
     for (dec, bundle) in existing_records {
+        let has_valid_emb = embedding_map
+            .get(&bundle.bundle_id)
+            .is_some_and(|e| super::reclassify::has_valid_embedding(e));
+        if dec.is_human_reviewed() || !has_valid_emb {
+            continue;
+        }
         let mut reranked = dec.top_predictions.clone();
         apply_refreshed_prior_to_predictions(&mut reranked, bundle, checklists, geo_prior_weight);
         reranked.sort_by(|a, b| {
@@ -1919,27 +1950,27 @@ pub(crate) fn score_cached_reclassify(
         });
     }
 
-    let mut updated_decisions = smooth_burst_consensus(
-        &classified_items,
-        burst_window_ms,
-        0.80,
-        conf_mode,
-        min_confidence,
-    );
+    let rescored_by_id: std::collections::HashMap<String, crate::types::BundleDecision> =
+        smooth_burst_consensus(
+            &classified_items,
+            burst_window_ms,
+            0.80,
+            conf_mode,
+            min_confidence,
+        )
+        .into_iter()
+        .map(|d| (d.bundle_id.clone(), d))
+        .collect();
 
-    let human_reviewed_by_id: std::collections::HashMap<&str, &crate::types::BundleDecision> =
-        existing_records
-            .iter()
-            .filter(|(dec, _)| dec.is_human_reviewed())
-            .map(|(dec, _)| (dec.bundle_id.as_str(), dec))
-            .collect();
-    for decision in &mut updated_decisions {
-        if let Some(existing_dec) = human_reviewed_by_id.get(decision.bundle_id.as_str()) {
-            *decision = super::reclassify::restore_human_reviewed_decision(existing_dec);
-        }
-    }
-
-    updated_decisions
+    existing_records
+        .iter()
+        .map(|(existing_dec, _)| {
+            rescored_by_id
+                .get(existing_dec.bundle_id.as_str())
+                .cloned()
+                .unwrap_or_else(|| super::reclassify::restore_human_reviewed_decision(existing_dec))
+        })
+        .collect()
 }
 
 /// Computes a non-mutating reclassification preview against cached SQLite
@@ -1960,7 +1991,8 @@ pub(crate) fn score_cached_reclassify(
 /// Deterministic list of [`super::reclassify::ReclassifyDiffRow`] sorted by `bundle_id`.
 ///
 /// # Errors
-/// Returns an error if reading bundles from SQLite fails or `confidence_mode` is invalid.
+/// Returns an error if reading bundles or embeddings from SQLite fails, an
+/// embedding blob is malformed, or `confidence_mode` is invalid.
 pub fn preview_reclassify<'a>(
     db: &ManifestDb,
     _operating_root: &Path,
@@ -1980,7 +2012,7 @@ pub fn preview_reclassify<'a>(
     readonly_args.update_region_cache = false;
     readonly_args.no_prompt = true;
     let checklists = fast_prior_checklists(models_dir.as_deref(), &readonly_args);
-    let embedding_map = load_embedding_map_readonly(db);
+    let embedding_map = load_embedding_map_readonly(db)?;
 
     let proposed_decisions = score_cached_reclassify(
         &existing_records,
@@ -2009,8 +2041,8 @@ pub fn preview_reclassify<'a>(
 /// * `args` - Organize arguments containing thresholds (`min_confidence`), burst window, and mode.
 ///
 /// # Errors
-/// Returns an error if reading from SQLite fails, burst consensus smoothing fails, or
-/// writing updated decisions or HTML catalog fails.
+/// Returns an error if reading from SQLite fails, an embedding blob is malformed,
+/// burst consensus smoothing fails, or writing updated decisions or HTML catalog fails.
 pub fn reclassify_from_cached_embeddings(
     db: &ManifestDb,
     operating_root: &Path,
@@ -2045,7 +2077,7 @@ pub fn reclassify_from_cached_embeddings(
         );
     }
 
-    let embedding_map = load_embedding_map_readonly(db);
+    let embedding_map = load_embedding_map_readonly(db)?;
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
     let updated_decisions = score_cached_reclassify(
         &existing_records,
@@ -2058,8 +2090,24 @@ pub fn reclassify_from_cached_embeddings(
     );
 
     if !args.dry_run {
-        // Persist updated decisions in SQLite
+        let preserved_ids: std::collections::HashSet<&str> = existing_records
+            .iter()
+            .filter(|(dec, bundle)| {
+                dec.is_human_reviewed()
+                    || !embedding_map
+                        .get(&bundle.bundle_id)
+                        .is_some_and(|e| super::reclassify::has_valid_embedding(e))
+            })
+            .map(|(dec, _)| dec.bundle_id.as_str())
+            .collect();
+
+        // Persist updated decisions only for scoreable bundles so preserved
+        // human-reviewed decisions and missing/all-zero embeddings are never
+        // overwritten or cleared to NULL.
         for decision in &updated_decisions {
+            if preserved_ids.contains(decision.bundle_id.as_str()) {
+                continue;
+            }
             let emb = embedding_map
                 .get(decision.bundle_id.as_str())
                 .filter(|e| super::reclassify::has_valid_embedding(e))
