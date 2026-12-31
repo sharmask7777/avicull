@@ -113,9 +113,9 @@ fn test_stale_viewport_generation_cancels_before_decode() {
         1,
     );
 
-    // Bump generation before the queued job runs.
+    // Bump generation before the queued job runs; it must be pruned immediately.
     cache.set_viewport_generation(2);
-    assert!(cache.process_next_job());
+    assert!(!cache.process_next_job());
 
     let stats = cache.stats();
     assert_eq!(stats.cancelled_count, 1);
@@ -133,6 +133,60 @@ fn test_stale_viewport_generation_cancels_before_decode() {
     );
     assert_eq!(cache.stats().cancelled_count, 2);
     assert!(!cache.process_next_job());
+}
+
+#[test]
+fn test_set_viewport_generation_prunes_stale_jobs_and_keeps_current() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previews_dir = tmp.path().join("avicull_catalog_files").join("previews");
+    std::fs::create_dir_all(&previews_dir).expect("mkdir previews");
+    let png_path = previews_dir.join("IMG_PRUNE.png");
+    write_tiny_png(&png_path, 6, 4);
+
+    let cache = TextureCache::with_budget_and_workers(DEFAULT_GRID_BUDGET_BYTES, 0);
+    cache.set_viewport_generation(1);
+    cache.request(
+        "stale-a".to_string(),
+        make_catalog_row("stale-a", png_path.clone()),
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    cache.request(
+        "stale-b".to_string(),
+        make_catalog_row("stale-b", png_path.clone()),
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    // Request a job at generation 2 (future/current) and re-request "stale-a" at generation 2.
+    cache.request(
+        "current-c".to_string(),
+        make_catalog_row("IMG_PRUNE", png_path.clone()),
+        tmp.path().to_path_buf(),
+        false,
+        2,
+    );
+
+    cache.set_viewport_generation(2);
+    assert_eq!(cache.stats().cancelled_count, 2);
+
+    // Re-requesting a previously stale key at generation 2 must succeed (stale in_flight was cleared).
+    cache.request(
+        "stale-a".to_string(),
+        make_catalog_row("IMG_PRUNE", png_path),
+        tmp.path().to_path_buf(),
+        false,
+        2,
+    );
+
+    assert!(cache.process_next_job());
+    assert!(cache.process_next_job());
+    assert!(!cache.process_next_job());
+    assert_eq!(cache.stats().entry_count, 2);
+    assert!(cache.get("current-c").is_some());
+    assert!(cache.get("stale-a").is_some());
+    assert!(cache.get("stale-b").is_none());
 }
 
 #[test]

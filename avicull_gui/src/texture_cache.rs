@@ -298,11 +298,23 @@ impl TextureCache {
         Self { shared, workers }
     }
 
-    /// Advances or sets the active viewport generation; older queued jobs cancel before decoding.
+    /// Advances or sets the active viewport generation, immediately pruning stale queued jobs.
     pub fn set_viewport_generation(&self, generation: u64) {
+        let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
         self.shared
             .current_generation
             .store(generation, Ordering::Release);
+        let before = queue.pending.len();
+        queue.pending.retain(|job| job.generation >= generation);
+        let pruned = before.saturating_sub(queue.pending.len()) as u64;
+        if pruned > 0 {
+            self.shared
+                .cancelled_count
+                .fetch_add(pruned, Ordering::Relaxed);
+        }
+        queue
+            .in_flight
+            .retain(|_, &mut existing_gen| existing_gen >= generation);
     }
 
     /// Enqueues a preview load/decode request for `key` tagged with viewport `generation`.
@@ -329,6 +341,11 @@ impl TextureCache {
 
         {
             let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            // Re-check under the queue lock so stale jobs cannot race past set_viewport_generation pruning.
+            if self.shared.is_stale(generation) {
+                self.shared.record_cancelled();
+                return;
+            }
             if queue
                 .in_flight
                 .get(&key)
@@ -387,7 +404,11 @@ impl TextureCache {
 
 impl Drop for TextureCache {
     fn drop(&mut self) {
-        self.shared.shutdown.store(true, Ordering::Release);
+        // Hold the queue lock while setting shutdown so workers cannot miss notify_all().
+        {
+            let _queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared.shutdown.store(true, Ordering::Release);
+        }
         self.shared.condvar.notify_all();
         for worker in self.workers.drain(..) {
             let _ = worker.join();
