@@ -1660,10 +1660,23 @@ fi
     return '--mode in-place';
   }
 
-  function renderCatalogRefreshBlock(indent = "", condition = '[ -n "$AVICULL_CMD" ]') {
+  function renderCatalogRefreshBlock(indent = "", condition = '[ -n "$AVICULL_CMD" ]', checkRollupChild = false) {
+    const singleRefresh = `$AVICULL_CMD render-catalog --input "." || echo "[WARN] Failed to refresh catalog.html"`;
+    if (checkRollupChild) {
+      const modeFlag = getOrganizeModeFlag();
+      return [
+        `${indent}if ${condition}; then`,
+        `${indent}  if [ "\${ROLLUP_CHILD_UPDATED:-0}" -eq 1 ]; then`,
+        `${indent}    $AVICULL_CMD organize-all --input "." ${modeFlag} --view-only --no-prompt || echo "[WARN] Failed to refresh rollup catalog.html"`,
+        `${indent}  else`,
+        `${indent}    ${singleRefresh}`,
+        `${indent}  fi`,
+        `${indent}fi`
+      ];
+    }
     return [
       `${indent}if ${condition}; then`,
-      `${indent}  $AVICULL_CMD render-catalog --input "." || echo "[WARN] Failed to refresh catalog.html"`,
+      `${indent}  ${singleRefresh}`,
       `${indent}fi`
     ];
   }
@@ -2144,18 +2157,91 @@ fi
     return cleanCmds;
   }
 
+  function rewriteBatchCorrectLine(line: string): string | null {
+    const trimmedStart = line.trimStart();
+    if (!trimmedStart.startsWith('$AVICULL_CMD correct ')) return null;
+    const lead = line.slice(0, line.length - trimmedStart.length);
+    const rest = trimmedStart.slice('$AVICULL_CMD correct '.length);
+    const fileFlag = '--file "';
+    const filePos = rest.startsWith(fileFlag) ? 0 : rest.indexOf(` ${fileFlag}`);
+    if (filePos < 0) return null;
+
+    const beforeFile = rest.slice(0, filePos).trim();
+    const valueStart = filePos + (filePos === 0 ? fileFlag.length : fileFlag.length + 1);
+    let i = valueStart;
+    while (i < rest.length) {
+      const ch = rest[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') break;
+      i++;
+    }
+    if (i >= rest.length) return null;
+
+    const relFile = rest.slice(valueStart, i);
+    const afterFile = rest.slice(i + 1).trim();
+    if (/(?:^|\s)--input(?:\s|=|$)/.test(`${beforeFile} ${afterFile}`)) {
+      return null;
+    }
+    if (/[;#]|(?:\|\||&&)$/.test(afterFile)) {
+      return null;
+    }
+    const extraArgs = [beforeFile, afterFile].filter(Boolean).join(' ');
+    return `${lead}run_correct_line "${relFile}"${extraArgs ? ' ' + extraArgs : ''}`;
+  }
+
   function renderBatchItemBlock(entry: BatchEntry, indent: string): string[] {
     const stem = entry.stem || 'item';
+    const escStem = escapeShellArg(stem);
     const rawLines = (entry.commands || []).flatMap(cmd => String(cmd).split('\n'));
-    const cleanCmds = stripWrapperLinesForBatchItem(rawLines).map(cmd => `${indent}    ${cmd}`);
+    const stripped = stripWrapperLinesForBatchItem(rawLines);
+    let hasRoutedCorrect = false;
+    const rewritten = stripped.map(line => {
+      const next = rewriteBatchCorrectLine(line);
+      if (next !== null) {
+        hasRoutedCorrect = true;
+        return `${next} || ITEM_RC=$?`;
+      }
+      return line;
+    });
+
+    if (hasRoutedCorrect) {
+      const guarded = rewritten.map(line => {
+        const t = line.trim();
+        if (
+          !t ||
+          t.endsWith('|| ITEM_RC=$?') ||
+          /^(?:if|elif|else|fi|then)\b/.test(t) ||
+          /(?:;|then|&&|\|\|)$/.test(t) ||
+          t.startsWith('echo ')
+        ) {
+          return `${indent}  ${line}`;
+        }
+        return `${indent}  ${line} || ITEM_RC=$?`;
+      });
+      return [
+        `${indent}  ITEM_RC=0`,
+        ...guarded,
+        `${indent}  if [ "$ITEM_RC" -eq 0 ]; then`,
+        `${indent}    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))`,
+        `${indent}  else`,
+        `${indent}    echo "[WARN] Correction failed or file missing for: ${escStem} (skipping)"`,
+        `${indent}    FAILED_COUNT=$((FAILED_COUNT + 1))`,
+        `${indent}  fi`
+      ];
+    }
+
+    const cleanCmds = stripped.map(cmd => `${indent}    ${cmd}`);
     return [
-      `${indent}  if run_correction "${stem}" <<'AVICULL_ITEM_EOF'`,
+      `${indent}  if run_correction "${escStem}" <<'AVICULL_ITEM_EOF'`,
       ...cleanCmds,
       `AVICULL_ITEM_EOF`,
       `${indent}  then`,
       `${indent}    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))`,
       `${indent}  else`,
-      `${indent}    echo "[WARN] Correction failed or file missing for: ${stem} (skipping)"`,
+      `${indent}    echo "[WARN] Correction failed or file missing for: ${escStem} (skipping)"`,
       `${indent}    FAILED_COUNT=$((FAILED_COUNT + 1))`,
       `${indent}  fi`
     ];
@@ -2193,6 +2279,37 @@ fi
     if (forDownload) bodyLines.push("");
     bodyLines.push(`${indent}SUCCESS_COUNT=0`);
     bodyLines.push(`${indent}FAILED_COUNT=0`);
+    bodyLines.push(`${indent}ROLLUP_CHILD_UPDATED=0`);
+    bodyLines.push("");
+    bodyLines.push(`${indent}run_correct_line() {`);
+    bodyLines.push(`${indent}  local rel_file="$1"`);
+    bodyLines.push(`${indent}  shift`);
+    bodyLines.push(`${indent}  local prefix="$rel_file"`);
+    bodyLines.push(`${indent}  local last_rc=1`);
+    bodyLines.push(`${indent}  local tried_child=0`);
+    bodyLines.push(`${indent}  while [ "$prefix" != "\${prefix%/*}" ]; do`);
+    bodyLines.push(`${indent}    prefix="\${prefix%/*}"`);
+    bodyLines.push(`${indent}    if [ -n "$prefix" ] && [ "$prefix" != "." ] && { [ -f "$prefix/avicull_catalog_files/manifest.sqlite" ] || [ -f "$prefix/.avicull/manifest.sqlite" ]; }; then`);
+    bodyLines.push(`${indent}      local child_file="\${rel_file#"$prefix"/}"`);
+    bodyLines.push(`${indent}      tried_child=1`);
+    bodyLines.push(`${indent}      if sh -c 'exec $AVICULL_CMD "$@"' _ correct --input "$prefix" "$@" --file="$child_file"; then`);
+    bodyLines.push(`${indent}        ROLLUP_CHILD_UPDATED=1`);
+    bodyLines.push(`${indent}        return 0`);
+    bodyLines.push(`${indent}      else`);
+    bodyLines.push(`${indent}        last_rc=$?`);
+    bodyLines.push(`${indent}      fi`);
+    bodyLines.push(`${indent}    fi`);
+    bodyLines.push(`${indent}  done`);
+    bodyLines.push(`${indent}  if sh -c 'exec $AVICULL_CMD "$@"' _ correct "$@" --file="$rel_file"; then`);
+    bodyLines.push(`${indent}    return 0`);
+    bodyLines.push(`${indent}  else`);
+    bodyLines.push(`${indent}    local root_rc=$?`);
+    bodyLines.push(`${indent}    if [ "$tried_child" -eq 1 ]; then`);
+    bodyLines.push(`${indent}      return "$last_rc"`);
+    bodyLines.push(`${indent}    fi`);
+    bodyLines.push(`${indent}    return "$root_rc"`);
+    bodyLines.push(`${indent}  fi`);
+    bodyLines.push(`${indent}}`);
     bodyLines.push("");
     bodyLines.push(`${indent}run_correction() {`);
     bodyLines.push(`${indent}  local item_label="$1"`);
@@ -2205,7 +2322,7 @@ fi
       bodyLines.push("");
     }
 
-    bodyLines.push(...renderCatalogRefreshBlock(indent, '[ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]'), "");
+    bodyLines.push(...renderCatalogRefreshBlock(indent, '[ -n "$AVICULL_CMD" ] && [ "$SUCCESS_COUNT" -gt 0 ]', true), "");
 
     bodyLines.push(`${indent}echo ""`);
     bodyLines.push(`${indent}if [ "$FAILED_COUNT" -gt 0 ]; then`);

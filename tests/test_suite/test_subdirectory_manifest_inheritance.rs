@@ -140,3 +140,86 @@ fn test_import_child_manifest_merges_bundles_and_locations() {
         Some("data:image/jpeg;base64,CHILD_THUMB".to_string())
     );
 }
+
+#[test]
+fn test_import_empty_stray_child_manifest_preserves_parent_bundles_and_overrides() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    // Parent manifest already owns a human-reviewed bundle under processed/
+    let parent_db_path = root.join("avicull_catalog_files/manifest.sqlite");
+    std::fs::create_dir_all(parent_db_path.parent().unwrap()).unwrap();
+    let parent_db = ManifestDb::open_or_create(&parent_db_path).unwrap();
+
+    let (mut dec, bundle) = sample_bundle("processed", "1X7A0019");
+    dec.is_user_override = true;
+    dec.review_state = avicull::types::ReviewState::HumanCorrected;
+    dec.final_confidence = 1.0;
+
+    parent_db
+        .record_run("parent_run_1", root, root, false, "{}")
+        .unwrap();
+    parent_db
+        .record_bundle("parent_run_1", &bundle, &dec)
+        .unwrap();
+    parent_db
+        .insert_bundle_decision(&dec, &avicull::types::AssetCategory::Bird, None)
+        .unwrap();
+    parent_db.complete_run("parent_run_1").unwrap();
+
+    // Stray empty manifest created inside processed/ (0 bundles, 0 runs)
+    let stray_db_path = root.join("processed/avicull_catalog_files/manifest.sqlite");
+    std::fs::create_dir_all(stray_db_path.parent().unwrap()).unwrap();
+    let _stray_db = ManifestDb::open_or_create(&stray_db_path).unwrap();
+
+    // Importing the stray empty manifest MUST NOT prune parent bundles or human overrides
+    let imported = parent_db
+        .import_child_manifest(&stray_db_path, Path::new("processed"))
+        .unwrap();
+    assert_eq!(imported, 0);
+
+    let surviving = parent_db.get_all_bundles(None).unwrap();
+    assert_eq!(
+        surviving.len(),
+        1,
+        "Empty stray child manifest must never prune existing parent bundles"
+    );
+    assert!(
+        surviving[0].0.is_human_reviewed(),
+        "Human review state must survive empty stray child manifest import"
+    );
+    assert!(
+        parent_db.get_child_sync("processed").unwrap().is_none(),
+        "Empty stray child manifest must not be recorded in parent_child_sync"
+    );
+}
+
+#[test]
+fn test_import_child_manifest_with_run_and_zero_bundles_records_sync() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+
+    let child_dir = root.join("Empty_After_Delete");
+    let child_db_path = child_dir.join("avicull_catalog_files/manifest.sqlite");
+    std::fs::create_dir_all(child_db_path.parent().unwrap()).unwrap();
+    let child_db = ManifestDb::open_or_create(&child_db_path).unwrap();
+    child_db
+        .record_run("child_run_empty", &child_dir, &child_dir, false, "{}")
+        .unwrap();
+    child_db.complete_run("child_run_empty").unwrap();
+
+    let parent_db_path = root.join("avicull_catalog_files/manifest.sqlite");
+    std::fs::create_dir_all(parent_db_path.parent().unwrap()).unwrap();
+    let parent_db = ManifestDb::open_or_create(&parent_db_path).unwrap();
+
+    let imported = parent_db
+        .import_child_manifest(&child_db_path, Path::new("Empty_After_Delete"))
+        .unwrap();
+    assert_eq!(imported, 0);
+    let sync = parent_db
+        .get_child_sync("Empty_After_Delete")
+        .unwrap()
+        .expect("real child trip with a run and 0 bundles should still record sync");
+    assert_eq!(sync.child_last_run_id, "child_run_empty");
+    assert_eq!(sync.bundle_count, 0);
+}

@@ -4659,3 +4659,208 @@ setTimeout(() => console.log(copied), 15);
         );
     }
 }
+
+#[test]
+fn test_batch_script_routes_rollup_corrections_to_child_manifest() {
+    let dir = tempdir().expect("create tempdir");
+    let root = dir.path();
+    let child_name = "Trip With Spaces";
+    let child_dir = root.join(child_name);
+    let processed_dir = child_dir.join("processed");
+    fs::create_dir_all(&processed_dir).expect("create processed dir");
+    let img_path = processed_dir.join("DSC_0001.JPG");
+    fs::write(&img_path, b"fake_jpeg").expect("write image");
+
+    let child_db_path = child_dir
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(child_db_path.parent().unwrap()).expect("create child catalog dir");
+    let child_db = avicull::db::ManifestDb::open_or_create(&child_db_path).expect("open child db");
+    let bundle = AssetBundle {
+        bundle_id: "b_rollup_child_1".to_string(),
+        source_inode: 9991,
+        trip_folder_name: "processed".to_string(),
+        original_stem: "DSC_0001".to_string(),
+        primary_image: img_path.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: Some(1_730_000_000_000),
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from("processed/DSC_0001.JPG")),
+    };
+    let dec = BundleDecision {
+        bundle_id: "b_rollup_child_1".to_string(),
+        burst_id: None,
+        detection_confidence: 0.95,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![SpeciesPrediction {
+            taxon_id: "mallar3".to_string(),
+            common_name: "Mallard".to_string(),
+            folder_slug: "Mallard".to_string(),
+            scientific_name: "Anas platyrhynchos".to_string(),
+            visual_prob: 0.95,
+            geo_prior: 1.0,
+            combined_score: 0.95,
+        }],
+        frame_confidence: 0.95,
+        final_confidence: 0.95,
+        classification: avicull::types::Classification::granular(
+            avicull::types::AssetCategory::Bird,
+            "Mallard",
+        ),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: avicull::types::ReviewState::None,
+    };
+    child_db
+        .record_run(
+            "child_run_1",
+            &child_dir,
+            &child_dir,
+            false,
+            r#"{"mode":"in_place"}"#,
+        )
+        .expect("record child run");
+    child_db
+        .record_bundle("child_run_1", &bundle, &dec)
+        .expect("record child bundle");
+    child_db
+        .insert_bundle_decision(&dec, &avicull::types::AssetCategory::Bird, None)
+        .expect("record child decision");
+    child_db
+        .complete_run("child_run_1")
+        .expect("complete child run");
+    drop(child_db);
+
+    // Place an empty stray manifest inside processed/ to prove run_correct_line walks past it
+    let stray_db_path = processed_dir
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(stray_db_path.parent().unwrap()).expect("create stray dir");
+    let _stray_db = avicull::db::ManifestDb::open_or_create(&stray_db_path).expect("stray db");
+
+    let all_args = crate::common::make_test_organize_all_args(root.to_path_buf(), None);
+    avicull::organizer::run_parent_rollup(&all_args, std::slice::from_ref(&child_dir))
+        .expect("initial parent rollup");
+
+    let catalog_path = root.join(avicull::catalog::DEFAULT_CATALOG_FILENAME);
+    let html = fs::read_to_string(&catalog_path).expect("read parent catalog");
+    let start_marker = "<script id=\"catalog-data\" type=\"application/json\">";
+    let start = html.find(start_marker).unwrap() + start_marker.len();
+    let end = html[start..].find("</script>").unwrap() + start;
+    let json_str = &html[start..end];
+    let js_code = include_str!("../../src/catalog/template/app.js");
+
+    let node_runner = format!(
+        r#"
+global.window = {{ addEventListener: () => {{}} }};
+global.document = {{
+  getElementById: () => ({{ textContent: JSON.stringify({raw_json}), innerHTML: '', value: '', style: {{}}, dataset: {{}}, classList: {{ add: () => {{}}, remove: () => {{}}, contains: () => false }}, addEventListener: () => {{}}, appendChild: () => {{}}, setAttribute: () => {{}}, querySelectorAll: () => [], querySelector: () => null }}),
+  querySelectorAll: () => [],
+  querySelector: () => null,
+  createElement: () => ({{ style: {{}}, classList: {{ add: () => {{}}, remove: () => {{}} }}, appendChild: () => {{}}, setAttribute: () => {{}}, click: () => {{}} }}),
+  body: {{ appendChild: () => {{}}, removeChild: () => {{}} }},
+  addEventListener: () => {{}}
+}};
+global.navigator = {{ clipboard: {{ writeText: () => Promise.resolve() }} }};
+global.localStorage = {{ getItem: () => null, setItem: () => {{}}, removeItem: () => {{}} }};
+global.alert = () => {{}};
+global.prompt = () => null;
+global.Image = function() {{}};
+{js_code}
+openModal([items[0].id]);
+selectSpecies('Painted Stork', 'Bird');
+addToBatch();
+console.log(JSON.stringify({{
+  download: generateBatchScriptContent(true),
+  inline: generateBatchScriptContent(false)
+}}));
+"#,
+        raw_json = json_str,
+        js_code = js_code
+    );
+
+    let node_out = Command::new("node")
+        .arg("-e")
+        .arg(&node_runner)
+        .output()
+        .expect("run node");
+    assert!(
+        node_out.status.success(),
+        "node failed: {}",
+        String::from_utf8_lossy(&node_out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&node_out.stdout).unwrap();
+    let download_script = parsed["download"].as_str().unwrap();
+    let inline_script = parsed["inline"].as_str().unwrap();
+
+    for (label, script) in [("download", download_script), ("inline", inline_script)] {
+        let p = root.join(format!("check_{label}.sh"));
+        fs::write(&p, script).expect("write script");
+        let bash_syn = Command::new("bash").arg("-n").arg(&p).output().unwrap();
+        assert!(
+            bash_syn.status.success(),
+            "bash -n failed for {label}: {}\n{script}",
+            String::from_utf8_lossy(&bash_syn.stderr)
+        );
+        let zsh_syn = Command::new("zsh").arg("-n").arg(&p).output().unwrap();
+        assert!(
+            zsh_syn.status.success(),
+            "zsh -n failed for {label}: {}\n{script}",
+            String::from_utf8_lossy(&zsh_syn.stderr)
+        );
+    }
+
+    let script_path = root.join("apply_corrections.sh");
+    fs::write(&script_path, download_script).expect("write apply_corrections.sh");
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_avicull")).parent().unwrap();
+    let path_env = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let exec_out = Command::new("bash")
+        .arg(&script_path)
+        .env("PATH", path_env)
+        .env("AVICULL_NO_UPDATE_CHECK", "1")
+        .output()
+        .expect("execute apply_corrections.sh");
+    assert!(
+        exec_out.status.success(),
+        "apply_corrections.sh failed: stdout={} stderr={}\nscript:\n{download_script}",
+        String::from_utf8_lossy(&exec_out.stdout),
+        String::from_utf8_lossy(&exec_out.stderr)
+    );
+
+    let child_db_after = avicull::db::ManifestDb::open(&child_db_path).expect("reopen child db");
+    let (child_dec, _) = child_db_after
+        .get_all_bundles(None)
+        .unwrap()
+        .pop()
+        .expect("child bundle");
+    assert_eq!(
+        child_dec.assigned_species_slug(),
+        "Painted_Stork",
+        "Rollup batch script must update the child manifest, not only the parent rollup"
+    );
+    assert!(child_dec.is_human_reviewed());
+
+    let parent_db_after = avicull::db::ManifestDb::open(
+        &root
+            .join(avicull::catalog::CATALOG_FILES_DIR)
+            .join("manifest.sqlite"),
+    )
+    .expect("reopen parent db");
+    let (parent_dec, _) = parent_db_after
+        .get_all_bundles(None)
+        .unwrap()
+        .pop()
+        .expect("parent bundle");
+    assert_eq!(parent_dec.assigned_species_slug(), "Painted_Stork");
+    assert!(parent_dec.is_human_reviewed());
+
+    let updated_html = fs::read_to_string(&catalog_path).expect("read updated parent catalog");
+    assert!(updated_html.contains("Painted Stork"));
+    assert!(updated_html.contains("human_corrected"));
+}

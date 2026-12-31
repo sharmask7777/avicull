@@ -10,8 +10,8 @@
 //!   manifests into an aggregated root catalog and manifest.
 
 use crate::catalog::{
-    generate_html_catalog_with_policy, resolve_manifest_db_path, CatalogItem,
-    ThumbnailEmbeddingPolicy, CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME,
+    generate_html_catalog_with_policy, resolve_manifest_db_path, ThumbnailEmbeddingPolicy,
+    CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME,
 };
 use crate::db::ManifestDb;
 use crate::organizer::run_organize;
@@ -407,15 +407,37 @@ pub fn run_parent_rollup<'a>(
             }
         };
 
+        if child_db.is_empty_stray_manifest()? {
+            eprintln!(
+                "Warning: Skipping empty stray child manifest '{}' (0 bundles, 0 runs); leaving parent manifest intact.",
+                child_manifest.display()
+            );
+            continue;
+        }
+
         let latest_run_id = child_db.get_latest_run_id()?.unwrap_or_default();
+        let current_fp = match child_db.child_state_fingerprint(&latest_run_id) {
+            Ok(fp) => Some(fp),
+            Err(e) => {
+                eprintln!(
+                    "Warning: Failed to fingerprint child manifest '{}': {e}. Forcing re-import.",
+                    child_manifest.display()
+                );
+                None
+            }
+        };
 
         let is_synced = if args.force {
             false
-        } else if let Ok(Some(sync)) = staging_db.get_child_sync(&child_name) {
+        } else if let (Some(fp), Ok(Some(sync))) =
+            (current_fp, staging_db.get_child_sync(&child_name))
+        {
             let actual_bundles = staging_db.count_child_bundles(&child_name).unwrap_or(0);
+            // Legacy `deep_mtime_secs` column holds the child_state_fingerprint digest.
             !latest_run_id.is_empty()
                 && sync.child_last_run_id == latest_run_id
                 && actual_bundles >= sync.bundle_count
+                && sync.deep_mtime_secs == fp
         } else {
             false
         };
@@ -452,7 +474,7 @@ pub fn run_parent_rollup<'a>(
     // Assemble catalog items from staging DB (0 image reads)
     let all_bundles = staging_db.get_all_bundles(None)?;
     let mut catalog_items = Vec::with_capacity(all_bundles.len());
-    for (decision, mut bundle) in all_bundles {
+    for (decision, bundle) in all_bundles {
         let child_sub = bundle
             .relative_path
             .as_ref()
@@ -474,14 +496,14 @@ pub fn run_parent_rollup<'a>(
                 child_can_root.as_deref(),
             )
         } else {
-            if args.mode != OrganizationMode::HierarchicalHardlinkHierarchy {
-                crate::organizer::rebase_bundle_to_operating_root(
-                    &mut bundle,
-                    &operating_root,
-                    canonical_operating_root.as_deref(),
-                );
-            }
-            CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None)
+            crate::organizer::build_catalog_item_for_mode(
+                &staging_db,
+                bundle,
+                &decision,
+                args.mode,
+                &operating_root,
+                canonical_operating_root.as_deref(),
+            )
         };
         if item.subdirectory.is_none() {
             item.subdirectory = Some(child_sub);
