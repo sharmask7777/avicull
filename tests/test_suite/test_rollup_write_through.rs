@@ -319,12 +319,36 @@ fn test_rollup_correct_hierarchy_relinks_child_and_parent() {
     assert_eq!(fs::metadata(&parent_links[0]).unwrap().ino(), src_ino);
     assert!(!parent_old_link.exists(), "old parent link must be moved");
 
+    let source_primary = trip.join("DSC_2001.JPG");
     for db_path in [&child_db_path, &parent_db_path] {
         let db = ManifestDb::open(db_path).expect("open db");
-        let (dec, _) = db.get_all_bundles(None).unwrap().remove(0);
+        let (dec, bundle) = db.get_all_bundles(None).unwrap().remove(0);
         assert_eq!(dec.assigned_species_slug(), "Painted_Stork");
         assert_eq!(dec.review_state, ReviewState::HumanCorrected);
         assert!(dec.has_user_override());
+        assert_eq!(
+            bundle.primary_image.canonicalize().ok(),
+            source_primary.canonicalize().ok(),
+            "primary_image in {} must remain the source file, not hardlink dest (got {:?})",
+            db_path.display(),
+            bundle.primary_image
+        );
+    }
+
+    // Undo hierarchy rollup edit and confirm parent decision + primary_image and links revert.
+    revert_edit_undo_entries(&outcome.undo_entries).expect("hierarchy undo must succeed");
+    assert!(parent_old_link.exists(), "old parent link must be restored");
+    for db_path in [&child_db_path, &parent_db_path] {
+        let db = ManifestDb::open(db_path).expect("open db after undo");
+        let (dec, bundle) = db.get_all_bundles(None).unwrap().remove(0);
+        assert_ne!(dec.assigned_species_slug(), "Painted_Stork");
+        assert!(!dec.has_user_override());
+        assert_eq!(
+            bundle.primary_image.canonicalize().ok(),
+            source_primary.canonicalize().ok(),
+            "primary_image in {} must still be the source file after undo",
+            db_path.display()
+        );
     }
 }
 
@@ -723,10 +747,18 @@ fn test_rollup_parent_failure_rolls_back_child() {
         },
     )
     .expect_err("forced parent failure must error");
+    let err_msg = err.to_string();
     assert!(
-        err.to_string().contains("forced parent failure")
-            || err.to_string().to_lowercase().contains("parent"),
-        "unexpected error: {err}"
+        err_msg.contains("forced parent failure"),
+        "unexpected error: {err_msg}"
+    );
+    assert!(
+        err_msg.contains("rolled back child manifest"),
+        "error must confirm child rollback succeeded: {err_msg}"
+    );
+    assert!(
+        !err_msg.contains("CRITICAL"),
+        "error must NOT report CRITICAL when child rollback succeeded: {err_msg}"
     );
 
     let child_db_after = ManifestDb::open(&child_db_path).unwrap();
@@ -787,4 +819,199 @@ fn test_find_owning_child_ignores_trip_folder_when_relative_path_unmatched() {
             .map(|r| r.child_rel_path),
         Some("Trip_A".to_string())
     );
+}
+
+#[test]
+fn test_rollup_inplace_rename_companion_sidecar_updates_and_undoes_parent_bundle_json() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+    let trip = root.join("Trip_Pair");
+    fs::create_dir_all(&trip).unwrap();
+    let primary = trip.join("DSC_3001.CR2");
+    let companion = trip.join("DSC_3001.JPG");
+    let sidecar = trip.join("DSC_3001.CR2.xmp");
+    fs::write(&primary, b"cr2").unwrap();
+    fs::write(&companion, b"jpg").unwrap();
+    fs::write(&sidecar, b"xmp").unwrap();
+
+    let child_db_path = trip.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let parent_db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let child_db = ManifestDb::open_or_create(&child_db_path).unwrap();
+    let run_cfg = r#"{"mode":"in_place_rename"}"#;
+    child_db
+        .record_run("r-child", &trip, &trip, false, run_cfg)
+        .unwrap();
+    let orig_bundle = avicull::types::AssetBundle {
+        bundle_id: "b-pair".to_string(),
+        source_inode: fs::metadata(&primary).unwrap().ino(),
+        trip_folder_name: "Trip_Pair".to_string(),
+        original_stem: "DSC_3001".to_string(),
+        primary_image: primary.clone(),
+        companion_images: vec![companion.clone()],
+        sidecar_files: vec![sidecar.clone()],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from("DSC_3001.CR2")),
+    };
+    let orig_dec = avicull::types::BundleDecision {
+        bundle_id: "b-pair".to_string(),
+        burst_id: None,
+        detection_confidence: 0.9,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.9,
+        final_confidence: 0.9,
+        classification: avicull::types::Classification::granular(
+            AssetCategory::Bird,
+            "House_Sparrow",
+        ),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    child_db.record_bundle("r-child", &orig_bundle, &orig_dec).unwrap();
+    drop(child_db);
+
+    let parent_db = ManifestDb::open_or_create(&parent_db_path).unwrap();
+    parent_db
+        .import_child_manifest(&child_db_path, std::path::Path::new("Trip_Pair"))
+        .unwrap();
+
+    let outcome = apply_bundle_correction_ext(
+        &parent_db,
+        root,
+        OrganizationMode::InPlaceRename,
+        "Trip_Pair/DSC_3001",
+        "Bird",
+        "Painted Stork",
+        Some(root),
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: false,
+            propagate_burst: false,
+        },
+    )
+    .expect("in-place-rename pair edit should succeed");
+
+    let (_, after_parent_bundle) = parent_db.get_bundle_by_id("b-pair").unwrap().unwrap();
+    assert!(after_parent_bundle
+        .primary_image
+        .to_string_lossy()
+        .contains("Painted_Stork"));
+    assert_eq!(after_parent_bundle.companion_images.len(), 1);
+    assert!(after_parent_bundle.companion_images[0]
+        .to_string_lossy()
+        .contains("Painted_Stork"));
+    assert_eq!(after_parent_bundle.sidecar_files.len(), 1);
+    assert!(after_parent_bundle.sidecar_files[0]
+        .to_string_lossy()
+        .contains("Painted_Stork"));
+
+    revert_edit_undo_entries(&outcome.undo_entries).expect("undo pair rename should succeed");
+    assert!(primary.exists() && companion.exists() && sidecar.exists());
+    let (restored_dec, restored_parent_bundle) =
+        parent_db.get_bundle_by_id("b-pair").unwrap().unwrap();
+    assert_eq!(restored_dec.assigned_species_slug(), "House_Sparrow");
+    assert!(!restored_dec.has_user_override());
+    assert_eq!(restored_parent_bundle.primary_image, primary);
+    assert_eq!(restored_parent_bundle.companion_images, vec![companion]);
+    assert_eq!(restored_parent_bundle.sidecar_files, vec![sidecar]);
+}
+
+#[test]
+fn test_rollup_partial_burst_failure_rolls_back_earlier_bundle() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+    let trip = root.join("Trip_Burst");
+    fs::create_dir_all(&trip).unwrap();
+
+    let child_db_path = trip.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let parent_db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let child_db = ManifestDb::open_or_create(&child_db_path).unwrap();
+    child_db
+        .record_run("r-burst", &trip, &trip, false, r#"{"mode":"in_place"}"#)
+        .unwrap();
+
+    for (id, stem) in [("b-1", "IMG_8001"), ("b-2", "IMG_8002")] {
+        let img = trip.join(format!("{stem}.JPG"));
+        fs::write(&img, id.as_bytes()).unwrap();
+        let bundle = avicull::types::AssetBundle {
+            bundle_id: id.to_string(),
+            source_inode: fs::metadata(&img).unwrap().ino(),
+            trip_folder_name: "Trip_Burst".to_string(),
+            original_stem: stem.to_string(),
+            primary_image: img,
+            companion_images: vec![],
+            sidecar_files: vec![],
+            capture_timestamp_ms: None,
+            gps_coords: None,
+            resolved_location_name: None,
+            relative_path: Some(PathBuf::from(format!("{stem}.JPG"))),
+        };
+        let dec = avicull::types::BundleDecision {
+            bundle_id: id.to_string(),
+            burst_id: Some("burst-42".to_string()),
+            detection_confidence: 0.9,
+            bbox_xyxy_norm: None,
+            top_predictions: vec![],
+            frame_confidence: 0.9,
+            final_confidence: 0.9,
+            classification: avicull::types::Classification::granular(
+                AssetCategory::Bird,
+                "House_Sparrow",
+            ),
+            routing_tier: RoutingTier::ConfirmedSpecies,
+            is_user_override: false,
+            review_state: ReviewState::None,
+        };
+        child_db.record_bundle("r-burst", &bundle, &dec).unwrap();
+    }
+
+    // Fail override updates only on bundle #2 inside child DB (do not block schema open migrations).
+    {
+        let conn = child_db.raw_conn().lock().unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_second_burst_bundle BEFORE UPDATE ON bundles
+             WHEN NEW.bundle_id = 'b-2' AND NEW.is_user_override = 1
+             BEGIN SELECT RAISE(ABORT, 'forced second child failure'); END;",
+        )
+        .unwrap();
+    }
+    drop(child_db);
+
+    let parent_db = ManifestDb::open_or_create(&parent_db_path).unwrap();
+    parent_db
+        .import_child_manifest(&child_db_path, std::path::Path::new("Trip_Burst"))
+        .unwrap();
+
+    let err = apply_bundle_correction_ext(
+        &parent_db,
+        root,
+        OrganizationMode::InPlace,
+        "Trip_Burst/IMG_8001.JPG",
+        "Bird",
+        "Painted Stork",
+        Some(root),
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: false,
+            propagate_burst: true,
+        },
+    )
+    .expect_err("partial burst failure must error");
+    assert!(
+        err.to_string().contains("rolled back 1 earlier bundle"),
+        "expected rollback confirmation, got: {err}"
+    );
+
+    let child_db_after = ManifestDb::open(&child_db_path).unwrap();
+    for db in [&child_db_after, &parent_db] {
+        for id in ["b-1", "b-2"] {
+            let (dec, _) = db.get_bundle_by_id(id).unwrap().unwrap();
+            assert_eq!(dec.assigned_species_slug(), "House_Sparrow");
+            assert!(!dec.has_user_override());
+            assert_eq!(dec.review_state, ReviewState::None);
+        }
+    }
 }

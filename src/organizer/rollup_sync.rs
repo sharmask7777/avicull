@@ -82,6 +82,10 @@ pub struct BundleUndoEntry {
     pub parent_operating_root: Option<PathBuf>,
     /// Parent (or standalone) organization mode.
     pub parent_mode: Option<OrganizationMode>,
+    /// Pre-edit parent `AssetBundle` snapshot used to restore `bundle_json` on undo/rollback.
+    pub previous_parent_bundle: Option<AssetBundle>,
+    /// Pre-edit directory holding parent-mirrored hierarchy hardlinks, if any.
+    pub previous_parent_hardlink_dir: Option<PathBuf>,
 }
 
 /// Result returned by extended correction and validation APIs.
@@ -333,25 +337,32 @@ struct ParentMirrorCtx<'a> {
     input_root: Option<&'a Path>,
 }
 
+struct ChildMirrorSource<'a> {
+    db: &'a ManifestDb,
+    operating_root: &'a Path,
+    canonical_root: Option<&'a Path>,
+    mode: OrganizationMode,
+    updated_decision: &'a BundleDecision,
+    updated_bundle: &'a AssetBundle,
+}
+
 fn mirror_edit_into_parent(
     parent: &ParentMirrorCtx<'_>,
     parent_bundle: &mut AssetBundle,
     parent_decision: &mut BundleDecision,
-    updated_child_decision: &BundleDecision,
-    updated_child_bundle: &AssetBundle,
-    new_primary_path: &Path,
+    child: &ChildMirrorSource<'_>,
     old_dirs_to_prune: &mut HashSet<PathBuf>,
 ) -> Result<()> {
-    let category = updated_child_decision.category().as_str();
-    let slug = updated_child_decision.assigned_species_slug();
-    let tier = updated_child_decision.routing_tier;
-    let conf = updated_child_decision.final_confidence;
-    let review_state = updated_child_decision.review_state;
+    let category = child.updated_decision.category().as_str();
+    let slug = child.updated_decision.assigned_species_slug();
+    let tier = child.updated_decision.routing_tier;
+    let conf = child.updated_decision.final_confidence;
+    let review_state = child.updated_decision.review_state;
 
-    parent_decision.classification = updated_child_decision.classification.clone();
+    parent_decision.classification = child.updated_decision.classification.clone();
     parent_decision.routing_tier = tier;
     parent_decision.final_confidence = conf;
-    parent_decision.is_user_override = updated_child_decision.has_user_override();
+    parent_decision.is_user_override = child.updated_decision.has_user_override();
     parent_decision.review_state = review_state;
 
     // Relocate parent hierarchy hardlink ops if the parent manifest tracks its own links.
@@ -403,11 +414,28 @@ fn mirror_edit_into_parent(
         }
     }
 
-    if new_primary_path != updated_child_bundle.primary_image {
-        parent_bundle.primary_image = new_primary_path.to_path_buf();
-        parent
+    // Only update parent bundle_json paths for in-place-rename (never replace source path with a hardlink dest).
+    if child.mode == OrganizationMode::InPlaceRename {
+        let child_ops = child
             .db
-            .update_bundle_json(&parent_bundle.bundle_id, parent_bundle)?;
+            .get_bundle_operations(&child.updated_bundle.bundle_id)?;
+        let (renamed_primary, renamed_comps, renamed_scs) = resolve_rebased_inplace_bundle_paths(
+            child.updated_bundle,
+            &child_ops,
+            child.operating_root,
+            child.canonical_root,
+        );
+        if parent_bundle.primary_image != renamed_primary
+            || parent_bundle.companion_images != renamed_comps
+            || parent_bundle.sidecar_files != renamed_scs
+        {
+            parent_bundle.primary_image = renamed_primary;
+            parent_bundle.companion_images = renamed_comps;
+            parent_bundle.sidecar_files = renamed_scs;
+            parent
+                .db
+                .update_bundle_json(&parent_bundle.bundle_id, parent_bundle)?;
+        }
     }
 
     Ok(())
@@ -423,8 +451,65 @@ fn ensure_compat_symlink(operating_root: &Path, tier: RoutingTier) {
     }
 }
 
-fn rollback_with_context(
-    completed_undo: &[BundleUndoEntry],
+fn revert_child_only_entry(entry: &BundleUndoEntry) -> Result<()> {
+    let Some(child_path) = &entry.child_manifest_path else {
+        return Ok(());
+    };
+    let child_db = ManifestDb::open(child_path).with_context(|| {
+        format!(
+            "Failed to open child manifest '{}' for rollback",
+            child_path.display()
+        )
+    })?;
+    let child_mode = entry.child_mode.unwrap_or(OrganizationMode::InPlace);
+    let child_root = entry
+        .child_operating_root
+        .clone()
+        .unwrap_or_else(|| resolve_operating_root(child_path));
+
+    match child_mode {
+        OrganizationMode::InPlaceRename => revert_inplace_rename_entry(&child_db, entry)?,
+        OrganizationMode::HierarchicalHardlinkHierarchy => {
+            revert_hierarchy_entry(&child_db, entry, &child_root)?;
+        }
+        OrganizationMode::InPlace => {}
+    }
+
+    child_db.restore_bundle_decision_state(
+        &entry.bundle_id,
+        &entry.previous_category,
+        &entry.previous_species_slug,
+        &entry.previous_decision,
+    )?;
+
+    // Best-effort cleanup for parent hardlinks/rows if mirror failed partway through.
+    if let Some(parent_path) = &entry.parent_manifest_path {
+        if let Ok(parent_db) = ManifestDb::open(parent_path) {
+            let parent_mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);
+            let parent_root = entry
+                .parent_operating_root
+                .clone()
+                .unwrap_or_else(|| resolve_operating_root(parent_path));
+            if parent_mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+                let _ = revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry);
+            }
+            let _ = parent_db.restore_bundle_decision_state(
+                &entry.bundle_id,
+                &entry.previous_category,
+                &entry.previous_species_slug,
+                &entry.previous_decision,
+            );
+            if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
+                let _ = parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn rollback_after_parent_sync_failure(
+    undo_entries: &[BundleUndoEntry],
     child_manifest: Option<&Path>,
     parent_manifest: Option<&Path>,
     parent_err: &anyhow::Error,
@@ -437,12 +522,50 @@ fn rollback_with_context(
         || "<unknown parent manifest>".to_string(),
         |p| p.display().to_string(),
     );
-    match revert_edit_undo_entries(completed_undo) {
-        Ok(_) => anyhow!(
+
+    let Some((failing_entry, earlier_entries)) = undo_entries.split_last() else {
+        return anyhow!("Failed to sync edit into parent manifest '{parent_desc}': {parent_err}");
+    };
+
+    let failing_child_rb = revert_child_only_entry(failing_entry);
+    let earlier_rb = if earlier_entries.is_empty() {
+        Ok(Vec::new())
+    } else {
+        revert_edit_undo_entries(earlier_entries)
+    };
+
+    match (failing_child_rb, earlier_rb) {
+        (Ok(()), Ok(_)) => anyhow!(
             "Failed to sync edit into parent manifest '{parent_desc}' (rolled back child manifest '{child_desc}'): {parent_err}"
         ),
-        Err(rb_err) => anyhow!(
+        (Err(rb_err), Ok(_)) => anyhow!(
             "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}) AND failed to roll back child manifest '{child_desc}' ({rb_err})"
+        ),
+        (Ok(()), Err(earlier_err)) => anyhow!(
+            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}); rolled back child manifest '{child_desc}', but failed to roll back earlier burst entries ({earlier_err})"
+        ),
+        (Err(rb_err), Err(earlier_err)) => anyhow!(
+            "CRITICAL: Failed to sync edit into parent manifest '{parent_desc}' ({parent_err}) AND failed to roll back child manifest '{child_desc}' ({rb_err}) and earlier burst entries ({earlier_err})"
+        ),
+    }
+}
+
+fn rollback_after_partial_burst_failure(
+    undo_entries: &[BundleUndoEntry],
+    failed_bundle_id: &str,
+    err: &anyhow::Error,
+) -> anyhow::Error {
+    if undo_entries.is_empty() {
+        return anyhow!("Failed to edit bundle '{failed_bundle_id}': {err}");
+    }
+    match revert_edit_undo_entries(undo_entries) {
+        Ok(_) => anyhow!(
+            "Failed to edit bundle '{failed_bundle_id}' (rolled back {} earlier bundle(s)): {err}",
+            undo_entries.len()
+        ),
+        Err(rb_err) => anyhow!(
+            "CRITICAL: Failed to edit bundle '{failed_bundle_id}' ({err}) AND failed to roll back {} earlier bundle(s) ({rb_err})",
+            undo_entries.len()
         ),
     }
 }
@@ -503,7 +626,7 @@ fn run_edit_action(
             let child_input_root = input_root.map(|p| p.join(&child.child_sync.child_rel_path));
             let mut local_prune = HashSet::new();
 
-            let (new_child_dec, new_child_bundle) = match action {
+            let child_edit_res = match action {
                 EditAction::Correct { resolution } => apply_single_bundle_correction(
                     &child.db,
                     &child.operating_root,
@@ -513,7 +636,7 @@ fn run_edit_action(
                     child.decision.clone(),
                     child.bundle.clone(),
                     &mut local_prune,
-                )?,
+                ),
                 EditAction::Validate => apply_single_bundle_validation(
                     &child.db,
                     &child.operating_root,
@@ -522,7 +645,17 @@ fn run_edit_action(
                     child.decision.clone(),
                     child.bundle.clone(),
                     &mut local_prune,
-                )?,
+                ),
+            };
+            let (new_child_dec, new_child_bundle) = match child_edit_res {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return Err(rollback_after_partial_burst_failure(
+                        &undo_entries,
+                        &parent_bundle.bundle_id,
+                        &err,
+                    ));
+                }
             };
 
             let new_primary = resolve_current_primary_on_disk(
@@ -534,6 +667,28 @@ fn run_edit_action(
                 can_child_root.as_deref(),
             );
             let new_inode = fs::metadata(&new_primary).map_or(0, |m| m.ino());
+            let prev_parent_bundle = parent_bundle.clone();
+            let prev_parent_hardlink_dir =
+                if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+                    let can_parent_root = fs::canonicalize(operating_root).ok();
+                    db.get_bundle_operations(&parent_bundle.bundle_id)
+                        .ok()
+                        .and_then(|ops| {
+                            ops.into_iter()
+                                .find(|op| {
+                                    op.operation_type == "hardlink"
+                                        && op.status == "linked"
+                                        && is_path_under_root(
+                                            &op.dest_path,
+                                            operating_root,
+                                            can_parent_root.as_deref(),
+                                        )
+                                })
+                                .and_then(|op| op.dest_path.parent().map(Path::to_path_buf))
+                        })
+                } else {
+                    None
+                };
 
             let entry = BundleUndoEntry {
                 bundle_id: parent_bundle.bundle_id.clone(),
@@ -541,7 +696,7 @@ fn run_edit_action(
                 previous_category: prev_category,
                 previous_species_slug: prev_slug,
                 previous_primary_path: prev_primary,
-                new_primary_path: new_primary.clone(),
+                new_primary_path: new_primary,
                 new_primary_inode: new_inode,
                 child_manifest_path: Some(child.manifest_path.clone()),
                 child_operating_root: Some(child.operating_root.clone()),
@@ -549,6 +704,8 @@ fn run_edit_action(
                 parent_manifest_path: parent_manifest_path.clone(),
                 parent_operating_root: Some(operating_root.to_path_buf()),
                 parent_mode: Some(mode),
+                previous_parent_bundle: Some(prev_parent_bundle),
+                previous_parent_hardlink_dir: prev_parent_hardlink_dir,
             };
             undo_entries.push(entry);
 
@@ -558,16 +715,22 @@ fn run_edit_action(
                 mode,
                 input_root,
             };
+            let child_src = ChildMirrorSource {
+                db: &child.db,
+                operating_root: &child.operating_root,
+                canonical_root: can_child_root.as_deref(),
+                mode: child.mode,
+                updated_decision: &new_child_dec,
+                updated_bundle: &new_child_bundle,
+            };
             if let Err(parent_err) = mirror_edit_into_parent(
                 &parent_ctx,
                 &mut parent_bundle,
                 &mut parent_decision,
-                &new_child_dec,
-                &new_child_bundle,
-                &new_primary,
+                &child_src,
                 &mut parent_dirs_to_prune,
             ) {
-                return Err(rollback_with_context(
+                return Err(rollback_after_parent_sync_failure(
                     &undo_entries,
                     Some(&child.manifest_path),
                     parent_manifest_path.as_deref(),
@@ -599,7 +762,7 @@ fn run_edit_action(
                 can_root.as_deref(),
             );
 
-            let (new_dec, new_bundle) = match action {
+            let standalone_edit_res = match action {
                 EditAction::Correct { resolution } => apply_single_bundle_correction(
                     db,
                     operating_root,
@@ -609,7 +772,7 @@ fn run_edit_action(
                     parent_decision.clone(),
                     parent_bundle.clone(),
                     &mut parent_dirs_to_prune,
-                )?,
+                ),
                 EditAction::Validate => apply_single_bundle_validation(
                     db,
                     operating_root,
@@ -618,7 +781,17 @@ fn run_edit_action(
                     parent_decision.clone(),
                     parent_bundle.clone(),
                     &mut parent_dirs_to_prune,
-                )?,
+                ),
+            };
+            let (new_dec, new_bundle) = match standalone_edit_res {
+                Ok(pair) => pair,
+                Err(err) => {
+                    return Err(rollback_after_partial_burst_failure(
+                        &undo_entries,
+                        &parent_bundle.bundle_id,
+                        &err,
+                    ));
+                }
             };
 
             let new_primary = resolve_current_primary_on_disk(
@@ -645,6 +818,8 @@ fn run_edit_action(
                 parent_manifest_path: parent_manifest_path.clone(),
                 parent_operating_root: Some(operating_root.to_path_buf()),
                 parent_mode: Some(mode),
+                previous_parent_bundle: Some(parent_bundle),
+                previous_parent_hardlink_dir: None,
             });
             updated.push((new_dec, new_bundle));
         }
@@ -1316,12 +1491,17 @@ fn revert_parent_mirrored_hardlinks(
 ) -> Result<()> {
     let can_root = fs::canonicalize(parent_root).ok();
     let eff_root = can_root.as_deref().unwrap_or(parent_root);
-    let prev_dir = build_output_destination_path(
-        eff_root,
-        &entry.previous_category,
-        &entry.previous_species_slug,
-        entry.previous_decision.routing_tier,
-    );
+    let prev_dir = entry
+        .previous_parent_hardlink_dir
+        .clone()
+        .unwrap_or_else(|| {
+            build_output_destination_path(
+                eff_root,
+                &entry.previous_category,
+                &entry.previous_species_slug,
+                entry.previous_decision.routing_tier,
+            )
+        });
     let ops = parent_db.get_bundle_operations(&entry.bundle_id)?;
     let mut moves = Vec::new();
     for op in ops {
@@ -1434,6 +1614,9 @@ pub fn revert_edit_undo_entries(entries: &[BundleUndoEntry]) -> Result<Vec<PathB
                 &entry.previous_species_slug,
                 &entry.previous_decision,
             )?;
+            if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
+                parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle)?;
+            }
             push_unique_root(&mut dirty_roots, parent_root);
         } else if entry.child_manifest_path.is_none() {
             let mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);

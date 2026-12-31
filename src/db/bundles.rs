@@ -227,44 +227,56 @@ impl ManifestDb {
         let review_state_str = review_state.as_str();
         conn.execute_batch("SAVEPOINT stmt_sp;")?;
         let tx = &*conn;
-        tx.execute(
-            "UPDATE bundles
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1,
-                 review_state = ?6
-             WHERE bundle_id = ?5",
-            params![
-                category,
-                new_species_slug,
-                tier_str,
-                final_conf,
-                bundle_id,
-                review_state_str
-            ],
-        )?;
-        tx.execute(
-            "UPDATE bundle_decisions
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1,
-                 review_state = ?6
-             WHERE bundle_id = ?5",
-            params![
-                category,
-                new_species_slug,
-                tier_str,
-                final_conf,
-                bundle_id,
-                review_state_str
-            ],
-        )?;
-        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
-        Ok(())
+        let res = (|| -> Result<()> {
+            tx.execute(
+                "UPDATE bundles
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = 1,
+                     review_state = ?6
+                 WHERE bundle_id = ?5",
+                params![
+                    category,
+                    new_species_slug,
+                    tier_str,
+                    final_conf,
+                    bundle_id,
+                    review_state_str
+                ],
+            )?;
+            tx.execute(
+                "UPDATE bundle_decisions
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = 1,
+                     review_state = ?6
+                 WHERE bundle_id = ?5",
+                params![
+                    category,
+                    new_species_slug,
+                    tier_str,
+                    final_conf,
+                    bundle_id,
+                    review_state_str
+                ],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT stmt_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT stmt_sp;");
+                Err(e)
+            }
+        }
     }
 
     /// Restores a bundle's persisted decision fields verbatim in `bundles` and `bundle_decisions`.
@@ -367,26 +379,38 @@ impl ManifestDb {
         let tier_str = super::routing_tier_to_db_str(routing_tier);
         conn.execute_batch("SAVEPOINT stmt_sp;")?;
         let tx = &*conn;
-        tx.execute(
-            "UPDATE bundles
-             SET routing_tier = ?1,
-                 final_conf = 1.0,
-                 is_user_override = 1,
-                 review_state = 'human_validated'
-             WHERE bundle_id = ?2",
-            params![tier_str, bundle_id],
-        )?;
-        tx.execute(
-            "UPDATE bundle_decisions
-             SET routing_tier = ?1,
-                 final_conf = 1.0,
-                 is_user_override = 1,
-                 review_state = 'human_validated'
-             WHERE bundle_id = ?2",
-            params![tier_str, bundle_id],
-        )?;
-        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
-        Ok(())
+        let res = (|| -> Result<()> {
+            tx.execute(
+                "UPDATE bundles
+                 SET routing_tier = ?1,
+                     final_conf = 1.0,
+                     is_user_override = 1,
+                     review_state = 'human_validated'
+                 WHERE bundle_id = ?2",
+                params![tier_str, bundle_id],
+            )?;
+            tx.execute(
+                "UPDATE bundle_decisions
+                 SET routing_tier = ?1,
+                     final_conf = 1.0,
+                     is_user_override = 1,
+                     review_state = 'human_validated'
+                 WHERE bundle_id = ?2",
+                params![tier_str, bundle_id],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT stmt_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT stmt_sp;");
+                Err(e)
+            }
+        }
     }
 
     /// Cleanses a bundle's classification when a botanical or bogus fallback is purged, resetting `is_user_override = 0`.
