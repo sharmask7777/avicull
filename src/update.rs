@@ -289,12 +289,15 @@ pub fn unpack_release_archive(tarball_path: &Path, target_dir: &Path) -> Result<
         return Err(anyhow!("Failed to extract release archive"));
     }
 
-    // Locate the newly unpacked binary in the target directory
+    // Locate the newly unpacked binary in the target directory.
+    // Always descend into the root itself: `tempfile::tempdir()` creates dot-prefixed
+    // directories (`.tmpXXXXXX`), which `should_skip_dir` would otherwise prune at depth 0.
     let mut candidate_bin = None;
     for entry in walkdir::WalkDir::new(target_dir)
         .into_iter()
         .filter_entry(|e| {
-            !e.file_type().is_dir()
+            e.depth() == 0
+                || !e.file_type().is_dir()
                 || !crate::scanner::should_skip_dir(&e.file_name().to_string_lossy())
         })
         .flatten()
