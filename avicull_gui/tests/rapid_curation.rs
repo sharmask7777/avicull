@@ -752,3 +752,43 @@ fn test_loupe_opens_steps_and_closes_with_escape(cx: &mut TestAppContext) {
         })
         .expect("inspector guarded while action sheet open");
 }
+
+#[gpui::test]
+fn test_multiselect_species_correction_updates_all_selected(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_curation_archive(tmp.path(), OrganizationMode::InPlace);
+    let manifest_path = tmp.path().join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let (window, mut vcx) = open_window_with_archive(cx, tmp.path());
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            let snap = app.snapshot.clone().expect("snapshot loaded");
+            // Select b-1 and b-2 (2 items).
+            app.grid.select_single(0, &snap);
+            app.grid.extend_select(1, &snap);
+            assert_eq!(app.grid.selected_bundle_ids.len(), 2);
+
+            // Simulate clicking an autocomplete suggestion via the shared helper.
+            app.inspector.species_input_focused = true;
+            app.inspector.species_query = "Mall".to_string();
+            app.apply_species_correction_to_selection_or_active("Bird", "Mallard", false, cx);
+            assert!(app.inspector.species_query.is_empty());
+            assert!(app.inspector.taxonomy_suggestions.is_empty());
+            assert!(!app.inspector.species_input_focused);
+        })
+        .expect("apply multiselect species correction");
+    vcx.run_until_parked();
+
+    let (d1, _, _) = read_bundle_decision(&manifest_path, "b-1");
+    let (d2, _, _) = read_bundle_decision(&manifest_path, "b-2");
+    let (d3, _, _) = read_bundle_decision(&manifest_path, "b-3");
+    assert_eq!(d1.assigned_species_slug(), "Mallard");
+    assert_eq!(d1.review_state, ReviewState::HumanCorrected);
+    assert_eq!(d2.assigned_species_slug(), "Mallard");
+    assert_eq!(d2.review_state, ReviewState::HumanCorrected);
+    assert_eq!(
+        d3.assigned_species_slug(),
+        "Common_Rosefinch",
+        "unselected b-3 must remain unchanged"
+    );
+}

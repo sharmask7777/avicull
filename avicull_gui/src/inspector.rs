@@ -311,7 +311,7 @@ pub fn render_inspector(
                 .justify_between()
                 .gap_1()
                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                    this.apply_species_correction(&cat, &name, false, cx);
+                    this.apply_species_correction_to_selection_or_active(&cat, &name, false, cx);
                 }))
                 .child(
                     div()

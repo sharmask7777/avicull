@@ -921,13 +921,25 @@ impl AvicullApp {
             }
             (self.inspector.species_category.as_str().to_string(), typed)
         };
+        self.apply_species_correction_to_selection_or_active(&cat, &species, advance, cx);
+    }
+
+    /// Blurs/clears the Inspector species input and applies the correction to all selected
+    /// bundles when 2+ items are selected, or to the active bundle otherwise.
+    pub fn apply_species_correction_to_selection_or_active(
+        &mut self,
+        category: &str,
+        new_species: &str,
+        advance: bool,
+        cx: &mut Context<Self>,
+    ) {
         self.inspector.blur_species_input();
         self.inspector.species_query.clear();
         self.inspector.taxonomy_suggestions.clear();
         if self.grid.selected_bundle_ids.len() >= 2 {
-            self.apply_species_correction_to_selected(&cat, &species, cx);
+            self.apply_species_correction_to_selected(category, new_species, cx);
         } else {
-            self.apply_species_correction(&cat, &species, advance, cx);
+            self.apply_species_correction(category, new_species, advance, cx);
         }
     }
 
