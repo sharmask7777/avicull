@@ -1,14 +1,13 @@
 //! Collapsible right rapid-curation inspector drawer.
 
+use std::sync::Arc;
+
 use avicull::catalog::service::CatalogRow;
 use avicull::organizer::taxonomy_search::{TaxonomyIndex, TaxonomyMatch};
 use avicull::types::AssetCategory;
-use gpui::{
-    div, img, prelude::*, px, Context, FontWeight, ImageSource, ObjectFit, SharedString,
-};
+use gpui::{div, img, prelude::*, px, Context, FontWeight, ImageSource, ObjectFit, SharedString};
 
 use crate::app::{ActiveView, AvicullApp};
-use crate::catalog_grid::cached_to_render_image;
 use crate::theme::ThemePalette;
 
 const INSPECTOR_CATEGORIES: &[AssetCategory] = &[
@@ -91,8 +90,7 @@ impl InspectorState {
             self.taxonomy_suggestions.clear();
             return;
         }
-        self.taxonomy_suggestions =
-            index.search(&self.species_query, None, MAX_SUGGESTIONS);
+        self.taxonomy_suggestions = index.search(&self.species_query, None, MAX_SUGGESTIONS);
         if self.suggestion_cursor >= self.taxonomy_suggestions.len() {
             self.suggestion_cursor = 0;
         }
@@ -136,7 +134,7 @@ pub fn render_inspector(
 
     let cached_preview = app.grid_cache.get(&format!("grid:{}", row.bundle_id));
     let preview_el = if let Some(img_data) = cached_preview {
-        img(ImageSource::Render(cached_to_render_image(&img_data)))
+        img(ImageSource::Render(Arc::clone(&img_data.render_image)))
             .w_full()
             .h(px(160.0))
             .rounded_md()
@@ -169,13 +167,10 @@ pub fn render_inspector(
         .file_name()
         .and_then(|n| n.to_str())
         .map_or_else(|| row.original_stem.clone(), str::to_string);
-    let path_str = row
-        .relative_path
-        .as_ref()
-        .map_or_else(
-            || row.active_primary_path().display().to_string(),
-            |p| p.display().to_string(),
-        );
+    let path_str = row.relative_path.as_ref().map_or_else(
+        || row.active_primary_path().display().to_string(),
+        |p| p.display().to_string(),
+    );
 
     let owning_child = snap.owning_child_for(&row.bundle_id).cloned();
     let burst_count = row
@@ -253,7 +248,10 @@ pub fn render_inspector(
         let c = cat.clone();
         cat_pills = cat_pills.child(
             div()
-                .id(SharedString::from(format!("inspector-cat-{}", cat.as_str())))
+                .id(SharedString::from(format!(
+                    "inspector-cat-{}",
+                    cat.as_str()
+                )))
                 .px_2()
                 .py_0p5()
                 .rounded_sm()
@@ -441,9 +439,10 @@ pub fn render_inspector(
                     ),
             )
         })
-        .when(!row.companion_images.is_empty() || !row.sidecar_files.is_empty(), |el| {
-            el.child(chips)
-        })
+        .when(
+            !row.companion_images.is_empty() || !row.sidecar_files.is_empty(),
+            |el| el.child(chips),
+        )
         .child(
             div()
                 .flex()
@@ -647,7 +646,12 @@ fn empty_inspector(width: f32, msg: &str, palette: &ThemePalette) -> impl IntoEl
                 .text_color(palette.text_muted)
                 .child("INSPECTOR & CURATION"),
         )
-        .child(div().text_sm().text_color(palette.text_secondary).child(msg.to_string()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.text_secondary)
+                .child(msg.to_string()),
+        )
 }
 
 fn meta_chip(label: impl Into<SharedString>, palette: &ThemePalette) -> impl IntoElement {

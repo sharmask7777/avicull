@@ -22,8 +22,8 @@ use avicull::organizer::rollup_sync::{
 use avicull::organizer::taxonomy_search::TaxonomyIndex;
 use avicull::storage::cloud::hydrate_dataless_files;
 use avicull::types::{
-    AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode,
-    RenderCatalogConfig, ReviewState, RoutingTier,
+    AssetBundle, AssetCategory, BundleDecision, CancelToken, OrganizationMode, RenderCatalogConfig,
+    ReviewState, RoutingTier,
 };
 use gpui::{
     div, prelude::*, px, rgba, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
@@ -657,11 +657,7 @@ impl AvicullApp {
     }
 
     /// Updates the catalog grid subdirectory/trip filter and recomputes filtered indices.
-    pub fn set_grid_subdirectory_filter(
-        &mut self,
-        subdir: Option<String>,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_grid_subdirectory_filter(&mut self, subdir: Option<String>, cx: &mut Context<Self>) {
         self.grid.subdirectory_filter = subdir;
         if let Some(snap) = self.snapshot.clone() {
             self.grid.recompute(&snap);
@@ -732,18 +728,25 @@ impl AvicullApp {
         cx.notify();
     }
 
-    /// Steps the active selection and open Loupe by `delta`.
-    pub fn step_loupe(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let Some(snap) = self.snapshot.clone() else {
+    fn sync_loupe_to_active(&mut self) {
+        let Some(snap) = self.snapshot.as_ref() else {
             return;
         };
-        let _ = self.grid.move_active(delta, &snap);
         if let (Some(loupe), Some(row_index)) = (&mut self.loupe, self.grid.active_row_index()) {
             if let Some(row) = snap.rows.get(row_index) {
                 loupe.bundle_id = row.bundle_id.clone();
                 loupe.row_index = row_index;
             }
         }
+    }
+
+    /// Steps the active selection and open Loupe by `delta`.
+    pub fn step_loupe(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let _ = self.grid.move_active(delta, &snap);
+        self.sync_loupe_to_active();
         cx.notify();
     }
 
@@ -822,6 +825,7 @@ impl AvicullApp {
             if let Some(new_snap) = self.snapshot.clone() {
                 let _ = self.grid.advance_next(&new_snap);
             }
+            self.sync_loupe_to_active();
         }
         cx.notify();
 
@@ -905,6 +909,8 @@ impl AvicullApp {
     }
 
     /// Commits the current Inspector species autocomplete selection (or typed text).
+    ///
+    /// When 2+ items are selected, applies the correction to every selected bundle.
     pub fn commit_inspector_species(&mut self, advance: bool, cx: &mut Context<Self>) {
         let (cat, species) = if let Some(m) = self.inspector.selected_suggestion() {
             (m.category.clone(), m.common_name.clone())
@@ -918,7 +924,84 @@ impl AvicullApp {
         self.inspector.blur_species_input();
         self.inspector.species_query.clear();
         self.inspector.taxonomy_suggestions.clear();
-        self.apply_species_correction(&cat, &species, advance, cx);
+        if self.grid.selected_bundle_ids.len() >= 2 {
+            self.apply_species_correction_to_selected(&cat, &species, cx);
+        } else {
+            self.apply_species_correction(&cat, &species, advance, cx);
+        }
+    }
+
+    /// Applies a species correction to every bundle in `selected_bundle_ids`.
+    pub fn apply_species_correction_to_selected(
+        &mut self,
+        category: &str,
+        new_species: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let ids: Vec<String> = self.grid.selected_bundle_ids.iter().cloned().collect();
+        if ids.is_empty() {
+            return;
+        }
+        let targets: Vec<usize> = snap
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| ids.iter().any(|id| id == &r.bundle_id))
+            .map(|(i, _)| i)
+            .collect();
+        let prev_rows = snapshot_rows(&snap, &targets);
+        let opt_species = new_species.to_string();
+        let opt_slug = avicull::organizer::sanitize_species_slug(new_species);
+        let opt_cat = category.to_string();
+
+        self.apply_optimistic_rows(&targets, |r| {
+            r.assigned_species.clone_from(&opt_species);
+            r.assigned_species_slug.clone_from(&opt_slug);
+            r.review_state = ReviewState::HumanCorrected;
+            r.is_user_override = true;
+            r.routing_tier = RoutingTier::ConfirmedSpecies;
+            let Ok(parsed) = opt_cat.parse::<AssetCategory>();
+            r.category = parsed;
+        });
+        cx.notify();
+
+        let label = format!("Set {new_species}");
+        for id in ids {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            let _ = self.db_writer.send(DbWriteJob::Correct {
+                manifest_path: snap.manifest_path.clone(),
+                operating_root: snap.archive_root.clone(),
+                mode: snap.mode,
+                bundle_id: id.clone(),
+                category: category.to_string(),
+                new_species: new_species.to_string(),
+                propagate_burst: false,
+                reply: reply_tx,
+            });
+            let wait_task = cx
+                .background_executor()
+                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+            let row_prev: Vec<(usize, avicull::catalog::service::CatalogRow)> = prev_rows
+                .iter()
+                .filter(|(_, r)| r.bundle_id == id)
+                .cloned()
+                .collect();
+            let label_clone = label.clone();
+            cx.spawn(async move |this, cx| {
+                let result = wait_task.await.and_then(|inner| inner);
+                let _ = this.update(cx, |app, cx| match result {
+                    Ok(outcome) => app.finish_edit_outcome(outcome, &label_clone, cx),
+                    Err(err) => {
+                        app.rollback_rows(&row_prev);
+                        app.push_toast(ToastLevel::Error, "Batch correction failed", Some(err), cx);
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     /// Applies a species correction on the serialized DB worker with optimistic update & rollback.
@@ -955,6 +1038,7 @@ impl AvicullApp {
             if let Some(new_snap) = self.snapshot.clone() {
                 let _ = self.grid.advance_next(&new_snap);
             }
+            self.sync_loupe_to_active();
         }
         cx.notify();
 
@@ -1023,12 +1107,7 @@ impl AvicullApp {
         .detach();
     }
 
-    fn finish_edit_outcome(
-        &mut self,
-        outcome: EditOutcome,
-        label: &str,
-        cx: &mut Context<Self>,
-    ) {
+    fn finish_edit_outcome(&mut self, outcome: EditOutcome, label: &str, cx: &mut Context<Self>) {
         self.apply_updated_pairs(&outcome.updated);
         if !outcome.undo_entries.is_empty() {
             self.undo_stack.push(outcome.undo_entries);
@@ -1187,6 +1266,10 @@ impl AvicullApp {
             return;
         };
         let needs_flush = self.html_sync.is_dirty(&root);
+        // Clear dirty before spawning so concurrent edits during rendering remain dirty.
+        if needs_flush {
+            self.html_sync.clear_dirty(&root);
+        }
         let html_path = root.join("catalog.html");
         let bg_root = root.clone();
         let bg_html = html_path;
@@ -1205,7 +1288,7 @@ impl AvicullApp {
                         "Failed to refresh catalog.html".to_string(),
                         err.to_string(),
                         ToastLevel::Error,
-                        false,
+                        true,
                     ));
                 }
             }
@@ -1214,7 +1297,7 @@ impl AvicullApp {
                     "catalog.html not found — run Render Catalog first".to_string(),
                     bg_html.display().to_string(),
                     ToastLevel::Warning,
-                    needs_flush,
+                    false,
                 ));
             }
             if let Err(err) = open_path_in_default_app(&bg_html) {
@@ -1222,27 +1305,21 @@ impl AvicullApp {
                     "Could not open catalog.html".to_string(),
                     err.to_string(),
                     ToastLevel::Error,
-                    needs_flush,
+                    false,
                 ));
             }
-            Ok(needs_flush)
+            Ok(())
         });
 
         cx.spawn(async move |this, cx| {
-            let res = task.await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(flushed) => {
-                    if flushed {
-                        app.html_sync.clear_dirty(&root);
-                    }
-                }
-                Err((msg, detail, level, flushed)) => {
-                    if flushed {
-                        app.html_sync.clear_dirty(&root);
+            if let Err((msg, detail, level, restore_dirty)) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    if restore_dirty {
+                        app.html_sync.mark_dirty(root);
                     }
                     app.push_toast(level, msg, Some(detail), cx);
-                }
-            });
+                });
+            }
         })
         .detach();
     }
@@ -1482,6 +1559,7 @@ impl AvicullApp {
 
         if self.snapshot.is_some()
             && self.active_action_sheet.is_none()
+            && (self.loupe.is_some() || self.active_view == ActiveView::CatalogGrid)
             && !mods.platform
             && !mods.control
             && !mods.alt

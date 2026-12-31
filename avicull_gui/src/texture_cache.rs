@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use avicull::catalog::previews::{resolve_preview_bytes, PreviewBytesResult};
 use avicull::catalog::service::CatalogRow;
+use gpui::RenderImage;
 
 /// Default memory budget for grid thumbnail textures (256 MiB).
 pub const DEFAULT_GRID_BUDGET_BYTES: usize = 256 * 1024 * 1024;
@@ -20,7 +21,7 @@ pub const DEFAULT_LOUPE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_DECODE_WORKERS: usize = 3;
 
 /// Decoded RGBA image stored in the bounded LRU cache.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct CachedImage {
     /// Image width in pixels.
     pub width: u32,
@@ -28,18 +29,39 @@ pub struct CachedImage {
     pub height: u32,
     /// Tightly packed 8-bit RGBA pixel buffer (`width * height * 4` bytes).
     pub rgba: Vec<u8>,
+    /// Pre-swizzled BGRA GPUI render image built once on decode to avoid per-frame copies.
+    pub render_image: Arc<RenderImage>,
     /// Source encoded MIME type reported by [`resolve_preview_bytes`].
     pub mime: &'static str,
 }
 
+impl PartialEq for CachedImage {
+    fn eq(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.rgba == other.rgba
+            && self.mime == other.mime
+    }
+}
+
+impl Eq for CachedImage {}
+
 impl CachedImage {
-    /// Constructs a cached image from pre-decoded RGBA bytes.
+    /// Constructs a cached image from pre-decoded RGBA bytes, building the BGRA [`RenderImage`] once.
     #[must_use]
     pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>, mime: &'static str) -> Self {
+        let mut bgra = rgba.clone();
+        for pixel in bgra.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let buf = image::RgbaImage::from_raw(width, height, bgra)
+            .unwrap_or_else(|| image::RgbaImage::new(1, 1));
+        let render_image = Arc::new(RenderImage::new(vec![image::Frame::new(buf)]));
         Self {
             width,
             height,
             rgba,
+            render_image,
             mime,
         }
     }

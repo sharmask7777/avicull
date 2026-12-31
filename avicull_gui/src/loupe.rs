@@ -1,11 +1,12 @@
 //! High-resolution fullscreen Loupe overlay with instant preview fallback.
 
+use std::sync::Arc;
+
 use gpui::{
     div, img, prelude::*, px, rgb, rgba, Context, FontWeight, ImageSource, MouseButton, ObjectFit,
 };
 
 use crate::app::{AvicullApp, LoupeState};
-use crate::catalog_grid::cached_to_render_image;
 use crate::theme::ThemePalette;
 
 /// Renders the high-resolution Loupe overlay for `loupe`.
@@ -28,10 +29,10 @@ pub fn render_loupe(
         .as_ref()
         .and_then(|s| s.rows.get(loupe.row_index));
     let total = app.grid.filtered_indices.len();
-    let pos_label = app
-        .grid
-        .active_index
-        .map_or_else(|| format!("1 / {total}"), |i| format!("{} / {total}", i + 1));
+    let pos_label = app.grid.active_index.map_or_else(
+        || format!("1 / {total}"),
+        |i| format!("{} / {total}", i + 1),
+    );
 
     let title = row_opt.map_or_else(
         || loupe.bundle_id.clone(),
@@ -70,7 +71,7 @@ pub fn render_loupe(
     };
 
     let stage = if let Some(cached) = img_opt {
-        img(ImageSource::Render(cached_to_render_image(&cached)))
+        img(ImageSource::Render(Arc::clone(&cached.render_image)))
             .max_w_full()
             .max_h_full()
             .object_fit(ObjectFit::Contain)
@@ -104,9 +105,12 @@ pub fn render_loupe(
         .flex()
         .flex_col()
         .justify_between()
-        .on_mouse_down(MouseButton::Left, cx.listener(|_this, _ev, _window, cx| {
-            cx.stop_propagation();
-        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|_this, _ev, _window, cx| {
+                cx.stop_propagation();
+            }),
+        )
         .child(
             div()
                 .h(px(48.0))

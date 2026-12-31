@@ -8,7 +8,7 @@ use avicull::catalog::service::{CatalogFilter, CatalogRow, CatalogSnapshot, Cata
 use avicull::types::{AssetCategory, ReviewState, RoutingTier};
 use gpui::{
     div, img, prelude::*, px, rgba, uniform_list, Context, FontWeight, ImageSource, MouseButton,
-    ObjectFit, RenderImage, SharedString, UniformListScrollHandle,
+    ObjectFit, SharedString, UniformListScrollHandle,
 };
 
 use crate::app::AvicullApp;
@@ -209,7 +209,10 @@ impl CatalogGridState {
             Some(0)
         };
         if let Some(pos) = self.active_index {
-            if self.selection_anchor.is_none_or(|a| a >= self.filtered_indices.len()) {
+            if self
+                .selection_anchor
+                .is_none_or(|a| a >= self.filtered_indices.len())
+            {
                 self.selection_anchor = Some(pos);
             }
         } else {
@@ -406,18 +409,6 @@ impl CatalogGridState {
     }
 }
 
-/// Converts a decoded RGBA [`CachedImage`] into a BGRA GPUI [`RenderImage`].
-#[must_use]
-pub fn cached_to_render_image(cached: &CachedImage) -> Arc<RenderImage> {
-    let mut bgra = cached.rgba.clone();
-    for pixel in bgra.as_chunks_mut::<4>().0 {
-        pixel.swap(0, 2);
-    }
-    let buf = image::RgbaImage::from_raw(cached.width, cached.height, bgra)
-        .unwrap_or_else(|| image::RgbaImage::new(1, 1));
-    Arc::new(RenderImage::new(vec![image::Frame::new(buf)]))
-}
-
 /// Renders the virtualized catalog grid, filter bar, and floating multi-selection bar.
 pub fn render_catalog_grid(
     app: &mut AvicullApp,
@@ -426,7 +417,10 @@ pub fn render_catalog_grid(
     cx: &mut Context<AvicullApp>,
 ) -> impl IntoElement {
     let Some(snap) = app.snapshot.clone() else {
-        return div().id("catalog-grid-empty").size_full().into_any_element();
+        return div()
+            .id("catalog-grid-empty")
+            .size_full()
+            .into_any_element();
     };
     let counts = app.grid.status_counts(&snap);
     let cols = app.grid.columns_for_width(container_width);
@@ -483,83 +477,87 @@ pub fn render_catalog_grid(
         let entity = cx.entity().clone();
         let scroll_handle = app.grid.scroll_handle.clone();
 
-        uniform_list("catalog-virtual-grid", total_rows, move |range, _window, cx| {
-            let gen = entity.update(cx, |this, _| {
-                this.grid.bump_viewport_if_changed(range.clone(), &cache);
-                this.grid.viewport_generation
-            });
+        uniform_list(
+            "catalog-virtual-grid",
+            total_rows,
+            move |range, _window, cx| {
+                let gen = entity.update(cx, |this, _| {
+                    this.grid.bump_viewport_if_changed(range.clone(), &cache);
+                    this.grid.viewport_generation
+                });
 
-            // Pre-fetch visible rows + small overscan window.
-            let pre_start = range.start.saturating_sub(OVERSCAN_ROWS);
-            let pre_end = (range.end + OVERSCAN_ROWS).min(total_rows);
-            for r in pre_start..pre_end {
-                let start = r * cols;
-                let end = (start + cols).min(filtered.len());
-                for &row_idx in &filtered[start..end] {
-                    if let Some(row) = snap.rows.get(row_idx) {
-                        if !row.is_evicted {
-                            cache.request(
-                                format!("grid:{}", row.bundle_id),
-                                row.clone(),
-                                root.clone(),
-                                false,
-                                gen,
-                            );
+                // Pre-fetch visible rows + small overscan window.
+                let pre_start = range.start.saturating_sub(OVERSCAN_ROWS);
+                let pre_end = (range.end + OVERSCAN_ROWS).min(total_rows);
+                for r in pre_start..pre_end {
+                    let start = r * cols;
+                    let end = (start + cols).min(filtered.len());
+                    for &row_idx in &filtered[start..end] {
+                        if let Some(row) = snap.rows.get(row_idx) {
+                            if !row.is_evicted {
+                                cache.request(
+                                    format!("grid:{}", row.bundle_id),
+                                    row.clone(),
+                                    root.clone(),
+                                    false,
+                                    gen,
+                                );
+                            }
                         }
                     }
                 }
-            }
 
-            let mut out = Vec::with_capacity(range.len());
-            for row_num in range {
-                let start = row_num * cols;
-                let end = (start + cols).min(filtered.len());
-                let mut row_el = div()
-                    .w_full()
-                    .h(px(card_height + GRID_GAP))
-                    .flex()
-                    .flex_row()
-                    .gap(px(GRID_GAP))
-                    .px_3()
-                    .pb(px(GRID_GAP));
+                let mut out = Vec::with_capacity(range.len());
+                for row_num in range {
+                    let start = row_num * cols;
+                    let end = (start + cols).min(filtered.len());
+                    let mut row_el = div()
+                        .w_full()
+                        .h(px(card_height + GRID_GAP))
+                        .flex()
+                        .flex_row()
+                        .gap(px(GRID_GAP))
+                        .px_3()
+                        .pb(px(GRID_GAP));
 
-                for (pos, &row_idx) in filtered.iter().enumerate().take(end).skip(start) {
-                    let Some(row) = snap.rows.get(row_idx) else {
-                        continue;
-                    };
-                    let is_active = active_idx == Some(pos);
-                    let is_selected = selected.contains(&row.bundle_id);
-                    let cached = cache.get(&format!("grid:{}", row.bundle_id));
-                    let entity_click = entity.clone();
+                    for (pos, &row_idx) in filtered.iter().enumerate().take(end).skip(start) {
+                        let Some(row) = snap.rows.get(row_idx) else {
+                            continue;
+                        };
+                        let is_active = active_idx == Some(pos);
+                        let is_selected = selected.contains(&row.bundle_id);
+                        let cached = cache.get(&format!("grid:{}", row.bundle_id));
+                        let entity_click = entity.clone();
 
-                    let card = render_grid_card(
-                        row,
-                        pos,
-                        card_height,
-                        is_active,
-                        is_selected,
-                        cached,
-                        &palette_copy,
-                        move |ev, _window, cx| {
-                            let shift = ev.modifiers.shift;
-                            let cmd = ev.modifiers.platform;
-                            entity_click.update(cx, |this, cx| {
-                                this.handle_grid_card_click(pos, shift, cmd, cx);
-                            });
-                        },
-                    );
-                    row_el = row_el.child(div().flex_1().min_w_0().child(card));
+                        let card = render_grid_card(
+                            row,
+                            pos,
+                            card_height,
+                            is_active,
+                            is_selected,
+                            cached,
+                            &palette_copy,
+                            move |ev, _window, cx| {
+                                let shift = ev.modifiers.shift;
+                                let cmd = ev.modifiers.platform;
+                                entity_click.update(cx, |this, cx| {
+                                    this.handle_grid_card_click(pos, shift, cmd, cx);
+                                });
+                            },
+                        );
+                        row_el = row_el.child(div().flex_1().min_w_0().child(card));
+                    }
+
+                    // Pad incomplete final row so cards keep uniform width.
+                    for _ in end..(start + cols) {
+                        row_el = row_el.child(div().flex_1().min_w_0());
+                    }
+
+                    out.push(row_el);
                 }
-
-                // Pad incomplete final row so cards keep uniform width.
-                for _ in end..(start + cols) {
-                    row_el = row_el.child(div().flex_1().min_w_0());
-                }
-
-                out.push(row_el);
-            }
-            out
-        })
+                out
+            },
+        )
         .track_scroll(&scroll_handle)
         .flex_1()
         .min_h_0()
@@ -575,7 +573,16 @@ pub fn render_catalog_grid(
         .flex_col()
         .bg(palette.surface_base)
         .child(toolbar)
-        .child(div().flex_1().min_h_0().w_full().pt_2().flex().flex_col().child(grid_body))
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pt_2()
+                .flex()
+                .flex_col()
+                .child(grid_body),
+        )
         .when(multi_count >= 2, |el| {
             el.child(render_multi_selection_bar(multi_count, palette, cx))
         })
@@ -722,7 +729,8 @@ fn render_filter_toolbar(
                                 .text_xs()
                                 .text_color(palette.text_primary)
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
-                                    let next = cycle_option(&categories, &this.grid.category_filter);
+                                    let next =
+                                        cycle_option(&categories, &this.grid.category_filter);
                                     this.set_grid_category_filter(next, cx);
                                 }))
                                 .child(category_label),
@@ -854,11 +862,11 @@ fn render_grid_card(
         ReviewState::HumanValidated => ("✓ Validated", palette.human_badge, palette.human_badge_bg),
         ReviewState::HumanCorrected => ("✎ Corrected", palette.human_badge, palette.human_badge_bg),
         ReviewState::None => match row.routing_tier {
-            RoutingTier::ConfirmedSpecies => {
-                ("Confirmed", palette.confirmed, palette.confirmed_bg)
-            }
+            RoutingTier::ConfirmedSpecies => ("Confirmed", palette.confirmed, palette.confirmed_bg),
             RoutingTier::NeedsReview => ("Review", palette.review, palette.review_bg),
-            RoutingTier::NoBirdDetected => ("No Subject", palette.text_muted, palette.surface_sidebar),
+            RoutingTier::NoBirdDetected => {
+                ("No Subject", palette.text_muted, palette.surface_sidebar)
+            }
         },
     };
     let thumb_h = (card_height - 56.0).max(80.0);
@@ -869,7 +877,7 @@ fn render_grid_card(
     };
 
     let thumb_el = if let Some(image) = cached {
-        img(ImageSource::Render(cached_to_render_image(&image)))
+        img(ImageSource::Render(Arc::clone(&image.render_image)))
             .w_full()
             .h(px(thumb_h))
             .object_fit(ObjectFit::Cover)
@@ -946,7 +954,10 @@ fn render_grid_card(
                             div()
                                 .text_xs()
                                 .text_color(palette.text_muted)
-                                .child(format!("{:.0}%", (row.confidence * 100.0).clamp(0.0, 100.0))),
+                                .child(format!(
+                                    "{:.0}%",
+                                    (row.confidence * 100.0).clamp(0.0, 100.0)
+                                )),
                         ),
                 ),
         )

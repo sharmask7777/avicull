@@ -163,13 +163,7 @@ fn seed_curation_archive(root: &Path, mode: OrganizationMode) -> Vec<String> {
                 "Mycteria leucocephala",
                 0.58,
             ),
-            pred(
-                "mallar3",
-                "Mallard",
-                "Mallard",
-                "Anas platyrhynchos",
-                0.42,
-            ),
+            pred("mallar3", "Mallard", "Mallard", "Anas platyrhynchos", 0.42),
         ],
     );
     let (d3, b3) = make_bundle_pair(
@@ -237,12 +231,8 @@ fn seed_curation_archive(root: &Path, mode: OrganizationMode) -> Vec<String> {
         &format!(r#"{{"mode":"{mode_str}"}}"#),
     )
     .expect("record run");
-    db.record_bundles(
-        "run-1",
-        &[d1, d2, d3, d4, d5],
-        &[b1, b2, b3, b4, b5],
-    )
-    .expect("record bundles");
+    db.record_bundles("run-1", &[d1, d2, d3, d4, d5], &[b1, b2, b3, b4, b5])
+        .expect("record bundles");
     db.complete_run("run-1").expect("complete run");
 
     vec![
@@ -481,7 +471,10 @@ fn test_rapid_curation_v_1_c_b_and_undo(cx: &mut TestAppContext) {
     window
         .read_with(&vcx, |app, _| {
             let snap = app.snapshot.as_ref().expect("snapshot");
-            assert_eq!(app.grid.active_row(snap).map(|r| r.bundle_id.as_str()), Some("b-1"));
+            assert_eq!(
+                app.grid.active_row(snap).map(|r| r.bundle_id.as_str()),
+                Some("b-1")
+            );
         })
         .expect("check initial row");
 
@@ -507,8 +500,9 @@ fn test_rapid_curation_v_1_c_b_and_undo(cx: &mut TestAppContext) {
         "renamed primary exists on disk: resolved={} original={} files={:?}",
         p1_resolved.display(),
         _b1.primary_image.display(),
-        std::fs::read_dir(tmp.path().join("TripA"))
-            .map(|it| it.filter_map(|e| e.ok().map(|e| e.file_name())).collect::<Vec<_>>())
+        std::fs::read_dir(tmp.path().join("TripA")).map(|it| it
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect::<Vec<_>>())
     );
 
     // 2. Press `B` to enable burst propagation, then press `1` to apply top-1 candidate (Painted Stork)
@@ -516,7 +510,10 @@ fn test_rapid_curation_v_1_c_b_and_undo(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("b");
     window
         .read_with(&vcx, |app, _| {
-            assert!(app.inspector.propagate_burst, "B should toggle burst propagation on");
+            assert!(
+                app.inspector.propagate_burst,
+                "B should toggle burst propagation on"
+            );
         })
         .expect("burst toggled");
     vcx.simulate_keystrokes("1");
@@ -614,8 +611,9 @@ fn test_parent_rollup_edit_writes_through_to_child_and_marks_both_dirty(cx: &mut
         "child_resolved={} parent_primary={} files={:?}",
         child_resolved.display(),
         parent_bundle.primary_image.display(),
-        std::fs::read_dir(&child_root)
-            .map(|it| it.filter_map(|e| e.ok().map(|e| e.file_name())).collect::<Vec<_>>())
+        std::fs::read_dir(&child_root).map(|it| it
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect::<Vec<_>>())
     );
     assert!(child_resolved.to_string_lossy().contains("Painted_Stork"));
     assert!(parent_bundle.primary_image.exists());
@@ -703,6 +701,43 @@ fn test_loupe_opens_steps_and_closes_with_escape(cx: &mut TestAppContext) {
             assert!(app.loupe.is_none(), "escape should close loupe");
         })
         .expect("loupe closed");
+
+    // Re-open loupe on b-1, press `v` (validate & advance) -> BOTH grid and loupe advance to b-2.
+    vcx.simulate_keystrokes("space");
+    vcx.simulate_keystrokes("v");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |app, _| {
+            let snap = app.snapshot.as_ref().expect("snapshot");
+            assert_eq!(
+                app.grid.active_row(snap).map(|r| r.bundle_id.as_str()),
+                Some("b-2"),
+                "grid should advance to b-2 on V inside loupe"
+            );
+            assert_eq!(
+                app.loupe.as_ref().map(|l| l.bundle_id.as_str()),
+                Some("b-2"),
+                "loupe must stay in sync with grid after V"
+            );
+        })
+        .expect("loupe synced after V");
+    vcx.simulate_keystrokes("escape");
+
+    // Pressing `v` in HelpGuide must NOT validate or mutate any bundle.
+    let manifest_path = tmp.path().join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.set_active_view(avicull_gui::app::ActiveView::HelpGuide, cx);
+        })
+        .expect("switch to help guide");
+    vcx.simulate_keystrokes("v");
+    vcx.run_until_parked();
+    let (d2_after, _, _) = read_bundle_decision(&manifest_path, "b-2");
+    assert_eq!(
+        d2_after.review_state,
+        ReviewState::None,
+        "V in HelpGuide must not validate b-2"
+    );
 
     // Verify `i` is also guarded when an action sheet is open.
     window
