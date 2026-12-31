@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "avicull_gui"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-UI GPUI desktop shell for avicull"
+license = "MIT"
+
+[dependencies]
+avicull = { path = ".." }
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+
+[lints.clippy]
+disallowed_methods = "deny"
+disallowed_types = "deny"
