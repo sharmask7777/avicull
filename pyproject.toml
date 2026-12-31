@@ -77,6 +77,7 @@ type = "forbidden"
 source_modules = [
     "scripts._shared",
     "scripts.assert_crate_module_edges",
+    "scripts.assert_gui_ui_only",
     "scripts.build_gazetteer",
     "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
@@ -93,6 +94,7 @@ type = "independence"
 modules = [
     "scripts._shared",
     "scripts.assert_crate_module_edges",
+    "scripts.assert_gui_ui_only",
     "scripts.build_gazetteer",
     "scripts.build_inat_vertebrates",
     "scripts.build_taxonomy_embeddings",
