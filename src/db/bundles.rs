@@ -602,7 +602,7 @@ impl ManifestDb {
     /// Looks up all stored bundle decisions and metadata, omitting the `visual_embedding` BLOB column.
     ///
     /// # Errors
-    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or deserialized.
     pub fn get_all_bundles(
         &self,
         run_id: Option<&str>,

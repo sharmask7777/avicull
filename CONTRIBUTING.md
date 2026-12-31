@@ -199,8 +199,21 @@ When submitting a pull request:
 
 ## 9. Continuous Integration & Creating a Release
 
-### CI Sanity Checks
-Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-14`), running formatting, Clippy, the stage 3a compiler-grade lints (`lint-and-format` job, `AVICULL_REQUIRE_LINTS=1`), Rust tests (`cargo test --locked`), Python/gazetteer checks, and `cargo build --release --locked`.
+### `avicull_gui` Desktop App Workspace
+The pure-UI GPUI desktop shell lives in its own standalone Cargo workspace (`avicull_gui/`). See [`avicull_gui/README.md`](avicull_gui/README.md) for architecture boundaries and shortcuts.
+```bash
+# Enforce pure-UI normal dependency boundary
+python3 scripts/assert_gui_ui_only.py
+
+# Format, Clippy (enforces avicull_gui/clippy.toml), and #[gpui::test] suite
+(cd avicull_gui && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+
+# Build and package target/Avicull.app
+./scripts/bundle_gui_app.sh
+```
+
+### Continuous Integration Sanity Checks
+Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-15`), running formatting, Clippy, the stage 3a compiler-grade lints (`lint-and-format` job, `AVICULL_REQUIRE_LINTS=1`), Rust tests (`cargo test --locked`), Python/gazetteer checks, `cargo build --release --locked`, and the `avicull-gui` job (`scripts/assert_gui_ui_only.py`, `avicull_gui` fmt/clippy/tests, and deterministic fixture HTML parity).
 
 ### Automated Releases on Merge to `main` (Recommended)
 [`.github/workflows/release_on_merge.yml`](.github/workflows/release_on_merge.yml) automatically extracts `version` from `Cargo.toml`, auto-increments the patch version if tag `v${VERSION}` exists, builds on `macos-14`, packages `avicull-v${VERSION}-aarch64-apple-darwin.tar.gz` with its `.sha256`, and publishes a GitHub Release.

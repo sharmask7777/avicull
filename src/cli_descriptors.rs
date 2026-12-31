@@ -306,8 +306,8 @@ pub fn all_command_descriptors() -> Vec<CommandDescriptor> {
 /// Formats a shell-quoted `avicull <subcommand> ...` command preview string for `id`.
 ///
 /// Keys in `values` match [`FieldDescriptor::key`] (e.g. `"input"`, `"min_confidence"`,
-/// `"propagate_burst"`). For [`CommandId::Update`], `--check` is emitted by default unless
-/// explicitly set to `"false"` (`#116`).
+/// `"propagate_burst"`). For check-only commands such as [`CommandId::Update`] (`#116`),
+/// `--check` is always emitted.
 #[must_use]
 pub fn format_cli_preview(id: CommandId, values: &BTreeMap<String, String>) -> String {
     let mut parts = vec!["avicull".to_string(), id.cli_name().to_string()];
