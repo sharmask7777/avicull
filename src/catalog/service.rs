@@ -210,6 +210,11 @@ impl CatalogSnapshot {
         };
 
         let raw_bundles = db.get_all_bundles_lightweight(None)?;
+        let active_ops = if mode == OrganizationMode::InPlace {
+            HashMap::new()
+        } else {
+            db.get_all_active_operations_by_bundle()?
+        };
         let child_sync_records = db.get_child_sync_records()?;
         let directory_locations = db.get_all_directory_locations()?;
         let bundle_locations = db.get_all_bundle_locations()?;
@@ -227,7 +232,32 @@ impl CatalogSnapshot {
                 owning_child_by_bundle.insert(bundle.bundle_id.clone(), child_idx);
             }
 
-            let item = CatalogItem::from_bundle_and_decision(&bundle, &decision, None, None, None);
+            let resolved_current_path = active_ops.get(&bundle.bundle_id).and_then(|ops| {
+                let target_type = match mode {
+                    OrganizationMode::InPlaceRename => "in_place_rename",
+                    OrganizationMode::HierarchicalHardlinkHierarchy => "hardlink",
+                    OrganizationMode::InPlace => return None,
+                };
+                ops.iter()
+                    .rev()
+                    .find(|op| {
+                        op.operation_type == target_type
+                            && (op.source_path == bundle.primary_image
+                                || bundle
+                                    .primary_image
+                                    .file_name()
+                                    .is_some_and(|f| op.source_path.file_name() == Some(f)))
+                    })
+                    .map(|op| op.dest_path.clone())
+            });
+
+            let item = CatalogItem::from_bundle_and_decision(
+                &bundle,
+                &decision,
+                resolved_current_path,
+                None,
+                None,
+            );
             if let Some(ref subdir) = item.subdirectory {
                 insert_ancestor_dirs(&mut dir_set, subdir);
             }

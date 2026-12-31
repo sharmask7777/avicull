@@ -760,7 +760,7 @@ fn validate_encoded_image(bytes: &[u8]) -> Option<&'static str> {
         .with_guessed_format()
         .ok()?;
     let format = reader.format()?;
-    reader.into_dimensions().ok()?;
+    reader.decode().ok()?;
     Some(mime_for_image_format(format))
 }
 
@@ -796,11 +796,38 @@ fn is_web_renderable_path(path: &Path) -> bool {
     })
 }
 
+fn is_safe_single_component(name: &str) -> bool {
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+fn sanitize_subdirectory(sub: &str) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in Path::new(sub).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
 fn preview_cache_candidates(
     output_root: &Path,
     stem: &str,
     subdirectory: Option<&str>,
 ) -> Vec<(PathBuf, &'static str)> {
+    if !is_safe_single_component(stem) {
+        return Vec::new();
+    }
+
     let mut candidates = Vec::with_capacity(8);
     let webp_name = format!("{stem}.webp");
     let jpg_name = format!("{stem}.jpg");
@@ -812,29 +839,29 @@ fn preview_cache_candidates(
     candidates.push((root_unhidden.join(&jpg_name), "preview_jpg"));
     candidates.push((root_legacy.join(&jpg_name), "legacy_preview_jpg"));
 
-    if let Some(sub) = subdirectory {
-        let trimmed = sub.trim_matches('/');
-        if !trimmed.is_empty() && trimmed != "." {
-            let top_sub = trimmed.split('/').next().unwrap_or(trimmed);
-            let prefixes = if top_sub == trimmed {
-                vec![trimmed]
-            } else {
-                vec![trimmed, top_sub]
-            };
-            for prefix in prefixes {
-                let child_unhidden = output_root
-                    .join(prefix)
-                    .join(CATALOG_FILES_DIR)
-                    .join("previews");
-                let child_legacy = output_root
-                    .join(prefix)
-                    .join(LEGACY_CATALOG_FILES_DIR)
-                    .join("previews");
-                candidates.push((child_unhidden.join(&webp_name), "child_preview_webp"));
-                candidates.push((child_legacy.join(&webp_name), "child_legacy_preview_webp"));
-                candidates.push((child_unhidden.join(&jpg_name), "child_preview_jpg"));
-                candidates.push((child_legacy.join(&jpg_name), "child_legacy_preview_jpg"));
-            }
+    if let Some(sub) = subdirectory.and_then(sanitize_subdirectory) {
+        let top_sub = sub
+            .components()
+            .next()
+            .map_or_else(|| sub.clone(), |c| PathBuf::from(c.as_os_str()));
+        let prefixes = if top_sub == sub {
+            vec![sub]
+        } else {
+            vec![sub, top_sub]
+        };
+        for prefix in prefixes {
+            let child_unhidden = output_root
+                .join(&prefix)
+                .join(CATALOG_FILES_DIR)
+                .join("previews");
+            let child_legacy = output_root
+                .join(&prefix)
+                .join(LEGACY_CATALOG_FILES_DIR)
+                .join("previews");
+            candidates.push((child_unhidden.join(&webp_name), "child_preview_webp"));
+            candidates.push((child_legacy.join(&webp_name), "child_legacy_preview_webp"));
+            candidates.push((child_unhidden.join(&jpg_name), "child_preview_jpg"));
+            candidates.push((child_legacy.join(&jpg_name), "child_legacy_preview_jpg"));
         }
     }
 

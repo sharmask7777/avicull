@@ -5889,6 +5889,7 @@ impl serde_core::ser::Serialize for avicull::UpdateCheckResult
 pub fn avicull::UpdateCheckResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::UpdateCheckResult
 pub fn avicull::UpdateCheckResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub const avicull::APP_VERSION: &str
 pub const avicull::CATALOG_FILES_DIR: &str
 pub const avicull::CATALOG_FILES_DIR: &str
 pub const avicull::COCO_BIRD_CLASS_ID: usize

@@ -2061,7 +2061,8 @@ pub fn reclassify_from_cached_embeddings(
         existing_records.len()
     );
 
-    let fast_models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?;
+    let fast_models_dir =
+        resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt || args.dry_run)?;
     let mut checklist_args = args.clone();
     if args.dry_run {
         checklist_args.update_region_cache = false;

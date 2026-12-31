@@ -721,7 +721,11 @@ pub fn confirm_location(db: &ManifestDb, db_path: &Path, args: LocationArgs) -> 
             propagate_burst: false,
         },
     )?;
-    let refreshed = refresh_catalog_after_location(db, &resolve_operating_root(db_path));
+    let refreshed = if outcome.catalog_path.is_none() {
+        refresh_catalog_after_location(db, &resolve_operating_root(db_path))
+    } else {
+        None
+    };
 
     let mut confirmation = outcome.summary;
     if let Some(path) = &outcome.catalog_path {

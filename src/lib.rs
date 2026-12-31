@@ -53,6 +53,9 @@
 #![deny(unsafe_code)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::panic))]
 
+/// Package version of `avicull`, compiled from `Cargo.toml`.
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod burst;
 pub mod catalog;
 pub mod classifier;

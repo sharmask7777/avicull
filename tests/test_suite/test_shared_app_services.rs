@@ -626,3 +626,168 @@ fn test_html_sync_coordinator_debounce_and_flush_all() {
     // After flush, nothing remains due.
     assert!(coord.take_due(Duration::ZERO).is_empty());
 }
+
+#[test]
+fn test_resolve_preview_bytes_rejects_truncated_webp_body() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+
+    let webp_dir = root.join(CATALOG_FILES_DIR).join("previews");
+    fs::create_dir_all(&webp_dir).unwrap();
+
+    // Keep the valid WebP header bytes intact but truncate the encoded body.
+    let valid_webp = make_sample_webp_bytes();
+    assert!(valid_webp.len() > 24, "expected non-trivial WebP payload");
+    let truncated_len = (valid_webp.len() / 2).max(20);
+    fs::write(webp_dir.join("IMG_TRUNC.webp"), &valid_webp[..truncated_len]).unwrap();
+
+    let jpg_bytes = make_sample_image_bytes(image::ImageFormat::Jpeg);
+    let companion_path = root.join("IMG_TRUNC.JPG");
+    fs::write(&companion_path, &jpg_bytes).unwrap();
+
+    let row = CatalogRow {
+        bundle_id: "b-trunc".to_string(),
+        original_stem: "IMG_TRUNC".to_string(),
+        primary_image: root.join("IMG_TRUNC.ARW"),
+        current_path: root.join("IMG_TRUNC.ARW"),
+        companion_images: vec![companion_path],
+        sidecar_files: vec![],
+        relative_path: Some("IMG_TRUNC.ARW".into()),
+        trip_folder_name: "Trip".to_string(),
+        subdirectory: None,
+        capture_timestamp_ms: None,
+        capture_date: None,
+        location_name: None,
+        location_source: None,
+        burst_id: None,
+        assigned_species: "Painted Stork".to_string(),
+        assigned_species_slug: "Painted_Stork".to_string(),
+        scientific_name: None,
+        category: AssetCategory::Bird,
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        frame_confidence: 0.9,
+        confidence: 0.9,
+        detection_confidence: 0.9,
+        is_user_override: false,
+        review_state: ReviewState::None,
+        top_predictions: vec![],
+        is_local: true,
+        is_evicted: false,
+    };
+
+    match resolve_preview_bytes(&row, root, false) {
+        PreviewBytesResult::Bytes {
+            mime, source_label, ..
+        } => {
+            assert_eq!(mime, "image/jpeg");
+            assert_eq!(source_label, "companion_image");
+        }
+        other => panic!("expected truncated WebP to fall back to companion JPEG, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_resolve_preview_bytes_rejects_path_traversal_stem_and_subdirectory() {
+    let temp = TempDir::new().unwrap();
+    let outer = temp.path();
+    let root = outer.join("archive");
+    let secret_dir = outer.join(CATALOG_FILES_DIR).join("previews");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&secret_dir).unwrap();
+
+    let webp_bytes = make_sample_webp_bytes();
+    fs::write(secret_dir.join("secret.webp"), &webp_bytes).unwrap();
+    fs::write(outer.join("secret.webp"), &webp_bytes).unwrap();
+
+    let base_row = CatalogRow {
+        bundle_id: "b-trav".to_string(),
+        original_stem: "../secret".to_string(),
+        primary_image: root.join("IMG_TRAV.ARW"),
+        current_path: root.join("IMG_TRAV.ARW"),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        relative_path: Some("IMG_TRAV.ARW".into()),
+        trip_folder_name: "Trip".to_string(),
+        subdirectory: None,
+        capture_timestamp_ms: None,
+        capture_date: None,
+        location_name: None,
+        location_source: None,
+        burst_id: None,
+        assigned_species: "Painted Stork".to_string(),
+        assigned_species_slug: "Painted_Stork".to_string(),
+        scientific_name: None,
+        category: AssetCategory::Bird,
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        frame_confidence: 0.9,
+        confidence: 0.9,
+        detection_confidence: 0.9,
+        is_user_override: false,
+        review_state: ReviewState::None,
+        top_predictions: vec![],
+        is_local: false,
+        is_evicted: false,
+    };
+
+    assert_eq!(
+        resolve_preview_bytes(&base_row, &root, false),
+        PreviewBytesResult::Missing
+    );
+
+    let mut abs_stem = base_row.clone();
+    abs_stem.original_stem = "/etc/passwd".to_string();
+    assert_eq!(
+        resolve_preview_bytes(&abs_stem, &root, false),
+        PreviewBytesResult::Missing
+    );
+
+    let mut trav_subdir = base_row;
+    trav_subdir.original_stem = "secret".to_string();
+    trav_subdir.subdirectory = Some("..".to_string());
+    assert_eq!(
+        resolve_preview_bytes(&trav_subdir, &root, false),
+        PreviewBytesResult::Missing
+    );
+}
+
+#[test]
+fn test_catalog_snapshot_reflects_in_place_rename_current_path() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    seed_archive(root);
+
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open(&db_path).unwrap();
+
+    let (dec, bundle) = db.get_bundle_by_id("b-1").unwrap().unwrap();
+    let orig_path = bundle.primary_image.clone();
+    let renamed_path = root.join("Bharatpur").join("IMG_0001_Painted_Stork.ARW");
+    fs::create_dir_all(renamed_path.parent().unwrap()).unwrap();
+    fs::write(&renamed_path, b"renamed").unwrap();
+
+    db.record_run(
+        "run-rename",
+        root,
+        root,
+        false,
+        r#"{"mode":"in_place_rename"}"#,
+    )
+    .unwrap();
+    db.record_hardlink_operations(&[avicull::db::HardlinkOperation {
+        op_id: None,
+        run_id: "run-rename".to_string(),
+        bundle_id: bundle.bundle_id.clone(),
+        source_path: orig_path.clone(),
+        dest_path: renamed_path.clone(),
+        source_inode: 42,
+        status: "renamed".to_string(),
+        operation_type: "in_place_rename".to_string(),
+        executed_at: Some("2026-01-02T00:00:00Z".to_string()),
+    }])
+    .unwrap();
+    let _ = dec;
+
+    let snap = CatalogSnapshot::load(root, Some(OrganizationMode::InPlaceRename)).unwrap();
+    let row = snap.rows.iter().find(|r| r.bundle_id == "b-1").unwrap();
+    assert_eq!(row.current_path, renamed_path);
+}

@@ -295,6 +295,54 @@ impl ManifestDb {
         Ok(ops)
     }
 
+    /// Queries all active (`linked` or `renamed`) operations grouped by `bundle_id`, ordered by `op_id ASC`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub(crate) fn get_all_active_operations_by_bundle(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<HardlinkOperation>>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT op_id, run_id, bundle_id, source_path, dest_path, source_inode, status, executed_at, operation_type
+             FROM hardlink_operations
+             WHERE status IN ('linked', 'renamed') AND bundle_id IS NOT NULL
+             ORDER BY op_id ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let op_id: i64 = row.get(0)?;
+            let run_id: String = row.get(1)?;
+            let b_id: String = row.get(2)?;
+            let source_str: String = row.get(3)?;
+            let dest_str: String = row.get(4)?;
+            let source_inode: i64 = row.get(5)?;
+            let status: String = row.get(6)?;
+            let executed_at: Option<String> = row.get(7)?;
+            let operation_type: String = row.get(8).unwrap_or_else(|_| "hardlink".to_string());
+
+            Ok(HardlinkOperation {
+                op_id: Some(op_id),
+                run_id,
+                bundle_id: b_id,
+                source_path: PathBuf::from(source_str),
+                dest_path: PathBuf::from(dest_str),
+                source_inode: source_inode as u64,
+                status,
+                operation_type,
+                executed_at,
+            })
+        })?;
+
+        let mut map: std::collections::HashMap<String, Vec<HardlinkOperation>> =
+            std::collections::HashMap::new();
+        for r in rows {
+            let op = r?;
+            map.entry(op.bundle_id.clone()).or_default().push(op);
+        }
+        Ok(map)
+    }
+
     /// Updates the destination path and status for a hardlink operation by op_id.
     ///
     /// # Errors
