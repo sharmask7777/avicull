@@ -59,8 +59,191 @@ pub fn avicull::cache::ThrottledBackend<B>::read_range<'life0, 'life1, 'async_tr
 impl<B> core::clone::Clone for avicull::cache::ThrottledBackend<B>
 pub fn avicull::cache::ThrottledBackend<B>::clone(&self) -> Self
 pub mod avicull::catalog
+pub mod avicull::catalog::previews
+pub enum avicull::catalog::previews::PreviewBytesResult
+pub avicull::catalog::previews::PreviewBytesResult::Bytes
+pub avicull::catalog::previews::PreviewBytesResult::Bytes::data: alloc::vec::Vec<u8>
+pub avicull::catalog::previews::PreviewBytesResult::Bytes::mime: &'static str
+pub avicull::catalog::previews::PreviewBytesResult::Bytes::source_label: &'static str
+pub avicull::catalog::previews::PreviewBytesResult::CloudEvicted
+pub avicull::catalog::previews::PreviewBytesResult::Missing
+impl core::clone::Clone for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::previews::PreviewBytesResult
+impl core::cmp::PartialEq for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::catalog::previews::PreviewBytesResult
+pub struct avicull::catalog::previews::PreviewMigrationStats
+pub avicull::catalog::previews::PreviewMigrationStats::converted: usize
+pub avicull::catalog::previews::PreviewMigrationStats::failed: usize
+pub avicull::catalog::previews::PreviewMigrationStats::skipped: usize
+impl core::clone::Clone for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::previews::PreviewMigrationStats
+impl core::cmp::PartialEq for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::default() -> Self
+impl core::fmt::Debug for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::catalog::previews::PreviewMigrationStats
+impl core::marker::StructuralPartialEq for avicull::catalog::previews::PreviewMigrationStats
+pub const avicull::catalog::previews::MICRO_THUMB_MAX_EDGE: u32
+pub const avicull::catalog::previews::MICRO_THUMB_WEBP_QUALITY: f32
+pub const avicull::catalog::previews::PREVIEW_MAX_EDGE: u32
+pub const avicull::catalog::previews::PREVIEW_WEBP_QUALITY: f32
+pub fn avicull::catalog::previews::encode_base64(&[u8]) -> alloc::string::String
+pub fn avicull::catalog::previews::ensure_persistent_thumbnail(&avicull::CatalogItem, &std::path::Path) -> core::option::Option<alloc::string::String>
+pub fn avicull::catalog::previews::generate_base64_micro_thumbnail(&avicull::CatalogItem, &std::path::Path) -> core::option::Option<alloc::string::String>
+pub fn avicull::catalog::previews::migrate_legacy_jpg_previews(&std::path::Path) -> avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::preview_path_and_name(&std::path::Path, &str) -> (alloc::string::String, std::path::PathBuf)
+pub fn avicull::catalog::previews::resolve_preview_bytes(&avicull::catalog::service::CatalogRow, &std::path::Path, bool) -> avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::resolve_relative_preview_path(&std::path::Path, &str, core::option::Option<&str>, core::option::Option<&std::collections::hash::set::HashSet<alloc::string::String>>) -> alloc::string::String
+pub fn avicull::catalog::previews::write_webp_preview_from_bytes(&[u8], &std::path::Path) -> core::io::error::Result<()>
+pub fn avicull::catalog::previews::write_webp_preview_from_image(&image::images::dynimage::DynamicImage, &std::path::Path) -> core::io::error::Result<()>
+pub mod avicull::catalog::service
+pub enum avicull::catalog::service::CatalogSort
+pub avicull::catalog::service::CatalogSort::CaptureDateAsc
+pub avicull::catalog::service::CatalogSort::CaptureDateDesc
+pub avicull::catalog::service::CatalogSort::ConfidenceAsc
+pub avicull::catalog::service::CatalogSort::ConfidenceDesc
+pub avicull::catalog::service::CatalogSort::FilenameAsc
+pub avicull::catalog::service::CatalogSort::SpeciesAsc
+impl core::clone::Clone for avicull::catalog::service::CatalogSort
+pub fn avicull::catalog::service::CatalogSort::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::service::CatalogSort
+impl core::cmp::PartialEq for avicull::catalog::service::CatalogSort
+pub fn avicull::catalog::service::CatalogSort::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::catalog::service::CatalogSort
+pub fn avicull::catalog::service::CatalogSort::default() -> Self
+impl core::fmt::Debug for avicull::catalog::service::CatalogSort
+pub fn avicull::catalog::service::CatalogSort::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::catalog::service::CatalogSort
+impl core::marker::StructuralPartialEq for avicull::catalog::service::CatalogSort
+pub struct avicull::catalog::service::CatalogFilter
+pub avicull::catalog::service::CatalogFilter::category: core::option::Option<avicull::AssetCategory>
+pub avicull::catalog::service::CatalogFilter::evicted_only: core::option::Option<bool>
+pub avicull::catalog::service::CatalogFilter::human_reviewed: core::option::Option<bool>
+pub avicull::catalog::service::CatalogFilter::review_state: core::option::Option<avicull::ReviewState>
+pub avicull::catalog::service::CatalogFilter::routing_tier: core::option::Option<avicull::RoutingTier>
+pub avicull::catalog::service::CatalogFilter::search_query: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogFilter::species: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogFilter::subdirectory: core::option::Option<alloc::string::String>
+impl core::clone::Clone for avicull::catalog::service::CatalogFilter
+pub fn avicull::catalog::service::CatalogFilter::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::service::CatalogFilter
+impl core::cmp::PartialEq for avicull::catalog::service::CatalogFilter
+pub fn avicull::catalog::service::CatalogFilter::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::catalog::service::CatalogFilter
+pub fn avicull::catalog::service::CatalogFilter::default() -> Self
+impl core::fmt::Debug for avicull::catalog::service::CatalogFilter
+pub fn avicull::catalog::service::CatalogFilter::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::catalog::service::CatalogFilter
+pub struct avicull::catalog::service::CatalogRow
+pub avicull::catalog::service::CatalogRow::assigned_species: alloc::string::String
+pub avicull::catalog::service::CatalogRow::assigned_species_slug: alloc::string::String
+pub avicull::catalog::service::CatalogRow::bundle_id: alloc::string::String
+pub avicull::catalog::service::CatalogRow::burst_id: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::capture_date: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::capture_timestamp_ms: core::option::Option<i64>
+pub avicull::catalog::service::CatalogRow::category: avicull::AssetCategory
+pub avicull::catalog::service::CatalogRow::companion_images: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::catalog::service::CatalogRow::confidence: f32
+pub avicull::catalog::service::CatalogRow::current_path: std::path::PathBuf
+pub avicull::catalog::service::CatalogRow::detection_confidence: f32
+pub avicull::catalog::service::CatalogRow::frame_confidence: f32
+pub avicull::catalog::service::CatalogRow::is_evicted: bool
+pub avicull::catalog::service::CatalogRow::is_local: bool
+pub avicull::catalog::service::CatalogRow::is_user_override: bool
+pub avicull::catalog::service::CatalogRow::location_name: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::location_source: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::original_stem: alloc::string::String
+pub avicull::catalog::service::CatalogRow::primary_image: std::path::PathBuf
+pub avicull::catalog::service::CatalogRow::relative_path: core::option::Option<std::path::PathBuf>
+pub avicull::catalog::service::CatalogRow::review_state: avicull::ReviewState
+pub avicull::catalog::service::CatalogRow::routing_tier: avicull::RoutingTier
+pub avicull::catalog::service::CatalogRow::scientific_name: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::sidecar_files: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::catalog::service::CatalogRow::subdirectory: core::option::Option<alloc::string::String>
+pub avicull::catalog::service::CatalogRow::top_predictions: alloc::vec::Vec<avicull::SpeciesPrediction>
+pub avicull::catalog::service::CatalogRow::trip_folder_name: alloc::string::String
+impl avicull::catalog::service::CatalogRow
+pub fn avicull::catalog::service::CatalogRow::active_primary_path(&self) -> &std::path::Path
+pub fn avicull::catalog::service::CatalogRow::is_human_reviewed(&self) -> bool
+impl core::clone::Clone for avicull::catalog::service::CatalogRow
+pub fn avicull::catalog::service::CatalogRow::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::catalog::service::CatalogRow
+pub fn avicull::catalog::service::CatalogRow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::catalog::service::CatalogRow
+pub fn avicull::catalog::service::CatalogRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::catalog::service::CatalogRow
+pub struct avicull::catalog::service::CatalogSnapshot
+pub avicull::catalog::service::CatalogSnapshot::archive_root: std::path::PathBuf
+pub avicull::catalog::service::CatalogSnapshot::bundle_locations: std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>
+pub avicull::catalog::service::CatalogSnapshot::child_sync_records: alloc::vec::Vec<avicull::ChildSyncRecord>
+pub avicull::catalog::service::CatalogSnapshot::directories: alloc::vec::Vec<alloc::string::String>
+pub avicull::catalog::service::CatalogSnapshot::directory_locations: std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>
+pub avicull::catalog::service::CatalogSnapshot::manifest_path: std::path::PathBuf
+pub avicull::catalog::service::CatalogSnapshot::mode: avicull::OrganizationMode
+pub avicull::catalog::service::CatalogSnapshot::rows: alloc::vec::Vec<avicull::catalog::service::CatalogRow>
+pub avicull::catalog::service::CatalogSnapshot::runs: alloc::vec::Vec<avicull::RunSummary>
+impl avicull::catalog::service::CatalogSnapshot
+pub fn avicull::catalog::service::CatalogSnapshot::burst_group(&self, &str) -> alloc::vec::Vec<usize>
+pub fn avicull::catalog::service::CatalogSnapshot::evicted_indices(&self) -> alloc::vec::Vec<usize>
+pub fn avicull::catalog::service::CatalogSnapshot::filter_and_sort(&self, &avicull::catalog::service::CatalogFilter, avicull::catalog::service::CatalogSort) -> alloc::vec::Vec<usize>
+pub fn avicull::catalog::service::CatalogSnapshot::load(&std::path::Path, core::option::Option<avicull::OrganizationMode>) -> anyhow::Result<Self>
+pub fn avicull::catalog::service::CatalogSnapshot::owning_child_for(&self, &str) -> core::option::Option<&avicull::ChildSyncRecord>
+pub fn avicull::catalog::service::CatalogSnapshot::species_tally(&self) -> alloc::vec::Vec<avicull::catalog::service::SpeciesTallyEntry>
+impl core::clone::Clone for avicull::catalog::service::CatalogSnapshot
+pub fn avicull::catalog::service::CatalogSnapshot::clone(&self) -> Self
+impl core::fmt::Debug for avicull::catalog::service::CatalogSnapshot
+pub fn avicull::catalog::service::CatalogSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::catalog::service::HtmlSyncCoordinator
+impl avicull::catalog::service::HtmlSyncCoordinator
+pub fn avicull::catalog::service::HtmlSyncCoordinator::dirty_count(&self) -> usize
+pub fn avicull::catalog::service::HtmlSyncCoordinator::flush_all(&mut self) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::catalog::service::HtmlSyncCoordinator::is_dirty(&self, &std::path::Path) -> bool
+pub fn avicull::catalog::service::HtmlSyncCoordinator::mark_dirty(&mut self, std::path::PathBuf)
+pub fn avicull::catalog::service::HtmlSyncCoordinator::new() -> Self
+pub fn avicull::catalog::service::HtmlSyncCoordinator::take_due(&mut self, core::time::Duration) -> alloc::vec::Vec<std::path::PathBuf>
+impl core::default::Default for avicull::catalog::service::HtmlSyncCoordinator
+pub fn avicull::catalog::service::HtmlSyncCoordinator::default() -> Self
+impl core::fmt::Debug for avicull::catalog::service::HtmlSyncCoordinator
+pub fn avicull::catalog::service::HtmlSyncCoordinator::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::catalog::service::SpeciesTallyEntry
+pub avicull::catalog::service::SpeciesTallyEntry::category: avicull::AssetCategory
+pub avicull::catalog::service::SpeciesTallyEntry::confirmed_count: usize
+pub avicull::catalog::service::SpeciesTallyEntry::count: usize
+pub avicull::catalog::service::SpeciesTallyEntry::needs_review_count: usize
+pub avicull::catalog::service::SpeciesTallyEntry::slug: alloc::string::String
+pub avicull::catalog::service::SpeciesTallyEntry::species: alloc::string::String
+impl core::clone::Clone for avicull::catalog::service::SpeciesTallyEntry
+pub fn avicull::catalog::service::SpeciesTallyEntry::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::service::SpeciesTallyEntry
+impl core::cmp::PartialEq for avicull::catalog::service::SpeciesTallyEntry
+pub fn avicull::catalog::service::SpeciesTallyEntry::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::catalog::service::SpeciesTallyEntry
+pub fn avicull::catalog::service::SpeciesTallyEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::catalog::service::SpeciesTallyEntry
 pub mod avicull::catalog::template
 pub fn avicull::catalog::template::render_catalog_html(&avicull::catalog::CatalogPayload) -> alloc::string::String
+pub enum avicull::catalog::PreviewBytesResult
+pub avicull::catalog::PreviewBytesResult::Bytes
+pub avicull::catalog::PreviewBytesResult::Bytes::data: alloc::vec::Vec<u8>
+pub avicull::catalog::PreviewBytesResult::Bytes::mime: &'static str
+pub avicull::catalog::PreviewBytesResult::Bytes::source_label: &'static str
+pub avicull::catalog::PreviewBytesResult::CloudEvicted
+pub avicull::catalog::PreviewBytesResult::Missing
+impl core::clone::Clone for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::previews::PreviewBytesResult
+impl core::cmp::PartialEq for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::catalog::previews::PreviewBytesResult
+pub fn avicull::catalog::previews::PreviewBytesResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::catalog::previews::PreviewBytesResult
 pub enum avicull::catalog::ThumbnailEmbeddingPolicy
 pub avicull::catalog::ThumbnailEmbeddingPolicy::Auto
 pub avicull::catalog::ThumbnailEmbeddingPolicy::Forced
@@ -229,17 +412,17 @@ pub struct avicull::catalog::PreviewMigrationStats
 pub avicull::catalog::PreviewMigrationStats::converted: usize
 pub avicull::catalog::PreviewMigrationStats::failed: usize
 pub avicull::catalog::PreviewMigrationStats::skipped: usize
-impl core::clone::Clone for avicull::catalog::PreviewMigrationStats
-pub fn avicull::catalog::PreviewMigrationStats::clone(&self) -> Self
-impl core::cmp::Eq for avicull::catalog::PreviewMigrationStats
-impl core::cmp::PartialEq for avicull::catalog::PreviewMigrationStats
-pub fn avicull::catalog::PreviewMigrationStats::eq(&self, &Self) -> bool
-impl core::default::Default for avicull::catalog::PreviewMigrationStats
-pub fn avicull::catalog::PreviewMigrationStats::default() -> Self
-impl core::fmt::Debug for avicull::catalog::PreviewMigrationStats
-pub fn avicull::catalog::PreviewMigrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for avicull::catalog::PreviewMigrationStats
-impl core::marker::StructuralPartialEq for avicull::catalog::PreviewMigrationStats
+impl core::clone::Clone for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::clone(&self) -> Self
+impl core::cmp::Eq for avicull::catalog::previews::PreviewMigrationStats
+impl core::cmp::PartialEq for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::default() -> Self
+impl core::fmt::Debug for avicull::catalog::previews::PreviewMigrationStats
+pub fn avicull::catalog::previews::PreviewMigrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::catalog::previews::PreviewMigrationStats
+impl core::marker::StructuralPartialEq for avicull::catalog::previews::PreviewMigrationStats
 pub const avicull::catalog::CATALOG_FILES_DIR: &str
 pub const avicull::catalog::DEFAULT_CATALOG_FILENAME: &str
 pub const avicull::catalog::LEGACY_CATALOG_FILES_DIR: &str
@@ -250,10 +433,11 @@ pub fn avicull::catalog::generate_base64_micro_thumbnail(&avicull::CatalogItem, 
 pub fn avicull::catalog::generate_html_catalog(&str, &[avicull::CatalogItem], avicull::OrganizationMode, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::catalog::generate_html_catalog_with_policy(&str, &[avicull::CatalogItem], avicull::OrganizationMode, &std::path::Path, avicull::ThumbnailEmbeddingPolicy) -> anyhow::Result<()>
 pub fn avicull::catalog::load_curated_multi_taxa() -> alloc::vec::Vec<avicull::catalog::CuratedTaxonEntry>
-pub fn avicull::catalog::migrate_legacy_jpg_previews(&std::path::Path) -> avicull::catalog::PreviewMigrationStats
+pub fn avicull::catalog::migrate_legacy_jpg_previews(&std::path::Path) -> avicull::catalog::previews::PreviewMigrationStats
 pub fn avicull::catalog::preview_path_and_name(&std::path::Path, &str) -> (alloc::string::String, std::path::PathBuf)
 pub fn avicull::catalog::resolve_manifest_db_path(core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>, core::option::Option<&std::path::Path>, core::option::Option<avicull::OrganizationMode>) -> std::path::PathBuf
 pub fn avicull::catalog::resolve_operating_root(&std::path::Path) -> std::path::PathBuf
+pub fn avicull::catalog::resolve_preview_bytes(&avicull::catalog::service::CatalogRow, &std::path::Path, bool) -> avicull::catalog::previews::PreviewBytesResult
 pub fn avicull::catalog::resolve_relative_preview_path(&std::path::Path, &str, core::option::Option<&str>, core::option::Option<&std::collections::hash::set::HashSet<alloc::string::String>>) -> alloc::string::String
 pub fn avicull::catalog::write_webp_preview_from_bytes(&[u8], &std::path::Path) -> core::io::error::Result<()>
 pub fn avicull::catalog::write_webp_preview_from_image(&image::images::dynimage::DynamicImage, &std::path::Path) -> core::io::error::Result<()>
@@ -1041,19 +1225,167 @@ pub fn avicull::UpdateArgs::clone(&self) -> Self
 impl core::fmt::Debug for avicull::UpdateArgs
 pub fn avicull::UpdateArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub fn avicull::cli::parse_size_budget(&str) -> anyhow::Result<u64>
+pub mod avicull::cli_descriptors
+pub enum avicull::cli_descriptors::CommandGroup
+pub avicull::cli_descriptors::CommandGroup::Curate
+pub avicull::cli_descriptors::CommandGroup::Inspect
+pub avicull::cli_descriptors::CommandGroup::Maintenance
+pub avicull::cli_descriptors::CommandGroup::Organize
+impl core::clone::Clone for avicull::cli_descriptors::CommandGroup
+pub fn avicull::cli_descriptors::CommandGroup::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::CommandGroup
+impl core::cmp::PartialEq for avicull::cli_descriptors::CommandGroup
+pub fn avicull::cli_descriptors::CommandGroup::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::cli_descriptors::CommandGroup
+pub fn avicull::cli_descriptors::CommandGroup::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::cli_descriptors::CommandGroup
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::CommandGroup
+pub enum avicull::cli_descriptors::CommandId
+pub avicull::cli_descriptors::CommandId::Clean
+pub avicull::cli_descriptors::CommandId::CompactPreviews
+pub avicull::cli_descriptors::CommandId::Correct
+pub avicull::cli_descriptors::CommandId::CreateMockDataset
+pub avicull::cli_descriptors::CommandId::Help
+pub avicull::cli_descriptors::CommandId::Location
+pub avicull::cli_descriptors::CommandId::Models
+pub avicull::cli_descriptors::CommandId::Organize
+pub avicull::cli_descriptors::CommandId::OrganizeAll
+pub avicull::cli_descriptors::CommandId::Reclassify
+pub avicull::cli_descriptors::CommandId::Relink
+pub avicull::cli_descriptors::CommandId::RenderCatalog
+pub avicull::cli_descriptors::CommandId::Report
+pub avicull::cli_descriptors::CommandId::Scan
+pub avicull::cli_descriptors::CommandId::Update
+impl avicull::cli_descriptors::CommandId
+pub const avicull::cli_descriptors::CommandId::ALL: &'static [Self]
+pub const fn avicull::cli_descriptors::CommandId::cli_name(self) -> &'static str
+impl core::clone::Clone for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::CommandId
+impl core::cmp::Ord for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for avicull::cli_descriptors::CommandId
+pub fn avicull::cli_descriptors::CommandId::hash<__H: core::hash::Hasher>(&self, &mut __H)
+impl core::marker::Copy for avicull::cli_descriptors::CommandId
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::CommandId
+pub enum avicull::cli_descriptors::FieldKind
+pub avicull::cli_descriptors::FieldKind::Bool
+pub avicull::cli_descriptors::FieldKind::Choice(alloc::vec::Vec<alloc::string::String>)
+pub avicull::cli_descriptors::FieldKind::Directory
+pub avicull::cli_descriptors::FieldKind::Number
+pub avicull::cli_descriptors::FieldKind::Path
+pub avicull::cli_descriptors::FieldKind::Text
+impl core::clone::Clone for avicull::cli_descriptors::FieldKind
+pub fn avicull::cli_descriptors::FieldKind::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::FieldKind
+impl core::cmp::PartialEq for avicull::cli_descriptors::FieldKind
+pub fn avicull::cli_descriptors::FieldKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::cli_descriptors::FieldKind
+pub fn avicull::cli_descriptors::FieldKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::FieldKind
+pub enum avicull::cli_descriptors::SafetyBadge
+pub avicull::cli_descriptors::SafetyBadge::CatalogOnly
+pub avicull::cli_descriptors::SafetyBadge::ReadOnly
+pub avicull::cli_descriptors::SafetyBadge::Reversible
+impl core::clone::Clone for avicull::cli_descriptors::SafetyBadge
+pub fn avicull::cli_descriptors::SafetyBadge::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::SafetyBadge
+impl core::cmp::PartialEq for avicull::cli_descriptors::SafetyBadge
+pub fn avicull::cli_descriptors::SafetyBadge::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::cli_descriptors::SafetyBadge
+pub fn avicull::cli_descriptors::SafetyBadge::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::cli_descriptors::SafetyBadge
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::SafetyBadge
+pub struct avicull::cli_descriptors::CommandDescriptor
+pub avicull::cli_descriptors::CommandDescriptor::check_only: bool
+pub avicull::cli_descriptors::CommandDescriptor::cli_name: &'static str
+pub avicull::cli_descriptors::CommandDescriptor::description: &'static str
+pub avicull::cli_descriptors::CommandDescriptor::fields: alloc::vec::Vec<avicull::cli_descriptors::FieldDescriptor>
+pub avicull::cli_descriptors::CommandDescriptor::group: avicull::cli_descriptors::CommandGroup
+pub avicull::cli_descriptors::CommandDescriptor::id: avicull::cli_descriptors::CommandId
+pub avicull::cli_descriptors::CommandDescriptor::safety: avicull::cli_descriptors::SafetyBadge
+pub avicull::cli_descriptors::CommandDescriptor::title: &'static str
+impl core::clone::Clone for avicull::cli_descriptors::CommandDescriptor
+pub fn avicull::cli_descriptors::CommandDescriptor::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::CommandDescriptor
+impl core::cmp::PartialEq for avicull::cli_descriptors::CommandDescriptor
+pub fn avicull::cli_descriptors::CommandDescriptor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::cli_descriptors::CommandDescriptor
+pub fn avicull::cli_descriptors::CommandDescriptor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::CommandDescriptor
+pub struct avicull::cli_descriptors::FieldDescriptor
+pub avicull::cli_descriptors::FieldDescriptor::default_value: core::option::Option<alloc::string::String>
+pub avicull::cli_descriptors::FieldDescriptor::help: alloc::string::String
+pub avicull::cli_descriptors::FieldDescriptor::key: alloc::string::String
+pub avicull::cli_descriptors::FieldDescriptor::kind: avicull::cli_descriptors::FieldKind
+pub avicull::cli_descriptors::FieldDescriptor::label: alloc::string::String
+pub avicull::cli_descriptors::FieldDescriptor::long_flag: core::option::Option<alloc::string::String>
+pub avicull::cli_descriptors::FieldDescriptor::required: bool
+impl core::clone::Clone for avicull::cli_descriptors::FieldDescriptor
+pub fn avicull::cli_descriptors::FieldDescriptor::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cli_descriptors::FieldDescriptor
+impl core::cmp::PartialEq for avicull::cli_descriptors::FieldDescriptor
+pub fn avicull::cli_descriptors::FieldDescriptor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::cli_descriptors::FieldDescriptor
+pub fn avicull::cli_descriptors::FieldDescriptor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::cli_descriptors::FieldDescriptor
+pub const avicull::cli_descriptors::DEFERRED_SUBCOMMANDS: &[(&str, &str)]
+pub fn avicull::cli_descriptors::all_command_descriptors() -> alloc::vec::Vec<avicull::cli_descriptors::CommandDescriptor>
+pub fn avicull::cli_descriptors::format_cli_preview(avicull::cli_descriptors::CommandId, &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> alloc::string::String
 pub mod avicull::cli_runtime
 pub struct avicull::cli_runtime::LocationOutcome
 pub avicull::cli_runtime::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
+pub avicull::cli_runtime::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::cli_runtime::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
 pub avicull::cli_runtime::LocationOutcome::summary: alloc::string::String
-pub fn avicull::cli_runtime::apply_location(&avicull::ManifestDb, &str, &core::option::Option<alloc::string::String>, &avicull::ResolvedLocation) -> anyhow::Result<avicull::cli_runtime::LocationOutcome>
+impl core::clone::Clone for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::cli_runtime::LocationUndoEntry
+pub avicull::cli_runtime::LocationUndoEntry::bundle_id: core::option::Option<alloc::string::String>
+pub avicull::cli_runtime::LocationUndoEntry::child_directory_key: core::option::Option<alloc::string::String>
+pub avicull::cli_runtime::LocationUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::cli_runtime::LocationUndoEntry::directory_key: core::option::Option<alloc::string::String>
+pub avicull::cli_runtime::LocationUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::cli_runtime::LocationUndoEntry::parent_previous_location: core::option::Option<avicull::ResolvedLocation>
+pub avicull::cli_runtime::LocationUndoEntry::previous_location: core::option::Option<avicull::ResolvedLocation>
+impl core::clone::Clone for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn avicull::cli_runtime::apply_location(&avicull::ManifestDb, &str, &core::option::Option<alloc::string::String>, &avicull::ResolvedLocation) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::cli_runtime::confirm_location(&avicull::ManifestDb, &std::path::Path, avicull::LocationArgs) -> anyhow::Result<alloc::string::String>
 pub fn avicull::cli_runtime::refresh_catalog_after_location(&avicull::ManifestDb, &std::path::Path) -> core::option::Option<std::path::PathBuf>
 pub fn avicull::cli_runtime::render_correction_summary(&[(avicull::BundleDecision, avicull::AssetBundle)]) -> alloc::string::String
 pub fn avicull::cli_runtime::render_models_status(&std::path::Path) -> alloc::string::String
 pub fn avicull::cli_runtime::render_report(&[(avicull::BundleDecision, avicull::AssetBundle)], &str) -> anyhow::Result<alloc::string::String>
 pub fn avicull::cli_runtime::resolve_location_override(&str) -> anyhow::Result<avicull::ResolvedLocation>
+pub fn avicull::cli_runtime::resolve_reclassify_paths(&avicull::ReclassifyArgs) -> (std::path::PathBuf, core::option::Option<std::path::PathBuf>)
 pub fn avicull::cli_runtime::run_command(avicull::Commands) -> anyhow::Result<()>
+pub fn avicull::cli_runtime::run_command_with_progress(avicull::Commands, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub mod avicull::cloud
+pub struct avicull::cloud::HydrationStats
+pub avicull::cloud::HydrationStats::cancelled: bool
+pub avicull::cloud::HydrationStats::failed: usize
+pub avicull::cloud::HydrationStats::hydrated: usize
+pub avicull::cloud::HydrationStats::skipped: usize
+impl core::clone::Clone for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cloud::HydrationStats
+impl core::cmp::PartialEq for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::default() -> Self
+impl core::fmt::Debug for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::cloud::HydrationStats
 pub struct avicull::cloud::MacOSCloudStorageBackend
 impl avicull::cloud::MacOSCloudStorageBackend
 pub fn avicull::cloud::MacOSCloudStorageBackend::new() -> Self
@@ -1072,6 +1404,7 @@ pub fn avicull::cloud::MacOSCloudStorageBackend::default() -> Self
 impl core::fmt::Debug for avicull::cloud::MacOSCloudStorageBackend
 pub fn avicull::cloud::MacOSCloudStorageBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for avicull::cloud::MacOSCloudStorageBackend
+pub fn avicull::cloud::hydrate_dataless_files(&[std::path::PathBuf], core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<avicull::cloud::HydrationStats>
 pub mod avicull::coord_parser
 pub struct avicull::coord_parser::ParsedCoordinates
 pub avicull::coord_parser::ParsedCoordinates::latitude: f64
@@ -1216,6 +1549,8 @@ impl avicull::ManifestDb
 pub fn avicull::ManifestDb::complete_run(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::delete_bundle(&self, &str) -> anyhow::Result<bool>
 pub fn avicull::ManifestDb::get_all_bundles(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_all_bundles_lightweight(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_bundle_by_id(&self, &str) -> anyhow::Result<core::option::Option<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::ManifestDb::get_bundle_was_dataless(&self, &str) -> anyhow::Result<core::option::Option<bool>>
 pub fn avicull::ManifestDb::get_existing_bundle_map(&self) -> anyhow::Result<avicull::ExistingBundleMap>
 pub fn avicull::ManifestDb::get_pending_failures(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<avicull::PendingFailure>>
@@ -1224,23 +1559,26 @@ pub fn avicull::ManifestDb::record_bundles(&self, &str, &[avicull::BundleDecisio
 pub fn avicull::ManifestDb::record_bundles_with_locality(&self, &str, &[avicull::BundleDecision], &[avicull::AssetBundle], &[bool]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_pending_download_failure(&self, &str, &avicull::AssetBundle, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_run(&self, &str, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>, bool, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::restore_bundle_decision_state(&self, &str, &str, &str, &avicull::BundleDecision) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_cleansed(&self, &str, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::update_bundle_json(&self, &str, &avicull::AssetBundle) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override(&self, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override_with_category(&self, &str, &str, &str, avicull::RoutingTier, f32, avicull::ReviewState) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_routing_tier(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::validate_bundle(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 impl avicull::ManifestDb
 pub fn avicull::ManifestDb::count_child_bundles(&self, &str) -> anyhow::Result<usize>
+pub fn avicull::ManifestDb::find_owning_child_for_bundle(&self, &avicull::AssetBundle) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_all_child_syncs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_child_sync(&self, &str) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
+pub fn avicull::ManifestDb::get_child_sync_records(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::import_child_manifest(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_child_records(&self, &str) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_missing_children(&self, &[alloc::string::String]) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::record_child_sync(&self, &avicull::ChildSyncRecord) -> anyhow::Result<()>
 impl avicull::ManifestDb
-pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
-pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
-impl avicull::ManifestDb
+pub fn avicull::ManifestDb::delete_bundle_location(&self, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::delete_directory_location(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::get_all_bundle_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_directory_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_skipped_directory_locations(&self) -> anyhow::Result<std::collections::hash::set::HashSet<alloc::string::String>>
@@ -1251,6 +1589,8 @@ pub fn avicull::ManifestDb::get_directory_sync_state(&self, &str) -> anyhow::Res
 pub fn avicull::ManifestDb::get_hierarchical_directory_location(&self, &std::path::Path) -> anyhow::Result<core::option::Option<avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_thumbnail_data_uri(&self, &str) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::is_directory_location_skipped(&self, &str) -> anyhow::Result<bool>
+pub fn avicull::ManifestDb::list_bundle_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
+pub fn avicull::ManifestDb::list_directory_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
 pub fn avicull::ManifestDb::mark_directory_location_skipped(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_bundle_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_directory_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
@@ -1258,11 +1598,15 @@ pub fn avicull::ManifestDb::set_directory_sync_state(&self, &str, &avicull::prob
 pub fn avicull::ManifestDb::store_thumbnail(&self, &str, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::store_thumbnails_bulk(&self, &[(&str, &str)]) -> anyhow::Result<()>
 impl avicull::ManifestDb
+pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
+pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+impl avicull::ManifestDb
 pub fn avicull::ManifestDb::get_bundle_id_by_inode(&self, u64) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_bundle_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
 pub fn avicull::ManifestDb::get_latest_run_id(&self) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_latest_run_mode(&self) -> anyhow::Result<core::option::Option<avicull::OrganizationMode>>
 pub fn avicull::ManifestDb::get_run_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
+pub fn avicull::ManifestDb::list_runs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::RunSummary>>
 pub fn avicull::ManifestDb::record_hardlink_operations(&self, &[avicull::HardlinkOperation]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename(&self, &str, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename_for_bundle(&self, &str, core::option::Option<&str>, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
@@ -1293,6 +1637,22 @@ pub fn avicull::PendingFailure::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::PendingFailure
 pub fn avicull::PendingFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::PendingFailure
+pub struct avicull::db::RunSummary
+pub avicull::db::RunSummary::bundle_count: usize
+pub avicull::db::RunSummary::completed_at: core::option::Option<alloc::string::String>
+pub avicull::db::RunSummary::dry_run: bool
+pub avicull::db::RunSummary::mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::db::RunSummary::op_count: usize
+pub avicull::db::RunSummary::run_id: alloc::string::String
+pub avicull::db::RunSummary::started_at: alloc::string::String
+impl core::clone::Clone for avicull::RunSummary
+pub fn avicull::RunSummary::clone(&self) -> Self
+impl core::cmp::Eq for avicull::RunSummary
+impl core::cmp::PartialEq for avicull::RunSummary
+pub fn avicull::RunSummary::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::RunSummary
+pub fn avicull::RunSummary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::RunSummary
 pub fn avicull::db::deserialize_embedding_512(&[u8]) -> core::result::Result<alloc::vec::Vec<f32>, avicull::AvicullError>
 pub fn avicull::db::insert_bundle_decision(&rusqlite::Connection, &avicull::BundleDecision, &avicull::AssetCategory, core::option::Option<&[f32]>) -> anyhow::Result<()>
 pub fn avicull::db::migrate_bundle_decisions(&rusqlite::Connection) -> anyhow::Result<()>
@@ -1345,8 +1705,10 @@ pub fn avicull::engine::build_inference_command(&std::path::Path, &std::path::Pa
 pub fn avicull::engine::build_taxonomy_embeddings_command(&std::path::Path, &std::path::Path) -> std::process::Command
 pub fn avicull::engine::bundle_region_code(&avicull::AssetBundle) -> core::option::Option<alloc::string::String>
 pub fn avicull::engine::fast_prior_checklists(core::option::Option<&std::path::Path>, &avicull::OrganizeConfig) -> std::collections::hash::map::HashMap<alloc::string::String, std::collections::hash::set::HashSet<alloc::string::String>>
+pub fn avicull::engine::preview_reclassify<'a>(&avicull::ManifestDb, &std::path::Path, impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<alloc::vec::Vec<avicull::ReclassifyDiffRow>>
 pub fn avicull::engine::reclassify_from_cached_embeddings(&avicull::ManifestDb, &std::path::Path, &avicull::OrganizeConfig) -> anyhow::Result<()>
 pub fn avicull::engine::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
+pub fn avicull::engine::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub type avicull::engine::TripRegionMap = std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub mod avicull::gazetteer
 pub struct avicull::gazetteer::GazetteerEngine
@@ -1725,6 +2087,8 @@ impl avicull::ManifestDb
 pub fn avicull::ManifestDb::complete_run(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::delete_bundle(&self, &str) -> anyhow::Result<bool>
 pub fn avicull::ManifestDb::get_all_bundles(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_all_bundles_lightweight(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_bundle_by_id(&self, &str) -> anyhow::Result<core::option::Option<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::ManifestDb::get_bundle_was_dataless(&self, &str) -> anyhow::Result<core::option::Option<bool>>
 pub fn avicull::ManifestDb::get_existing_bundle_map(&self) -> anyhow::Result<avicull::ExistingBundleMap>
 pub fn avicull::ManifestDb::get_pending_failures(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<avicull::PendingFailure>>
@@ -1733,23 +2097,26 @@ pub fn avicull::ManifestDb::record_bundles(&self, &str, &[avicull::BundleDecisio
 pub fn avicull::ManifestDb::record_bundles_with_locality(&self, &str, &[avicull::BundleDecision], &[avicull::AssetBundle], &[bool]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_pending_download_failure(&self, &str, &avicull::AssetBundle, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_run(&self, &str, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>, bool, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::restore_bundle_decision_state(&self, &str, &str, &str, &avicull::BundleDecision) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_cleansed(&self, &str, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::update_bundle_json(&self, &str, &avicull::AssetBundle) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override(&self, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override_with_category(&self, &str, &str, &str, avicull::RoutingTier, f32, avicull::ReviewState) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_routing_tier(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::validate_bundle(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 impl avicull::ManifestDb
 pub fn avicull::ManifestDb::count_child_bundles(&self, &str) -> anyhow::Result<usize>
+pub fn avicull::ManifestDb::find_owning_child_for_bundle(&self, &avicull::AssetBundle) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_all_child_syncs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_child_sync(&self, &str) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
+pub fn avicull::ManifestDb::get_child_sync_records(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::import_child_manifest(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_child_records(&self, &str) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_missing_children(&self, &[alloc::string::String]) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::record_child_sync(&self, &avicull::ChildSyncRecord) -> anyhow::Result<()>
 impl avicull::ManifestDb
-pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
-pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
-impl avicull::ManifestDb
+pub fn avicull::ManifestDb::delete_bundle_location(&self, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::delete_directory_location(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::get_all_bundle_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_directory_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_skipped_directory_locations(&self) -> anyhow::Result<std::collections::hash::set::HashSet<alloc::string::String>>
@@ -1760,6 +2127,8 @@ pub fn avicull::ManifestDb::get_directory_sync_state(&self, &str) -> anyhow::Res
 pub fn avicull::ManifestDb::get_hierarchical_directory_location(&self, &std::path::Path) -> anyhow::Result<core::option::Option<avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_thumbnail_data_uri(&self, &str) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::is_directory_location_skipped(&self, &str) -> anyhow::Result<bool>
+pub fn avicull::ManifestDb::list_bundle_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
+pub fn avicull::ManifestDb::list_directory_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
 pub fn avicull::ManifestDb::mark_directory_location_skipped(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_bundle_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_directory_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
@@ -1767,11 +2136,15 @@ pub fn avicull::ManifestDb::set_directory_sync_state(&self, &str, &avicull::prob
 pub fn avicull::ManifestDb::store_thumbnail(&self, &str, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::store_thumbnails_bulk(&self, &[(&str, &str)]) -> anyhow::Result<()>
 impl avicull::ManifestDb
+pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
+pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+impl avicull::ManifestDb
 pub fn avicull::ManifestDb::get_bundle_id_by_inode(&self, u64) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_bundle_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
 pub fn avicull::ManifestDb::get_latest_run_id(&self) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_latest_run_mode(&self) -> anyhow::Result<core::option::Option<avicull::OrganizationMode>>
 pub fn avicull::ManifestDb::get_run_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
+pub fn avicull::ManifestDb::list_runs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::RunSummary>>
 pub fn avicull::ManifestDb::record_hardlink_operations(&self, &[avicull::HardlinkOperation]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename(&self, &str, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename_for_bundle(&self, &str, core::option::Option<&str>, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
@@ -1802,6 +2175,22 @@ pub fn avicull::PendingFailure::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::PendingFailure
 pub fn avicull::PendingFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::PendingFailure
+pub struct avicull::manifest::RunSummary
+pub avicull::manifest::RunSummary::bundle_count: usize
+pub avicull::manifest::RunSummary::completed_at: core::option::Option<alloc::string::String>
+pub avicull::manifest::RunSummary::dry_run: bool
+pub avicull::manifest::RunSummary::mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::manifest::RunSummary::op_count: usize
+pub avicull::manifest::RunSummary::run_id: alloc::string::String
+pub avicull::manifest::RunSummary::started_at: alloc::string::String
+impl core::clone::Clone for avicull::RunSummary
+pub fn avicull::RunSummary::clone(&self) -> Self
+impl core::cmp::Eq for avicull::RunSummary
+impl core::cmp::PartialEq for avicull::RunSummary
+pub fn avicull::RunSummary::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::RunSummary
+pub fn avicull::RunSummary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::RunSummary
 pub fn avicull::manifest::deserialize_embedding_512(&[u8]) -> core::result::Result<alloc::vec::Vec<f32>, avicull::AvicullError>
 pub fn avicull::manifest::insert_bundle_decision(&rusqlite::Connection, &avicull::BundleDecision, &avicull::AssetCategory, core::option::Option<&[f32]>) -> anyhow::Result<()>
 pub fn avicull::manifest::migrate_bundle_decisions(&rusqlite::Connection) -> anyhow::Result<()>
@@ -1964,8 +2353,10 @@ pub fn avicull::organizer::engine::build_inference_command(&std::path::Path, &st
 pub fn avicull::organizer::engine::build_taxonomy_embeddings_command(&std::path::Path, &std::path::Path) -> std::process::Command
 pub fn avicull::organizer::engine::bundle_region_code(&avicull::AssetBundle) -> core::option::Option<alloc::string::String>
 pub fn avicull::organizer::engine::fast_prior_checklists(core::option::Option<&std::path::Path>, &avicull::OrganizeConfig) -> std::collections::hash::map::HashMap<alloc::string::String, std::collections::hash::set::HashSet<alloc::string::String>>
+pub fn avicull::organizer::engine::preview_reclassify<'a>(&avicull::ManifestDb, &std::path::Path, impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<alloc::vec::Vec<avicull::ReclassifyDiffRow>>
 pub fn avicull::organizer::engine::reclassify_from_cached_embeddings(&avicull::ManifestDb, &std::path::Path, &avicull::OrganizeConfig) -> anyhow::Result<()>
 pub fn avicull::organizer::engine::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
+pub fn avicull::organizer::engine::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub type avicull::organizer::engine::TripRegionMap = std::collections::hash::map::HashMap<alloc::string::String, alloc::string::String>
 pub mod avicull::organizer::hardlinks
 pub fn avicull::organizer::hardlinks::clean_run_hardlinks(&avicull::ManifestDb, &str) -> anyhow::Result<usize>
@@ -1996,6 +2387,32 @@ pub fn avicull::organizer::naming::normalize_category_alias(&str) -> &str
 pub fn avicull::organizer::naming::sanitize_species_slug(&str) -> alloc::string::String
 pub fn avicull::organizer::naming::split_stem_and_compound_ext(&str) -> (alloc::string::String, alloc::string::String)
 pub mod avicull::organizer::reclassify
+pub struct avicull::organizer::reclassify::ReclassifyDiffRow
+pub avicull::organizer::reclassify::ReclassifyDiffRow::bundle_id: alloc::string::String
+pub avicull::organizer::reclassify::ReclassifyDiffRow::changed: bool
+pub avicull::organizer::reclassify::ReclassifyDiffRow::current_category: avicull::AssetCategory
+pub avicull::organizer::reclassify::ReclassifyDiffRow::current_confidence: f32
+pub avicull::organizer::reclassify::ReclassifyDiffRow::current_species_slug: alloc::string::String
+pub avicull::organizer::reclassify::ReclassifyDiffRow::current_tier: avicull::RoutingTier
+pub avicull::organizer::reclassify::ReclassifyDiffRow::is_human_reviewed: bool
+pub avicull::organizer::reclassify::ReclassifyDiffRow::missing_embedding: bool
+pub avicull::organizer::reclassify::ReclassifyDiffRow::original_stem: alloc::string::String
+pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_category: avicull::AssetCategory
+pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_confidence: f32
+pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
+pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
+pub avicull::organizer::reclassify::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl core::clone::Clone for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ReclassifyDiffRow
+impl serde_core::ser::Serialize for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn avicull::organizer::reclassify::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::organizer::reclassify::should_reclassify_bundle(&avicull::BundleDecision, avicull::ReclassifyMode) -> bool
 pub fn avicull::organizer::reclassify::sync_bundle_disk_state_after_reclassify(avicull::OrganizationMode, &avicull::AssetBundle, &avicull::BundleDecision, &std::path::Path, &avicull::ManifestDb, &str, bool) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
@@ -2015,6 +2432,121 @@ pub fn avicull::RegionCollection<'a>::plan(&self, &std::path::Path, &avicull::Or
 pub fn avicull::RegionCollection<'a>::sibling_regions(&self, &[alloc::string::String]) -> alloc::vec::Vec<alloc::string::String>
 pub fn avicull::organizer::region_sync::regions_for_bundle(&[&avicull::AssetBundle], &avicull::TripRegionMap) -> alloc::vec::Vec<alloc::string::String>
 pub fn avicull::organizer::region_sync::resolve_bundle_region_from_map<'a>(&avicull::AssetBundle, &'a avicull::TripRegionMap) -> core::option::Option<&'a str>
+pub mod avicull::organizer::rollup_sync
+pub struct avicull::organizer::rollup_sync::BundleUndoEntry
+pub avicull::organizer::rollup_sync::BundleUndoEntry::bundle_id: alloc::string::String
+pub avicull::organizer::rollup_sync::BundleUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::child_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::child_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::new_primary_inode: u64
+pub avicull::organizer::rollup_sync::BundleUndoEntry::new_primary_path: std::path::PathBuf
+pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_primary_path: std::path::PathBuf
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_species_slug: alloc::string::String
+impl core::clone::Clone for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::rollup_sync::EditOptions
+pub avicull::organizer::rollup_sync::EditOptions::no_prompt: bool
+pub avicull::organizer::rollup_sync::EditOptions::propagate_burst: bool
+pub avicull::organizer::rollup_sync::EditOptions::refresh_catalog: bool
+impl core::clone::Clone for avicull::EditOptions
+pub fn avicull::EditOptions::clone(&self) -> Self
+impl core::cmp::Eq for avicull::EditOptions
+impl core::cmp::PartialEq for avicull::EditOptions
+pub fn avicull::EditOptions::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::EditOptions
+pub fn avicull::EditOptions::default() -> Self
+impl core::fmt::Debug for avicull::EditOptions
+pub fn avicull::EditOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::EditOptions
+impl core::marker::StructuralPartialEq for avicull::EditOptions
+pub struct avicull::organizer::rollup_sync::EditOutcome
+pub avicull::organizer::rollup_sync::EditOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::EditOutcome::undo_entries: alloc::vec::Vec<avicull::BundleUndoEntry>
+pub avicull::organizer::rollup_sync::EditOutcome::updated: alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>
+impl core::clone::Clone for avicull::EditOutcome
+pub fn avicull::EditOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::EditOutcome
+pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::rollup_sync::LocationOutcome
+pub avicull::organizer::rollup_sync::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
+pub avicull::organizer::rollup_sync::LocationOutcome::summary: alloc::string::String
+impl core::clone::Clone for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::rollup_sync::LocationUndoEntry
+pub avicull::organizer::rollup_sync::LocationUndoEntry::bundle_id: core::option::Option<alloc::string::String>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::child_directory_key: core::option::Option<alloc::string::String>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::directory_key: core::option::Option<alloc::string::String>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::parent_previous_location: core::option::Option<avicull::ResolvedLocation>
+pub avicull::organizer::rollup_sync::LocationUndoEntry::previous_location: core::option::Option<avicull::ResolvedLocation>
+impl core::clone::Clone for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn avicull::organizer::rollup_sync::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::organizer::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::organizer::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
+pub fn avicull::organizer::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub mod avicull::organizer::taxonomy_search
+pub struct avicull::organizer::taxonomy_search::TaxonomyIndex
+impl avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::is_empty(&self) -> bool
+pub fn avicull::taxonomy_search::TaxonomyIndex::len(&self) -> usize
+pub fn avicull::taxonomy_search::TaxonomyIndex::load_embedded() -> Self
+pub fn avicull::taxonomy_search::TaxonomyIndex::search(&self, &str, core::option::Option<&str>, usize) -> alloc::vec::Vec<avicull::taxonomy_search::TaxonomyMatch>
+impl core::clone::Clone for avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::clone(&self) -> Self
+impl core::fmt::Debug for avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::taxonomy_search::TaxonomyMatch
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::category: alloc::string::String
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::common_name: alloc::string::String
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::folder_slug: alloc::string::String
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::is_typo_suggestion: bool
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::scientific_name: core::option::Option<alloc::string::String>
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::score: f64
+pub avicull::organizer::taxonomy_search::TaxonomyMatch::taxon_id: alloc::string::String
+impl core::clone::Clone for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::taxonomy_search::TaxonomyMatch
+pub struct avicull::organizer::BundleUndoEntry
+pub avicull::organizer::BundleUndoEntry::bundle_id: alloc::string::String
+pub avicull::organizer::BundleUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::child_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::organizer::BundleUndoEntry::child_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::new_primary_inode: u64
+pub avicull::organizer::BundleUndoEntry::new_primary_path: std::path::PathBuf
+pub avicull::organizer::BundleUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::organizer::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::organizer::BundleUndoEntry::previous_decision: avicull::BundleDecision
+pub avicull::organizer::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::organizer::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::BundleUndoEntry::previous_primary_path: std::path::PathBuf
+pub avicull::organizer::BundleUndoEntry::previous_species_slug: alloc::string::String
+impl core::clone::Clone for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::organizer::ChunkBudget
 pub avicull::organizer::ChunkBudget::max_bytes: u64
 impl avicull::ChunkBudget
@@ -2037,10 +2569,80 @@ impl core::clone::Clone for avicull::ChunkMaterializationOutcome
 pub fn avicull::ChunkMaterializationOutcome::clone(&self) -> Self
 impl core::fmt::Debug for avicull::ChunkMaterializationOutcome
 pub fn avicull::ChunkMaterializationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::EditOptions
+pub avicull::organizer::EditOptions::no_prompt: bool
+pub avicull::organizer::EditOptions::propagate_burst: bool
+pub avicull::organizer::EditOptions::refresh_catalog: bool
+impl core::clone::Clone for avicull::EditOptions
+pub fn avicull::EditOptions::clone(&self) -> Self
+impl core::cmp::Eq for avicull::EditOptions
+impl core::cmp::PartialEq for avicull::EditOptions
+pub fn avicull::EditOptions::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::EditOptions
+pub fn avicull::EditOptions::default() -> Self
+impl core::fmt::Debug for avicull::EditOptions
+pub fn avicull::EditOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::EditOptions
+impl core::marker::StructuralPartialEq for avicull::EditOptions
+pub struct avicull::organizer::EditOutcome
+pub avicull::organizer::EditOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::EditOutcome::undo_entries: alloc::vec::Vec<avicull::BundleUndoEntry>
+pub avicull::organizer::EditOutcome::updated: alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>
+impl core::clone::Clone for avicull::EditOutcome
+pub fn avicull::EditOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::EditOutcome
+pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::organizer::LegacyCatalog
 pub avicull::organizer::LegacyCatalog::items: alloc::vec::Vec<avicull::CatalogItem>
 pub avicull::organizer::LegacyCatalog::mode: avicull::OrganizationMode
 pub avicull::organizer::LegacyCatalog::trip_name: alloc::string::String
+pub struct avicull::organizer::LocationOutcome
+pub avicull::organizer::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
+pub avicull::organizer::LocationOutcome::summary: alloc::string::String
+impl core::clone::Clone for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::LocationUndoEntry
+pub avicull::organizer::LocationUndoEntry::bundle_id: core::option::Option<alloc::string::String>
+pub avicull::organizer::LocationUndoEntry::child_directory_key: core::option::Option<alloc::string::String>
+pub avicull::organizer::LocationUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::LocationUndoEntry::directory_key: core::option::Option<alloc::string::String>
+pub avicull::organizer::LocationUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::organizer::LocationUndoEntry::parent_previous_location: core::option::Option<avicull::ResolvedLocation>
+pub avicull::organizer::LocationUndoEntry::previous_location: core::option::Option<avicull::ResolvedLocation>
+impl core::clone::Clone for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::ReclassifyDiffRow
+pub avicull::organizer::ReclassifyDiffRow::bundle_id: alloc::string::String
+pub avicull::organizer::ReclassifyDiffRow::changed: bool
+pub avicull::organizer::ReclassifyDiffRow::current_category: avicull::AssetCategory
+pub avicull::organizer::ReclassifyDiffRow::current_confidence: f32
+pub avicull::organizer::ReclassifyDiffRow::current_species_slug: alloc::string::String
+pub avicull::organizer::ReclassifyDiffRow::current_tier: avicull::RoutingTier
+pub avicull::organizer::ReclassifyDiffRow::is_human_reviewed: bool
+pub avicull::organizer::ReclassifyDiffRow::missing_embedding: bool
+pub avicull::organizer::ReclassifyDiffRow::original_stem: alloc::string::String
+pub avicull::organizer::ReclassifyDiffRow::proposed_category: avicull::AssetCategory
+pub avicull::organizer::ReclassifyDiffRow::proposed_confidence: f32
+pub avicull::organizer::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
+pub avicull::organizer::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
+pub avicull::organizer::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl core::clone::Clone for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ReclassifyDiffRow
+impl serde_core::ser::Serialize for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct avicull::organizer::RegionCollection<'a>
 pub struct avicull::organizer::RegionCollection<'a>
 pub avicull::organizer::RegionCollection::regions_for: &'a avicull::TripRegionMap
@@ -2083,8 +2685,11 @@ pub fn avicull::TaxonomyEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core
 impl core::marker::StructuralPartialEq for avicull::TaxonomyEntry
 pub const avicull::organizer::DEFAULT_CATALOG_FILENAME: &str
 pub fn avicull::organizer::apply_bundle_correction(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::organizer::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::organizer::apply_bundle_correction_with_category(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::organizer::apply_bundle_validation(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::organizer::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::organizer::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::organizer::apply_refreshed_prior_to_predictions(&mut [avicull::SpeciesPrediction], &avicull::AssetBundle, &std::collections::hash::map::HashMap<alloc::string::String, std::collections::hash::set::HashSet<alloc::string::String>>, f32)
 pub fn avicull::organizer::build_child_organize_args<'a>(&std::path::Path, impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> avicull::OrganizeConfig
 pub fn avicull::organizer::build_classified_bundle_item(&avicull::AssetBundle, &avicull::BundleDecision) -> avicull::ClassifiedBundleItem
@@ -2127,6 +2732,7 @@ pub fn avicull::organizer::parse_inplace_filename(&str, &str) -> core::option::O
 pub fn avicull::organizer::parse_inplace_slug_and_tier(&str, &str, core::option::Option<&str>) -> core::option::Option<(avicull::AssetCategory, alloc::string::String, avicull::RoutingTier)>
 pub fn avicull::organizer::parse_size_budget(&str) -> anyhow::Result<u64>
 pub fn avicull::organizer::partition_into_chunks(alloc::vec::Vec<avicull::AssetBundle>, u64, &dyn avicull::StorageBackend) -> alloc::vec::Vec<alloc::vec::Vec<avicull::AssetBundle>>
+pub fn avicull::organizer::preview_reclassify<'a>(&avicull::ManifestDb, &std::path::Path, impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<alloc::vec::Vec<avicull::ReclassifyDiffRow>>
 pub fn avicull::organizer::project_legacy_catalog(&avicull::ManifestDb, &std::path::Path, core::option::Option<&str>, core::option::Option<avicull::OrganizationMode>) -> anyhow::Result<avicull::LegacyCatalog>
 pub fn avicull::organizer::prune_missing_bundles_from_manifest(&[avicull::AssetBundle], &avicull::ManifestDb, &mut avicull::ExistingBundleMap) -> anyhow::Result<usize>
 pub fn avicull::organizer::reclassify_from_cached_embeddings(&avicull::ManifestDb, &std::path::Path, &avicull::OrganizeConfig) -> anyhow::Result<()>
@@ -2140,8 +2746,10 @@ pub fn avicull::organizer::resolve_bundle_region_from_map<'a>(&avicull::AssetBun
 pub fn avicull::organizer::resolve_category_for_decision(&avicull::BundleDecision) -> avicull::AssetCategory
 pub fn avicull::organizer::resolve_preview_path(&avicull::AssetBundle, &std::path::Path) -> std::path::PathBuf
 pub fn avicull::organizer::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
+pub fn avicull::organizer::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn avicull::organizer::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
+pub fn avicull::organizer::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_parent_rollup<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>, &[std::path::PathBuf]) -> anyhow::Result<()>
 pub fn avicull::organizer::sanitize_species_slug(&str) -> alloc::string::String
 pub fn avicull::organizer::sanitize_species_slug(&str) -> alloc::string::String
@@ -2243,6 +2851,32 @@ pub fn avicull::probe::compute_directory_signature(&std::path::Path) -> anyhow::
 pub fn avicull::probe::probe_directory_change_status(&std::path::Path) -> anyhow::Result<avicull::probe::DirectoryProbeResult>
 pub fn avicull::probe::probe_directory_change_status_with_paths(&std::path::Path, &std::path::Path, &std::path::Path) -> anyhow::Result<avicull::probe::DirectoryProbeResult>
 pub mod avicull::reclassify
+pub struct avicull::reclassify::ReclassifyDiffRow
+pub avicull::reclassify::ReclassifyDiffRow::bundle_id: alloc::string::String
+pub avicull::reclassify::ReclassifyDiffRow::changed: bool
+pub avicull::reclassify::ReclassifyDiffRow::current_category: avicull::AssetCategory
+pub avicull::reclassify::ReclassifyDiffRow::current_confidence: f32
+pub avicull::reclassify::ReclassifyDiffRow::current_species_slug: alloc::string::String
+pub avicull::reclassify::ReclassifyDiffRow::current_tier: avicull::RoutingTier
+pub avicull::reclassify::ReclassifyDiffRow::is_human_reviewed: bool
+pub avicull::reclassify::ReclassifyDiffRow::missing_embedding: bool
+pub avicull::reclassify::ReclassifyDiffRow::original_stem: alloc::string::String
+pub avicull::reclassify::ReclassifyDiffRow::proposed_category: avicull::AssetCategory
+pub avicull::reclassify::ReclassifyDiffRow::proposed_confidence: f32
+pub avicull::reclassify::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
+pub avicull::reclassify::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
+pub avicull::reclassify::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl core::clone::Clone for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ReclassifyDiffRow
+impl serde_core::ser::Serialize for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn avicull::reclassify::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::reclassify::should_reclassify_bundle(&avicull::BundleDecision, avicull::ReclassifyMode) -> bool
 pub fn avicull::reclassify::sync_bundle_disk_state_after_reclassify(avicull::OrganizationMode, &avicull::AssetBundle, &avicull::BundleDecision, &std::path::Path, &avicull::ManifestDb, &str, bool) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
@@ -2380,6 +3014,75 @@ pub fn avicull::resolver::apply_location_precedence_with_lookup<L: avicull::Loca
 pub fn avicull::resolver::format_coord(f64, f64) -> alloc::string::String
 pub fn avicull::resolver::resolve_from_override(&str, &avicull::GazetteerEngine) -> core::option::Option<avicull::ResolvedLocation>
 pub fn avicull::resolver::resolve_trip_locations<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(&[(alloc::string::String, alloc::vec::Vec<alloc::string::String>)], &avicull::GazetteerEngine, &avicull::ManifestDb, &mut R, &mut W, bool, core::option::Option<&str>) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
+pub mod avicull::rollup_sync
+pub struct avicull::rollup_sync::BundleUndoEntry
+pub avicull::rollup_sync::BundleUndoEntry::bundle_id: alloc::string::String
+pub avicull::rollup_sync::BundleUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::child_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::rollup_sync::BundleUndoEntry::child_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::new_primary_inode: u64
+pub avicull::rollup_sync::BundleUndoEntry::new_primary_path: std::path::PathBuf
+pub avicull::rollup_sync::BundleUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::rollup_sync::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
+pub avicull::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::BundleUndoEntry::previous_primary_path: std::path::PathBuf
+pub avicull::rollup_sync::BundleUndoEntry::previous_species_slug: alloc::string::String
+impl core::clone::Clone for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::rollup_sync::EditOptions
+pub avicull::rollup_sync::EditOptions::no_prompt: bool
+pub avicull::rollup_sync::EditOptions::propagate_burst: bool
+pub avicull::rollup_sync::EditOptions::refresh_catalog: bool
+impl core::clone::Clone for avicull::EditOptions
+pub fn avicull::EditOptions::clone(&self) -> Self
+impl core::cmp::Eq for avicull::EditOptions
+impl core::cmp::PartialEq for avicull::EditOptions
+pub fn avicull::EditOptions::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::EditOptions
+pub fn avicull::EditOptions::default() -> Self
+impl core::fmt::Debug for avicull::EditOptions
+pub fn avicull::EditOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::EditOptions
+impl core::marker::StructuralPartialEq for avicull::EditOptions
+pub struct avicull::rollup_sync::EditOutcome
+pub avicull::rollup_sync::EditOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::rollup_sync::EditOutcome::undo_entries: alloc::vec::Vec<avicull::BundleUndoEntry>
+pub avicull::rollup_sync::EditOutcome::updated: alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>
+impl core::clone::Clone for avicull::EditOutcome
+pub fn avicull::EditOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::EditOutcome
+pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::rollup_sync::LocationOutcome
+pub avicull::rollup_sync::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::rollup_sync::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
+pub avicull::rollup_sync::LocationOutcome::summary: alloc::string::String
+impl core::clone::Clone for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::rollup_sync::LocationUndoEntry
+pub avicull::rollup_sync::LocationUndoEntry::bundle_id: core::option::Option<alloc::string::String>
+pub avicull::rollup_sync::LocationUndoEntry::child_directory_key: core::option::Option<alloc::string::String>
+pub avicull::rollup_sync::LocationUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::LocationUndoEntry::directory_key: core::option::Option<alloc::string::String>
+pub avicull::rollup_sync::LocationUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::rollup_sync::LocationUndoEntry::parent_previous_location: core::option::Option<avicull::ResolvedLocation>
+pub avicull::rollup_sync::LocationUndoEntry::previous_location: core::option::Option<avicull::ResolvedLocation>
+impl core::clone::Clone for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn avicull::rollup_sync::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
+pub fn avicull::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub mod avicull::scanner
 pub mod avicull::scanner::probe
 pub enum avicull::scanner::probe::ChangeReason
@@ -2521,6 +3224,21 @@ pub fn avicull::cache::ThrottledBackend<B>::read_range<'life0, 'life1, 'async_tr
 impl<B> core::clone::Clone for avicull::cache::ThrottledBackend<B>
 pub fn avicull::cache::ThrottledBackend<B>::clone(&self) -> Self
 pub mod avicull::storage::cloud
+pub struct avicull::storage::cloud::HydrationStats
+pub avicull::storage::cloud::HydrationStats::cancelled: bool
+pub avicull::storage::cloud::HydrationStats::failed: usize
+pub avicull::storage::cloud::HydrationStats::hydrated: usize
+pub avicull::storage::cloud::HydrationStats::skipped: usize
+impl core::clone::Clone for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::clone(&self) -> Self
+impl core::cmp::Eq for avicull::cloud::HydrationStats
+impl core::cmp::PartialEq for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::default() -> Self
+impl core::fmt::Debug for avicull::cloud::HydrationStats
+pub fn avicull::cloud::HydrationStats::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::cloud::HydrationStats
 pub struct avicull::storage::cloud::MacOSCloudStorageBackend
 impl avicull::cloud::MacOSCloudStorageBackend
 pub fn avicull::cloud::MacOSCloudStorageBackend::new() -> Self
@@ -2539,6 +3257,7 @@ pub fn avicull::cloud::MacOSCloudStorageBackend::default() -> Self
 impl core::fmt::Debug for avicull::cloud::MacOSCloudStorageBackend
 pub fn avicull::cloud::MacOSCloudStorageBackend::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Copy for avicull::cloud::MacOSCloudStorageBackend
+pub fn avicull::storage::cloud::hydrate_dataless_files(&[std::path::PathBuf], core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<avicull::cloud::HydrationStats>
 pub mod avicull::storage::local
 pub struct avicull::storage::local::LocalVolumeBackend
 impl avicull::local::LocalVolumeBackend
@@ -2836,6 +3555,32 @@ pub fn avicull::network::NetworkShareBackend::materialize(&self, &std::path::Pat
 pub fn avicull::network::NetworkShareBackend::rename_asset(&self, &std::path::Path, &std::path::Path) -> core::io::error::Result<()>
 pub fn avicull::storage::detect_storage_backend(&std::path::Path) -> alloc::boxed::Box<dyn avicull::StorageBackend>
 pub fn avicull::storage::retry_io_twice<T, F>(F) -> core::io::error::Result<T> where F: core::ops::function::FnMut() -> core::io::error::Result<T>
+pub mod avicull::taxonomy_search
+pub struct avicull::taxonomy_search::TaxonomyIndex
+impl avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::is_empty(&self) -> bool
+pub fn avicull::taxonomy_search::TaxonomyIndex::len(&self) -> usize
+pub fn avicull::taxonomy_search::TaxonomyIndex::load_embedded() -> Self
+pub fn avicull::taxonomy_search::TaxonomyIndex::search(&self, &str, core::option::Option<&str>, usize) -> alloc::vec::Vec<avicull::taxonomy_search::TaxonomyMatch>
+impl core::clone::Clone for avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::clone(&self) -> Self
+impl core::fmt::Debug for avicull::taxonomy_search::TaxonomyIndex
+pub fn avicull::taxonomy_search::TaxonomyIndex::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::taxonomy_search::TaxonomyMatch
+pub avicull::taxonomy_search::TaxonomyMatch::category: alloc::string::String
+pub avicull::taxonomy_search::TaxonomyMatch::common_name: alloc::string::String
+pub avicull::taxonomy_search::TaxonomyMatch::folder_slug: alloc::string::String
+pub avicull::taxonomy_search::TaxonomyMatch::is_typo_suggestion: bool
+pub avicull::taxonomy_search::TaxonomyMatch::scientific_name: core::option::Option<alloc::string::String>
+pub avicull::taxonomy_search::TaxonomyMatch::score: f64
+pub avicull::taxonomy_search::TaxonomyMatch::taxon_id: alloc::string::String
+impl core::clone::Clone for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::taxonomy_search::TaxonomyMatch
+pub fn avicull::taxonomy_search::TaxonomyMatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::taxonomy_search::TaxonomyMatch
 pub mod avicull::types
 pub enum avicull::types::AssetCategory
 pub avicull::types::AssetCategory::Abstract
@@ -3098,6 +3843,17 @@ impl serde_core::ser::Serialize for avicull::BundleDecision
 pub fn avicull::BundleDecision::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::BundleDecision
 pub fn avicull::BundleDecision::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
+pub struct avicull::types::CancelToken(_)
+impl avicull::CancelToken
+pub fn avicull::CancelToken::cancel(&self)
+pub fn avicull::CancelToken::is_cancelled(&self) -> bool
+pub fn avicull::CancelToken::new() -> Self
+impl core::clone::Clone for avicull::CancelToken
+pub fn avicull::CancelToken::clone(&self) -> Self
+impl core::default::Default for avicull::CancelToken
+pub fn avicull::CancelToken::default() -> Self
+impl core::fmt::Debug for avicull::CancelToken
+pub fn avicull::CancelToken::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::types::Classification
 pub avicull::types::Classification::category: avicull::AssetCategory
 pub avicull::types::Classification::entity_slug: core::option::Option<alloc::string::String>
@@ -3200,6 +3956,24 @@ impl core::fmt::Debug for avicull::OrganizeConfig
 pub fn avicull::OrganizeConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<'a> core::convert::From<&'a avicull::OrganizeConfig> for alloc::borrow::Cow<'a, avicull::OrganizeConfig>
 pub fn alloc::borrow::Cow<'a, avicull::OrganizeConfig>::from(&'a avicull::OrganizeConfig) -> Self
+pub struct avicull::types::ProgressEvent
+pub avicull::types::ProgressEvent::current: usize
+pub avicull::types::ProgressEvent::is_warning: bool
+pub avicull::types::ProgressEvent::message: alloc::string::String
+pub avicull::types::ProgressEvent::stage: alloc::string::String
+pub avicull::types::ProgressEvent::total: core::option::Option<usize>
+impl core::clone::Clone for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::clone(&self) -> Self
+impl core::cmp::Eq for avicull::ProgressEvent
+impl core::cmp::PartialEq for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ProgressEvent
+impl serde_core::ser::Serialize for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct avicull::types::RenderCatalogConfig
 pub avicull::types::RenderCatalogConfig::input: std::path::PathBuf
 pub avicull::types::RenderCatalogConfig::mode: core::option::Option<avicull::OrganizationMode>
@@ -3253,6 +4027,7 @@ pub fn avicull::types::is_known_bird_slug(&str) -> bool
 pub fn avicull::types::is_known_botanical_slug(&str) -> bool
 pub fn avicull::types::raw_taxonomy_json() -> &'static str
 pub fn avicull::types::write_file_atomically(&std::path::Path, &[u8]) -> core::io::error::Result<()>
+pub type avicull::types::ProgressSink = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&avicull::ProgressEvent) + core::marker::Send + core::marker::Sync)>
 pub type avicull::types::TaxonPrediction = avicull::SpeciesPrediction
 pub mod avicull::update
 pub struct avicull::update::ReleaseInfo
@@ -3279,9 +4054,28 @@ impl serde_core::ser::Serialize for avicull::UpdateCheckCache
 pub fn avicull::UpdateCheckCache::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::UpdateCheckCache
 pub fn avicull::UpdateCheckCache::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct avicull::update::UpdateCheckResult
+pub avicull::update::UpdateCheckResult::current_version: alloc::string::String
+pub avicull::update::UpdateCheckResult::download_url: core::option::Option<alloc::string::String>
+pub avicull::update::UpdateCheckResult::latest_version: alloc::string::String
+pub avicull::update::UpdateCheckResult::update_available: bool
+impl core::clone::Clone for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UpdateCheckResult
+impl core::cmp::PartialEq for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UpdateCheckResult
+impl serde_core::ser::Serialize for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub fn avicull::update::atomic_replace_binary(&std::path::Path, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::update::check_for_update_notice(&str) -> core::option::Option<alloc::string::String>
+pub fn avicull::update::check_latest_release_readonly(&str) -> anyhow::Result<avicull::UpdateCheckResult>
 pub fn avicull::update::default_cache_path() -> core::option::Option<std::path::PathBuf>
+pub fn avicull::update::evaluate_update_check(&str, &avicull::ReleaseInfo) -> avicull::UpdateCheckResult
 pub fn avicull::update::fetch_latest_release(&str, u32) -> anyhow::Result<avicull::ReleaseInfo>
 pub fn avicull::update::is_newer_version(&str, &str) -> bool
 pub fn avicull::update::parse_semver(&str) -> core::option::Option<(u64, u64, u64)>
@@ -3845,12 +4639,43 @@ impl serde_core::ser::Serialize for avicull::BundleDecision
 pub fn avicull::BundleDecision::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::BundleDecision
 pub fn avicull::BundleDecision::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
+pub struct avicull::BundleUndoEntry
+pub avicull::BundleUndoEntry::bundle_id: alloc::string::String
+pub avicull::BundleUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::child_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::BundleUndoEntry::child_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::new_primary_inode: u64
+pub avicull::BundleUndoEntry::new_primary_path: std::path::PathBuf
+pub avicull::BundleUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::BundleUndoEntry::previous_decision: avicull::BundleDecision
+pub avicull::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
+pub avicull::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
+pub avicull::BundleUndoEntry::previous_primary_path: std::path::PathBuf
+pub avicull::BundleUndoEntry::previous_species_slug: alloc::string::String
+impl core::clone::Clone for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::BundleUndoEntry
+pub fn avicull::BundleUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::CachedLocationMap<'a>
 pub avicull::CachedLocationMap::bundle_locations: &'a std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>
 pub avicull::CachedLocationMap::directory_locations: &'a std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>
 impl avicull::LocationLookup for avicull::CachedLocationMap<'_>
 pub fn avicull::CachedLocationMap<'_>::get_bundle_location(&self, &str) -> anyhow::Result<core::option::Option<avicull::ResolvedLocation>>
 pub fn avicull::CachedLocationMap<'_>::get_directory_location(&self, &str) -> anyhow::Result<core::option::Option<avicull::ResolvedLocation>>
+pub struct avicull::CancelToken(_)
+impl avicull::CancelToken
+pub fn avicull::CancelToken::cancel(&self)
+pub fn avicull::CancelToken::is_cancelled(&self) -> bool
+pub fn avicull::CancelToken::new() -> Self
+impl core::clone::Clone for avicull::CancelToken
+pub fn avicull::CancelToken::clone(&self) -> Self
+impl core::default::Default for avicull::CancelToken
+pub fn avicull::CancelToken::default() -> Self
+impl core::fmt::Debug for avicull::CancelToken
+pub fn avicull::CancelToken::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::CatalogItem
 pub avicull::CatalogItem::assigned_species: alloc::string::String
 pub avicull::CatalogItem::bundle_id: alloc::string::String
@@ -4090,6 +4915,29 @@ impl serde_core::ser::Serialize for avicull::probe::DirectorySignature
 pub fn avicull::probe::DirectorySignature::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::probe::DirectorySignature
 pub fn avicull::probe::DirectorySignature::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct avicull::EditOptions
+pub avicull::EditOptions::no_prompt: bool
+pub avicull::EditOptions::propagate_burst: bool
+pub avicull::EditOptions::refresh_catalog: bool
+impl core::clone::Clone for avicull::EditOptions
+pub fn avicull::EditOptions::clone(&self) -> Self
+impl core::cmp::Eq for avicull::EditOptions
+impl core::cmp::PartialEq for avicull::EditOptions
+pub fn avicull::EditOptions::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::EditOptions
+pub fn avicull::EditOptions::default() -> Self
+impl core::fmt::Debug for avicull::EditOptions
+pub fn avicull::EditOptions::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for avicull::EditOptions
+impl core::marker::StructuralPartialEq for avicull::EditOptions
+pub struct avicull::EditOutcome
+pub avicull::EditOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::EditOutcome::undo_entries: alloc::vec::Vec<avicull::BundleUndoEntry>
+pub avicull::EditOutcome::updated: alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>
+impl core::clone::Clone for avicull::EditOutcome
+pub fn avicull::EditOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::EditOutcome
+pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::ExistingBundleMap
 pub avicull::ExistingBundleMap::by_id: std::collections::hash::map::HashMap<alloc::string::String, (avicull::BundleDecision, avicull::AssetBundle)>
 pub avicull::ExistingBundleMap::by_inode: std::collections::hash::map::HashMap<u64, (avicull::BundleDecision, avicull::AssetBundle)>
@@ -4253,6 +5101,27 @@ impl core::clone::Clone for avicull::LocationArgs
 pub fn avicull::LocationArgs::clone(&self) -> Self
 impl core::fmt::Debug for avicull::LocationArgs
 pub fn avicull::LocationArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::LocationOutcome
+pub avicull::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
+pub avicull::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
+pub avicull::LocationOutcome::summary: alloc::string::String
+impl core::clone::Clone for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationOutcome
+pub fn avicull::LocationOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::LocationUndoEntry
+pub avicull::LocationUndoEntry::bundle_id: core::option::Option<alloc::string::String>
+pub avicull::LocationUndoEntry::child_directory_key: core::option::Option<alloc::string::String>
+pub avicull::LocationUndoEntry::child_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::LocationUndoEntry::directory_key: core::option::Option<alloc::string::String>
+pub avicull::LocationUndoEntry::parent_manifest_path: core::option::Option<std::path::PathBuf>
+pub avicull::LocationUndoEntry::parent_previous_location: core::option::Option<avicull::ResolvedLocation>
+pub avicull::LocationUndoEntry::previous_location: core::option::Option<avicull::ResolvedLocation>
+impl core::clone::Clone for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::clone(&self) -> Self
+impl core::fmt::Debug for avicull::LocationUndoEntry
+pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::MacOSCloudStorageBackend
 impl avicull::cloud::MacOSCloudStorageBackend
 pub fn avicull::cloud::MacOSCloudStorageBackend::new() -> Self
@@ -4280,6 +5149,8 @@ impl avicull::ManifestDb
 pub fn avicull::ManifestDb::complete_run(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::delete_bundle(&self, &str) -> anyhow::Result<bool>
 pub fn avicull::ManifestDb::get_all_bundles(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_all_bundles_lightweight(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::ManifestDb::get_bundle_by_id(&self, &str) -> anyhow::Result<core::option::Option<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::ManifestDb::get_bundle_was_dataless(&self, &str) -> anyhow::Result<core::option::Option<bool>>
 pub fn avicull::ManifestDb::get_existing_bundle_map(&self) -> anyhow::Result<avicull::ExistingBundleMap>
 pub fn avicull::ManifestDb::get_pending_failures(&self, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<avicull::PendingFailure>>
@@ -4288,23 +5159,26 @@ pub fn avicull::ManifestDb::record_bundles(&self, &str, &[avicull::BundleDecisio
 pub fn avicull::ManifestDb::record_bundles_with_locality(&self, &str, &[avicull::BundleDecision], &[avicull::AssetBundle], &[bool]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_pending_download_failure(&self, &str, &avicull::AssetBundle, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_run(&self, &str, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>, bool, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::restore_bundle_decision_state(&self, &str, &str, &str, &avicull::BundleDecision) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_cleansed(&self, &str, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::update_bundle_json(&self, &str, &avicull::AssetBundle) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override(&self, &str, &str, avicull::RoutingTier, f32) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_override_with_category(&self, &str, &str, &str, avicull::RoutingTier, f32, avicull::ReviewState) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::update_bundle_routing_tier(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::validate_bundle(&self, &str, avicull::RoutingTier) -> anyhow::Result<()>
 impl avicull::ManifestDb
 pub fn avicull::ManifestDb::count_child_bundles(&self, &str) -> anyhow::Result<usize>
+pub fn avicull::ManifestDb::find_owning_child_for_bundle(&self, &avicull::AssetBundle) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_all_child_syncs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::get_child_sync(&self, &str) -> anyhow::Result<core::option::Option<avicull::ChildSyncRecord>>
+pub fn avicull::ManifestDb::get_child_sync_records(&self) -> anyhow::Result<alloc::vec::Vec<avicull::ChildSyncRecord>>
 pub fn avicull::ManifestDb::import_child_manifest(&self, &std::path::Path, &std::path::Path) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_child_records(&self, &str) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::prune_missing_children(&self, &[alloc::string::String]) -> anyhow::Result<usize>
 pub fn avicull::ManifestDb::record_child_sync(&self, &avicull::ChildSyncRecord) -> anyhow::Result<()>
 impl avicull::ManifestDb
-pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
-pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
-impl avicull::ManifestDb
+pub fn avicull::ManifestDb::delete_bundle_location(&self, &str) -> anyhow::Result<()>
+pub fn avicull::ManifestDb::delete_directory_location(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::get_all_bundle_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_directory_locations(&self) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_all_skipped_directory_locations(&self) -> anyhow::Result<std::collections::hash::set::HashSet<alloc::string::String>>
@@ -4315,6 +5189,8 @@ pub fn avicull::ManifestDb::get_directory_sync_state(&self, &str) -> anyhow::Res
 pub fn avicull::ManifestDb::get_hierarchical_directory_location(&self, &std::path::Path) -> anyhow::Result<core::option::Option<avicull::ResolvedLocation>>
 pub fn avicull::ManifestDb::get_thumbnail_data_uri(&self, &str) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::is_directory_location_skipped(&self, &str) -> anyhow::Result<bool>
+pub fn avicull::ManifestDb::list_bundle_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
+pub fn avicull::ManifestDb::list_directory_location_entries(&self) -> anyhow::Result<alloc::vec::Vec<(alloc::string::String, avicull::ResolvedLocation)>>
 pub fn avicull::ManifestDb::mark_directory_location_skipped(&self, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_bundle_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::set_directory_location(&self, &str, &avicull::ResolvedLocation) -> anyhow::Result<()>
@@ -4322,11 +5198,15 @@ pub fn avicull::ManifestDb::set_directory_sync_state(&self, &str, &avicull::prob
 pub fn avicull::ManifestDb::store_thumbnail(&self, &str, &str) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::store_thumbnails_bulk(&self, &[(&str, &str)]) -> anyhow::Result<()>
 impl avicull::ManifestDb
+pub fn avicull::ManifestDb::find_bundle_by_query(&self, &str) -> anyhow::Result<core::option::Option<avicull::AssetBundle>>
+pub fn avicull::ManifestDb::find_candidate_bundle_entries_by_query(&self, &str) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+impl avicull::ManifestDb
 pub fn avicull::ManifestDb::get_bundle_id_by_inode(&self, u64) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_bundle_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
 pub fn avicull::ManifestDb::get_latest_run_id(&self) -> anyhow::Result<core::option::Option<alloc::string::String>>
 pub fn avicull::ManifestDb::get_latest_run_mode(&self) -> anyhow::Result<core::option::Option<avicull::OrganizationMode>>
 pub fn avicull::ManifestDb::get_run_operations(&self, &str) -> anyhow::Result<alloc::vec::Vec<avicull::HardlinkOperation>>
+pub fn avicull::ManifestDb::list_runs(&self) -> anyhow::Result<alloc::vec::Vec<avicull::RunSummary>>
 pub fn avicull::ManifestDb::record_hardlink_operations(&self, &[avicull::HardlinkOperation]) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename(&self, &str, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
 pub fn avicull::ManifestDb::record_inplace_rename_for_bundle(&self, &str, core::option::Option<&str>, &std::path::Path, &std::path::Path) -> anyhow::Result<()>
@@ -4601,6 +5481,24 @@ pub fn avicull::PendingFailure::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::PendingFailure
 pub fn avicull::PendingFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::PendingFailure
+pub struct avicull::ProgressEvent
+pub avicull::ProgressEvent::current: usize
+pub avicull::ProgressEvent::is_warning: bool
+pub avicull::ProgressEvent::message: alloc::string::String
+pub avicull::ProgressEvent::stage: alloc::string::String
+pub avicull::ProgressEvent::total: core::option::Option<usize>
+impl core::clone::Clone for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::clone(&self) -> Self
+impl core::cmp::Eq for avicull::ProgressEvent
+impl core::cmp::PartialEq for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ProgressEvent
+impl serde_core::ser::Serialize for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ProgressEvent
+pub fn avicull::ProgressEvent::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct avicull::ReclassifyArgs
 pub avicull::ReclassifyArgs::burst_window_ms: i64
 pub avicull::ReclassifyArgs::confidence_mode: alloc::string::String
@@ -4626,6 +5524,32 @@ impl core::convert::From<avicull::ReclassifyArgs> for avicull::OrganizeArgs
 pub fn avicull::OrganizeArgs::from(avicull::ReclassifyArgs) -> Self
 impl core::fmt::Debug for avicull::ReclassifyArgs
 pub fn avicull::ReclassifyArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::ReclassifyDiffRow
+pub avicull::ReclassifyDiffRow::bundle_id: alloc::string::String
+pub avicull::ReclassifyDiffRow::changed: bool
+pub avicull::ReclassifyDiffRow::current_category: avicull::AssetCategory
+pub avicull::ReclassifyDiffRow::current_confidence: f32
+pub avicull::ReclassifyDiffRow::current_species_slug: alloc::string::String
+pub avicull::ReclassifyDiffRow::current_tier: avicull::RoutingTier
+pub avicull::ReclassifyDiffRow::is_human_reviewed: bool
+pub avicull::ReclassifyDiffRow::missing_embedding: bool
+pub avicull::ReclassifyDiffRow::original_stem: alloc::string::String
+pub avicull::ReclassifyDiffRow::proposed_category: avicull::AssetCategory
+pub avicull::ReclassifyDiffRow::proposed_confidence: f32
+pub avicull::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
+pub avicull::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
+pub avicull::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl core::clone::Clone for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
+impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::ReclassifyDiffRow
+impl serde_core::ser::Serialize for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub struct avicull::RegionCacheEntry
 pub avicull::RegionCacheEntry::fetched_at_unix_secs: u64
 pub avicull::RegionCacheEntry::region_code: alloc::string::String
@@ -4779,6 +5703,22 @@ impl serde_core::ser::Serialize for avicull::ResolvedLocation
 pub fn avicull::ResolvedLocation::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::ResolvedLocation
 pub fn avicull::ResolvedLocation::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct avicull::RunSummary
+pub avicull::RunSummary::bundle_count: usize
+pub avicull::RunSummary::completed_at: core::option::Option<alloc::string::String>
+pub avicull::RunSummary::dry_run: bool
+pub avicull::RunSummary::mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::RunSummary::op_count: usize
+pub avicull::RunSummary::run_id: alloc::string::String
+pub avicull::RunSummary::started_at: alloc::string::String
+impl core::clone::Clone for avicull::RunSummary
+pub fn avicull::RunSummary::clone(&self) -> Self
+impl core::cmp::Eq for avicull::RunSummary
+impl core::cmp::PartialEq for avicull::RunSummary
+pub fn avicull::RunSummary::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::RunSummary
+pub fn avicull::RunSummary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::RunSummary
 pub struct avicull::ScanArgs
 pub avicull::ScanArgs::default_lat: core::option::Option<f64>
 pub avicull::ScanArgs::default_lon: core::option::Option<f64>
@@ -4930,6 +5870,23 @@ impl serde_core::ser::Serialize for avicull::UpdateCheckCache
 pub fn avicull::UpdateCheckCache::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
 impl<'de> serde_core::de::Deserialize<'de> for avicull::UpdateCheckCache
 pub fn avicull::UpdateCheckCache::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+pub struct avicull::UpdateCheckResult
+pub avicull::UpdateCheckResult::current_version: alloc::string::String
+pub avicull::UpdateCheckResult::download_url: core::option::Option<alloc::string::String>
+pub avicull::UpdateCheckResult::latest_version: alloc::string::String
+pub avicull::UpdateCheckResult::update_available: bool
+impl core::clone::Clone for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UpdateCheckResult
+impl core::cmp::PartialEq for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UpdateCheckResult
+impl serde_core::ser::Serialize for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::serialize<__S>(&self, __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for avicull::UpdateCheckResult
+pub fn avicull::UpdateCheckResult::deserialize<__D>(__D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
 pub const avicull::CATALOG_FILES_DIR: &str
 pub const avicull::CATALOG_FILES_DIR: &str
 pub const avicull::COCO_BIRD_CLASS_ID: usize
@@ -5017,8 +5974,11 @@ impl avicull::models::TaxonClassifier for avicull::models::OrtSpeciesClassifier
 pub fn avicull::models::OrtSpeciesClassifier::classify(&self, &image::images::dynimage::DynamicImage, core::option::Option<avicull::GpsCoordinate>, f32) -> anyhow::Result<(alloc::vec::Vec<f32>, alloc::vec::Vec<avicull::SpeciesPrediction>)>
 pub fn avicull::models::OrtSpeciesClassifier::classify_with_region(&self, &image::images::dynimage::DynamicImage, core::option::Option<avicull::GpsCoordinate>, core::option::Option<&str>, f32) -> anyhow::Result<(alloc::vec::Vec<f32>, alloc::vec::Vec<avicull::SpeciesPrediction>)>
 pub fn avicull::apply_bundle_correction(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::apply_bundle_correction_with_category(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::apply_bundle_validation(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
+pub fn avicull::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
+pub fn avicull::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::apply_location_precedence(&mut avicull::AssetBundle, &avicull::ManifestDb) -> anyhow::Result<()>
 pub fn avicull::apply_location_precedence_cached(&mut avicull::AssetBundle, &std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>, &std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>)
 pub fn avicull::apply_location_precedence_with_lookup<L: avicull::LocationLookup>(&mut avicull::AssetBundle, &L) -> anyhow::Result<()>
@@ -5038,6 +5998,7 @@ pub fn avicull::burst_consensus_multi_taxa(&[avicull::ClassifiedBundleItem], avi
 pub fn avicull::calculate_trigram_similarity(&[[char; 3]], &[[char; 3]]) -> f64
 pub fn avicull::canonical_bird_common_names() -> &'static [alloc::string::String]
 pub fn avicull::check_for_update_notice(&str) -> core::option::Option<alloc::string::String>
+pub fn avicull::check_latest_release_readonly(&str) -> anyhow::Result<avicull::UpdateCheckResult>
 pub fn avicull::clean_run_hardlinks(&avicull::ManifestDb, &str) -> anyhow::Result<usize>
 pub fn avicull::clean_run_hardlinks(&avicull::ManifestDb, &str) -> anyhow::Result<usize>
 pub fn avicull::clean_run_inplace(&avicull::ManifestDb, &str) -> anyhow::Result<usize>
@@ -5064,6 +6025,7 @@ pub fn avicull::discover_child_directories(&std::path::Path) -> anyhow::Result<a
 pub fn avicull::discover_child_manifests(&std::path::Path) -> anyhow::Result<alloc::vec::Vec<(std::path::PathBuf, std::path::PathBuf)>>
 pub fn avicull::ensure_region_checklist(&str, f64, f64, &std::path::Path, bool, u64, core::option::Option<&str>) -> avicull::region_cache::RegionCacheEntry
 pub fn avicull::ensure_region_checklist_outcome(&str, f64, f64, &std::path::Path, bool, u64, core::option::Option<&str>) -> (avicull::region_cache::RegionCacheEntry, avicull::region_cache::RegionRefreshOutcome)
+pub fn avicull::evaluate_update_check(&str, &avicull::ReleaseInfo) -> avicull::UpdateCheckResult
 pub fn avicull::execute_inplace_bundle_rename(&avicull::AssetBundle, &str, core::option::Option<&str>, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(std::path::PathBuf, std::path::PathBuf)>>
 pub fn avicull::execute_inplace_bundle_rename_with_category(&avicull::AssetBundle, &str, &str, core::option::Option<&str>, core::option::Option<&str>) -> anyhow::Result<alloc::vec::Vec<(std::path::PathBuf, std::path::PathBuf)>>
 pub fn avicull::execute_inplace_bundle_rename_with_stem(&avicull::AssetBundle, &str) -> anyhow::Result<alloc::vec::Vec<(std::path::PathBuf, std::path::PathBuf)>>
@@ -5128,6 +6090,7 @@ pub fn avicull::parse_size_budget(&str) -> anyhow::Result<u64>
 pub fn avicull::partition_into_chunks(alloc::vec::Vec<avicull::AssetBundle>, u64, &dyn avicull::StorageBackend) -> alloc::vec::Vec<alloc::vec::Vec<avicull::AssetBundle>>
 pub fn avicull::perform_self_update(bool) -> anyhow::Result<()>
 pub fn avicull::preview_path_and_name(&std::path::Path, &str) -> (alloc::string::String, std::path::PathBuf)
+pub fn avicull::preview_reclassify<'a>(&avicull::ManifestDb, &std::path::Path, impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<alloc::vec::Vec<avicull::ReclassifyDiffRow>>
 pub fn avicull::probe_directory_change_status(&std::path::Path) -> anyhow::Result<avicull::probe::DirectoryProbeResult>
 pub fn avicull::probe_directory_change_status_with_paths(&std::path::Path, &std::path::Path, &std::path::Path) -> anyhow::Result<avicull::probe::DirectoryProbeResult>
 pub fn avicull::project_legacy_catalog(&avicull::ManifestDb, &std::path::Path, core::option::Option<&str>, core::option::Option<avicull::OrganizationMode>) -> anyhow::Result<avicull::LegacyCatalog>
@@ -5162,8 +6125,10 @@ pub fn avicull::resolve_script_cache_dir_from(core::option::Option<&str>, core::
 pub fn avicull::resolve_trip_locations<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(&[(alloc::string::String, alloc::vec::Vec<alloc::string::String>)], &avicull::GazetteerEngine, &avicull::ManifestDb, &mut R, &mut W, bool, core::option::Option<&str>) -> anyhow::Result<std::collections::hash::map::HashMap<alloc::string::String, avicull::ResolvedLocation>>
 pub fn avicull::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::retry_io_twice<T, F>(F) -> core::io::error::Result<T> where F: core::ops::function::FnMut() -> core::io::error::Result<T>
+pub fn avicull::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn avicull::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
+pub fn avicull::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub fn avicull::run_parent_rollup<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>, &[std::path::PathBuf]) -> anyhow::Result<()>
 pub fn avicull::sanitize_species_slug(&str) -> alloc::string::String
 pub fn avicull::sanitize_species_slug(&str) -> alloc::string::String
@@ -5188,6 +6153,7 @@ pub fn avicull::verify_sha256_checksum(&std::path::Path, &str) -> anyhow::Result
 pub fn avicull::write_file_atomically(&std::path::Path, &[u8]) -> core::io::error::Result<()>
 pub fn avicull::write_region_cache(&std::path::Path, &avicull::region_cache::RegionCacheEntry) -> anyhow::Result<()>
 pub type avicull::InplaceFilenameParts = (avicull::AssetCategory, alloc::string::String, avicull::RoutingTier, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>)
+pub type avicull::ProgressSink = alloc::rcs::arc::Arc<(dyn core::ops::function::Fn(&avicull::ProgressEvent) + core::marker::Send + core::marker::Sync)>
 pub type avicull::QueriedDecision = (avicull::BundleDecision, avicull::AssetCategory, core::option::Option<alloc::vec::Vec<f32>>)
 pub type avicull::TaxonPrediction = avicull::SpeciesPrediction
 pub type avicull::TaxonPrediction = avicull::SpeciesPrediction

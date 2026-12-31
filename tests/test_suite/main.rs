@@ -88,6 +88,7 @@ mod test_render_catalog_cli;
 mod test_rollup_write_through;
 mod test_rust_python_contracts;
 mod test_scanner;
+mod test_shared_app_services;
 mod test_spec_conformance;
 mod test_standalone_inference_resolution;
 mod test_static_architecture_guardrails;

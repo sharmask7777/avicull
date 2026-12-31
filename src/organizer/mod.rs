@@ -18,6 +18,7 @@ pub mod reclassify;
 pub mod reconcile;
 pub mod region_sync;
 pub mod rollup_sync;
+pub mod taxonomy_search;
 pub use crate::catalog::DEFAULT_CATALOG_FILENAME;
 pub use batch::*;
 pub use chunk::*;
