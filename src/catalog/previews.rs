@@ -879,9 +879,7 @@ fn try_read_local_source_image(
     }
 
     if is_web_renderable_path(active_primary) {
-        if let Some(res) = try_read_validated_image(active_primary, "primary_image", seen_evicted) {
-            return Some(res);
-        }
+        return try_read_validated_image(active_primary, "primary_image", seen_evicted);
     }
 
     // On-demand embedded JPEG preview extraction from local camera RAW files.

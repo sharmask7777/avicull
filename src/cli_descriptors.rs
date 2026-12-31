@@ -319,6 +319,10 @@ pub fn format_cli_preview(id: CommandId, values: &BTreeMap<String, String>) -> S
         return parts.join(" ");
     };
 
+    let check_only = COMMAND_META
+        .iter()
+        .find(|m| m.id == id)
+        .is_some_and(|m| m.check_only);
     let mut positionals = Vec::new();
     for arg in subcmd.get_arguments() {
         let key = arg.get_id().as_str();
@@ -330,16 +334,21 @@ pub fn format_cli_preview(id: CommandId, values: &BTreeMap<String, String>) -> S
 
         if let Some(long) = arg.get_long() {
             if is_bool {
-                let enabled = match value_opt {
-                    Some(v) => is_truthy(v),
-                    None => id == CommandId::Update && key == "check",
+                let enabled = if check_only && key == "check" {
+                    true
+                } else {
+                    value_opt.is_some_and(is_truthy)
                 };
                 if enabled {
                     parts.push(format!("--{long}"));
                 }
             } else if let Some(val) = value_opt.filter(|v| !v.is_empty()) {
-                parts.push(format!("--{long}"));
-                parts.push(shell_quote(val));
+                if val.starts_with('-') {
+                    parts.push(format!("--{long}={}", shell_quote(val)));
+                } else {
+                    parts.push(format!("--{long}"));
+                    parts.push(shell_quote(val));
+                }
             }
         } else if let Some(val) = value_opt.filter(|v| !v.is_empty()) {
             positionals.push(shell_quote(val));

@@ -6,7 +6,7 @@
 use crate::location::trigram_similarity;
 use crate::organizer::correct::{find_species_typo_suggestion, TaxonomyEntry};
 use crate::organizer::sanitize_species_slug;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone)]
@@ -21,7 +21,6 @@ struct IndexedTaxon {
     scientific_name: Option<String>,
     scientific_lower: Option<String>,
     aliases_lower: Vec<String>,
-    typo_entry: TaxonomyEntry,
 }
 
 /// Ranked taxonomy search match returned by [`TaxonomyIndex::search`].
@@ -47,6 +46,8 @@ pub struct TaxonomyMatch {
 #[derive(Debug, Clone)]
 pub struct TaxonomyIndex {
     entries: Arc<[IndexedTaxon]>,
+    typo_entries: Arc<[TaxonomyEntry]>,
+    typo_by_category: Arc<HashMap<String, Vec<TaxonomyEntry>>>,
 }
 
 static EMBEDDED_INDEX: OnceLock<TaxonomyIndex> = OnceLock::new();
@@ -122,15 +123,13 @@ impl TaxonomyIndex {
             return direct_hits;
         }
 
-        // Fallback to canonical typo suggestion engine to guarantee close misspellings surface first.
-        let filtered_typo_entries: Vec<TaxonomyEntry> = self
-            .entries
-            .iter()
-            .filter(|e| matches_category(e, cat_lower.as_deref()))
-            .map(|e| e.typo_entry.clone())
-            .collect();
+        // Fallback to precomputed typo-suggestion slice to avoid cloning the taxonomy per keystroke.
+        let typo_slice: &[TaxonomyEntry] = match cat_lower.as_deref() {
+            Some(cat) => self.typo_by_category.get(cat).map_or(&[], Vec::as_slice),
+            None => &self.typo_entries,
+        };
 
-        if let Some(suggestion) = find_species_typo_suggestion(query, &filtered_typo_entries) {
+        if let Some(suggestion) = find_species_typo_suggestion(query, typo_slice) {
             if let Some(found) = self.entries.iter().find(|e| {
                 matches_category(e, cat_lower.as_deref()) && e.folder_slug == suggestion.folder_slug
             }) {
@@ -237,8 +236,26 @@ fn build_embedded_index() -> TaxonomyIndex {
         }
     }
 
+    let mut typo_entries: Vec<TaxonomyEntry> = Vec::with_capacity(entries.len());
+    let mut typo_by_category: HashMap<String, Vec<TaxonomyEntry>> = HashMap::new();
+    for entry in &entries {
+        let typo_entry = TaxonomyEntry {
+            category: entry.category.clone(),
+            common_name: entry.common_name.clone(),
+            folder_slug: entry.folder_slug.clone(),
+            scientific_name: entry.scientific_name.clone(),
+        };
+        typo_by_category
+            .entry(entry.category_lower.clone())
+            .or_default()
+            .push(typo_entry.clone());
+        typo_entries.push(typo_entry);
+    }
+
     TaxonomyIndex {
         entries: Arc::from(entries),
+        typo_entries: Arc::from(typo_entries),
+        typo_by_category: Arc::new(typo_by_category),
     }
 }
 
@@ -258,12 +275,6 @@ fn push_unique(
     if !seen.insert((category_lower.clone(), common_lower.clone())) {
         return;
     }
-    let typo_entry = TaxonomyEntry {
-        category: category.to_string(),
-        common_name: common_name.to_string(),
-        folder_slug: folder_slug.clone(),
-        scientific_name: scientific_name.clone(),
-    };
     entries.push(IndexedTaxon {
         taxon_id: taxon_id.to_string(),
         category: category.to_string(),
@@ -275,7 +286,6 @@ fn push_unique(
         scientific_lower: scientific_name.as_deref().map(str::to_lowercase),
         scientific_name,
         aliases_lower: aliases_lower.to_vec(),
-        typo_entry,
     });
 }
 

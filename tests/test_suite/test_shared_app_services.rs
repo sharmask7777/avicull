@@ -319,8 +319,37 @@ fn test_command_descriptors_cover_every_active_cli_variant_and_roundtrip_clap() 
                 preview.contains("--check"),
                 "update preview must default to --check, got: {preview}"
             );
+            let mut forced_false = BTreeMap::new();
+            forced_false.insert("check".to_string(), "false".to_string());
+            let forced_preview = format_cli_preview(CommandId::Update, &forced_false);
+            assert!(
+                forced_preview.contains("--check"),
+                "check_only update preview must force --check even when check=false, got: {forced_preview}"
+            );
         }
     }
+
+    // Negative numeric values must use --flag=value so clap does not treat them as flags.
+    let mut neg_values = BTreeMap::new();
+    neg_values.insert("input".to_string(), "/tmp/my trip".to_string());
+    neg_values.insert("default_lat".to_string(), "-33.8688".to_string());
+    neg_values.insert("default_lon".to_string(), "-122.4194".to_string());
+    let neg_preview = format_cli_preview(CommandId::Organize, &neg_values);
+    assert!(
+        neg_preview.contains("--default-lat=-33.8688"),
+        "expected inline negative lat flag, got: {neg_preview}"
+    );
+    assert!(
+        neg_preview.contains("--default-lon=-122.4194"),
+        "expected inline negative lon flag, got: {neg_preview}"
+    );
+    let neg_tokens = split_shell_words(&neg_preview);
+    let neg_parsed = Cli::try_parse_from(&neg_tokens);
+    assert!(
+        neg_parsed.is_ok(),
+        "negative coord preview '{neg_preview}' failed clap parsing: {:?}",
+        neg_parsed.err()
+    );
 }
 
 #[test]
@@ -493,6 +522,22 @@ fn test_resolve_preview_bytes_prefers_webp_and_never_opens_dataless_or_panics_on
     missing_row.companion_images.clear();
     assert_eq!(
         resolve_preview_bytes(&missing_row, root, false),
+        PreviewBytesResult::Missing
+    );
+
+    // 3b. Corrupt web-renderable primary image returns Missing cleanly without RAW scanning.
+    let corrupt_jpg = root.join("IMG_CORRUPT.JPG");
+    fs::write(&corrupt_jpg, b"corrupt-jpeg-payload").unwrap();
+    let corrupt_row = CatalogRow {
+        bundle_id: "b-corrupt".to_string(),
+        original_stem: "IMG_CORRUPT".to_string(),
+        primary_image: corrupt_jpg.clone(),
+        current_path: corrupt_jpg,
+        companion_images: vec![],
+        ..row.clone()
+    };
+    assert_eq!(
+        resolve_preview_bytes(&corrupt_row, root, false),
         PreviewBytesResult::Missing
     );
 
