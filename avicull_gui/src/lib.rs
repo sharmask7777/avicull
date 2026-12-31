@@ -1,6 +1,10 @@
 //! Pure-UI GPUI desktop shell library modules for `avicull_gui`.
 
+pub mod app;
+pub mod help_view;
 pub mod os_open;
+pub mod palette;
 pub mod prefs;
+pub mod sidebar;
 pub mod texture_cache;
 pub mod theme;
