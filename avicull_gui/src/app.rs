@@ -11,9 +11,12 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
+use avicull::catalog::resolve_manifest_db_path;
 use avicull::catalog::service::{CatalogSnapshot, HtmlSyncCoordinator};
 use avicull::cli_descriptors::{all_command_descriptors, CommandDescriptor, CommandId};
+use avicull::cli_runtime::{render_models_status, render_report, run_command_with_progress};
 use avicull::db::ManifestDb;
+use avicull::update::check_latest_release_readonly;
 use avicull::help::HelpTopic;
 use avicull::location::gazetteer::GazetteerEngine;
 use avicull::location::resolver::{resolve_from_override, ResolvedLocation};
@@ -34,6 +37,10 @@ use gpui::{
     PathPromptOptions, SharedString, Window, WindowAppearance,
 };
 
+use crate::action_sheet::{
+    build_cli_command, command_mutates_archive, render_action_sheet, ActionProgress,
+    ActionSheetState, ReportTableRow,
+};
 use crate::catalog_grid::{render_catalog_grid, CatalogGridState, StatusFilter};
 use crate::help_view::{render_help_view, HelpViewState};
 use crate::inspector::{render_inspector, InspectorState};
@@ -433,6 +440,8 @@ pub struct AvicullApp {
     pub active_view: ActiveView,
     /// Currently open CLI action sheet identifier, if any.
     pub active_action_sheet: Option<CommandId>,
+    /// Interactive state for the active descriptor-driven CLI action sheet.
+    pub action_sheet: Option<ActionSheetState>,
     /// Currently open Loupe state, if any.
     pub loupe: Option<LoupeState>,
     /// Virtualized catalog grid state (filters, sort, selection, scroll).
@@ -520,6 +529,7 @@ impl AvicullApp {
             active_archive: None,
             active_view: ActiveView::CatalogGrid,
             active_action_sheet: None,
+            action_sheet: None,
             loupe: None,
             grid: CatalogGridState::default(),
             inspector: InspectorState::default(),
@@ -1317,17 +1327,345 @@ impl AvicullApp {
     pub fn open_action_sheet(&mut self, id: CommandId, cx: &mut Context<Self>) {
         if id == CommandId::Help {
             self.active_action_sheet = None;
+            self.action_sheet = None;
             self.set_active_view(ActiveView::HelpGuide, cx);
             return;
         }
+        let Some(desc) = self.commands.iter().find(|d| d.id == id).cloned() else {
+            return;
+        };
+        let state = ActionSheetState::new(
+            &desc,
+            self.active_archive.as_deref(),
+            self.snapshot.as_deref(),
+        );
         self.active_action_sheet = Some(id);
+        self.action_sheet = Some(state);
+
+        if id == CommandId::Models {
+            self.refresh_models_status(cx);
+        }
         cx.notify();
     }
 
     /// Closes any open action sheet modal.
     pub fn close_action_sheet(&mut self, cx: &mut Context<Self>) {
         self.active_action_sheet = None;
+        self.action_sheet = None;
         cx.notify();
+    }
+
+    /// Refreshes the native model-cache status readout off the UI thread.
+    pub fn refresh_models_status(&mut self, cx: &mut Context<Self>) {
+        let cache_dir = self
+            .action_sheet
+            .as_ref()
+            .and_then(|s| s.values.get("cache_dir"))
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|h| PathBuf::from(h).join(".cache/avicull/models"))
+            })
+            .unwrap_or_else(|| PathBuf::from("models"));
+        let task = cx
+            .background_executor()
+            .spawn(async move { render_models_status(&cache_dir) });
+        cx.spawn(async move |this, cx| {
+            let status = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if let Some(sheet) = app.action_sheet.as_mut() {
+                    if sheet.command_id == CommandId::Models {
+                        sheet.models_status = Some(status);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Executes the active descriptor-driven action sheet on a background thread with live progress.
+    ///
+    /// - For [`CommandId::Clean`], the first invocation arms explicit confirmation naming `run_id`
+    ///   and operation count before any rollback runs.
+    /// - For [`CommandId::Update`], runs check-only [`check_latest_release_readonly`] (`#116`)
+    ///   and never calls `perform_self_update(false)`.
+    pub fn run_active_action_sheet(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = self.action_sheet.as_mut() else {
+            return;
+        };
+        if sheet.running {
+            return;
+        }
+        let cmd_id = sheet.command_id;
+
+        if cmd_id == CommandId::Clean && !sheet.clean_confirm_pending {
+            sheet.clean_confirm_pending = true;
+            cx.notify();
+            return;
+        }
+
+        if cmd_id == CommandId::Models
+            && sheet.values.get("action").map_or("status", String::as_str) != "update"
+        {
+            self.refresh_models_status(cx);
+            return;
+        }
+
+        let values = sheet.values.clone();
+        let cancel = CancelToken::new();
+        sheet.running = true;
+        sheet.clean_confirm_pending = false;
+        sheet.last_result = None;
+        sheet.progress = None;
+        sheet.cancel = Some(cancel.clone());
+        sheet.push_log(format!("Starting: {}", sheet.cli_preview));
+        let target_archive = values
+            .get("input")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.active_archive.clone());
+
+        if cmd_id == CommandId::Update {
+            let (tx, rx) = mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
+            std::thread::spawn(move || {
+                let res = check_latest_release_readonly(env!("CARGO_PKG_VERSION"))
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            });
+            cx.notify();
+            cx.spawn(async move |this, cx| loop {
+                if let Ok(res) = rx.try_recv() {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(s) = app.action_sheet.as_mut() {
+                            if s.command_id == CommandId::Update {
+                                s.running = false;
+                                s.cancel = None;
+                                match res {
+                                    Ok(check) => {
+                                        let msg = if check.update_available {
+                                            format!(
+                                                "Update available: {} (current {}) — check-only (#116)",
+                                                check.latest_version, check.current_version
+                                            )
+                                        } else {
+                                            format!(
+                                                "Up to date: {} (latest {}) — check-only (#116)",
+                                                check.current_version, check.latest_version
+                                            )
+                                        };
+                                        s.push_log(msg.clone());
+                                        s.last_result = Some(Ok(msg));
+                                        s.update_check = Some(check);
+                                    }
+                                    Err(err) => {
+                                        s.push_log(format!("Update check failed: {err}"));
+                                        s.last_result = Some(Err(err));
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        }
+                    });
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            })
+            .detach();
+            return;
+        }
+
+        if cmd_id == CommandId::Report {
+            let format = values
+                .get("format")
+                .cloned()
+                .unwrap_or_else(|| "json".to_string());
+            let run_id_opt = values.get("run_id").cloned().filter(|s| !s.is_empty());
+            let db_path = values
+                .get("db")
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    resolve_manifest_db_path(None, None, target_archive.as_deref(), None)
+                });
+            let (tx, rx) = mpsc::channel::<
+                std::result::Result<(Vec<ReportTableRow>, String, usize), String>,
+            >();
+            std::thread::spawn(move || {
+                let outcome = (|| -> anyhow::Result<(Vec<ReportTableRow>, String, usize)> {
+                    let db = ManifestDb::open(&db_path)?;
+                    let resolved_run = match run_id_opt {
+                        Some(id) => Some(id),
+                        None => db.get_latest_run_id()?,
+                    };
+                    let cached = db.get_all_bundles(resolved_run.as_deref())?;
+                    let raw = render_report(&cached, &format)?;
+                    let mut stats: std::collections::BTreeMap<String, (usize, f32)> =
+                        std::collections::BTreeMap::new();
+                    for (dec, _) in &cached {
+                        let entry = stats
+                            .entry(dec.assigned_species_slug().to_string())
+                            .or_insert((0, 0.0));
+                        entry.0 += 1;
+                        entry.1 += dec.final_confidence;
+                    }
+                    let mut rows: Vec<ReportTableRow> = stats
+                        .into_iter()
+                        .map(|(species, (count, total_conf))| ReportTableRow {
+                            species,
+                            count,
+                            mean_confidence: if count > 0 {
+                                total_conf / count as f32
+                            } else {
+                                0.0
+                            },
+                        })
+                        .collect();
+                    crate::action_sheet::sort_report_rows(
+                        &mut rows,
+                        crate::action_sheet::ReportSortColumn::Count,
+                        false,
+                    );
+                    Ok((rows, raw, cached.len()))
+                })()
+                .map_err(|e| e.to_string());
+                let _ = tx.send(outcome);
+            });
+            cx.notify();
+            cx.spawn(async move |this, cx| loop {
+                if let Ok(res) = rx.try_recv() {
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(s) = app.action_sheet.as_mut() {
+                            if s.command_id == CommandId::Report {
+                                s.running = false;
+                                s.cancel = None;
+                                match res {
+                                    Ok((rows, raw, total)) => {
+                                        let msg = format!(
+                                            "Report ready: {} species across {total} bundles",
+                                            rows.len()
+                                        );
+                                        s.report_rows = rows;
+                                        s.report_raw_preview = Some(raw);
+                                        s.push_log(msg.clone());
+                                        s.last_result = Some(Ok(msg));
+                                    }
+                                    Err(err) => {
+                                        s.push_log(format!("Report failed: {err}"));
+                                        s.last_result = Some(Err(err));
+                                    }
+                                }
+                                cx.notify();
+                            }
+                        }
+                    });
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            })
+            .detach();
+            return;
+        }
+
+        let cmd = match build_cli_command(cmd_id, &values) {
+            Ok(c) => c,
+            Err(err) => {
+                let msg = err.to_string();
+                sheet.running = false;
+                sheet.cancel = None;
+                sheet.push_log(format!("Validation error: {msg}"));
+                sheet.last_result = Some(Err(msg));
+                cx.notify();
+                return;
+            }
+        };
+
+        enum ActionMsg {
+            Progress(ProgressEvent),
+            Done(std::result::Result<(), String>),
+        }
+
+        let (tx, rx) = mpsc::channel::<ActionMsg>();
+        let tx_prog = tx.clone();
+        let bg_cancel = cancel.clone();
+        std::thread::spawn(move || {
+            let sink: ProgressSink = Arc::new(move |ev: &ProgressEvent| {
+                let _ = tx_prog.send(ActionMsg::Progress(ev.clone()));
+            });
+            let result = run_command_with_progress(cmd, Some(&sink), Some(&bg_cancel))
+                .map_err(|e| e.to_string());
+            let _ = tx.send(ActionMsg::Done(result));
+        });
+
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let mut finished = false;
+            while !finished {
+                let mut batch = Vec::new();
+                while let Ok(msg) = rx.try_recv() {
+                    batch.push(msg);
+                }
+                if !batch.is_empty() {
+                    let _ = this.update(cx, |app, cx| {
+                        for msg in batch {
+                            match msg {
+                                ActionMsg::Progress(ev) => {
+                                    if let Some(s) = app.action_sheet.as_mut() {
+                                        s.push_log(format!("[{}] {}", ev.stage, ev.message));
+                                        s.progress = Some(ActionProgress {
+                                            stage: ev.stage,
+                                            current: ev.current,
+                                            total: ev.total,
+                                            message: ev.message,
+                                        });
+                                    }
+                                }
+                                ActionMsg::Done(res) => {
+                                    finished = true;
+                                    if let Some(s) = app.action_sheet.as_mut() {
+                                        s.running = false;
+                                        s.cancel = None;
+                                        match &res {
+                                            Ok(()) => {
+                                                let ok_msg = format!(
+                                                    "{} completed successfully.",
+                                                    cmd_id.cli_name()
+                                                );
+                                                s.push_log(ok_msg.clone());
+                                                s.last_result = Some(Ok(ok_msg));
+                                            }
+                                            Err(err) => {
+                                                s.push_log(format!("Error: {err}"));
+                                                s.last_result = Some(Err(err.clone()));
+                                            }
+                                        }
+                                    }
+                                    if res.is_ok() && command_mutates_archive(cmd_id) {
+                                        if let Some(root) = target_archive.clone() {
+                                            app.open_archive(root, cx);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        cx.notify();
+                    });
+                }
+                if finished {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Opens the `⌘K` Command Palette.
@@ -2210,6 +2548,18 @@ impl AvicullApp {
             }
             cx.stop_propagation();
             return;
+        }
+
+        if let Some(cmd_id) = self.active_action_sheet {
+            if let Some(desc) = self.commands.iter().find(|d| d.id == cmd_id).cloned() {
+                if let Some(sheet) = self.action_sheet.as_mut() {
+                    if sheet.handle_key_event(event, &desc) {
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+            }
         }
 
         if self.active_view == ActiveView::SpeciesTally && self.species_tally.query_focused {
@@ -3313,7 +3663,14 @@ impl Render for AvicullApp {
                 el.child(render_loupe(self, &loupe, &palette, cx))
             })
             .when_some(self.active_action_sheet, |el, cmd_id| {
-                el.child(self.render_action_sheet_placeholder(cmd_id, &palette, cx))
+                if let (Some(sheet), Some(desc)) = (
+                    self.action_sheet.as_ref(),
+                    self.commands.iter().find(|d| d.id == cmd_id),
+                ) {
+                    el.child(render_action_sheet(sheet, desc, &palette, cx))
+                } else {
+                    el.child(self.render_action_sheet_placeholder(cmd_id, &palette, cx))
+                }
             })
             .when(self.palette.is_open, |el| {
                 el.child(render_palette_overlay(self, &palette, cx))
@@ -3321,7 +3678,7 @@ impl Render for AvicullApp {
     }
 }
 
-fn append_printable_key(target: &mut String, event: &KeyDownEvent) -> bool {
+pub(crate) fn append_printable_key(target: &mut String, event: &KeyDownEvent) -> bool {
     if let Some(ch) = &event.keystroke.key_char {
         let clean: String = ch.chars().filter(|c| !c.is_control()).collect();
         if !clean.is_empty() {
