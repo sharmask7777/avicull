@@ -187,7 +187,7 @@ test.describe('UAT: Human-review fixture journeys', () => {
       const b = (window as any).batchCommands ?? [];
       try { return (window as any).generateBatchScriptContent(false) as string; } catch { return JSON.stringify(b); }
     });
-    expect(script).toContain('$AVICULL_CMD correct --validate');
+    expect(script).toContain('run_correct_line "IMG_0001" --validate');
   });
 
   test('human-corrected card keeps badge after species override re-open', async ({ page }) => {
@@ -215,7 +215,8 @@ test.describe('UAT: Mock-dataset end-to-end correction journey', () => {
     await page.locator('#btnAddToBatch').click();
     await expect(page.locator('#batchCount')).toHaveText('1');
     const script = await page.evaluate(() => (window as any).generateBatchScriptContent(true) as string);
-    expect(script).toContain('$AVICULL_CMD correct');
+    expect(script).toContain('run_correct_line()');
+    expect(script).toContain('run_correct_line "western_ghats/1X7A9001.JPG" --category "Mammalia" --species "Bengal_Tiger"');
     expect(script).toContain('render-catalog');
   });
 
