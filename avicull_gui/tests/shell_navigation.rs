@@ -10,7 +10,7 @@ use avicull::types::{
 use avicull_gui::app::{sanitize_window_size, ActiveView, AvicullApp, ToastLevel};
 use avicull_gui::palette::PaletteItemKind;
 use avicull_gui::prefs::GuiPrefs;
-use gpui::TestAppContext;
+use gpui::{size, TestAppContext, VisualTestContext};
 
 fn seed_valid_archive(root: &std::path::Path, with_rollup: bool) {
     let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
@@ -145,8 +145,16 @@ fn test_open_corrupt_manifest_surfaces_error_toast_without_panic(cx: &mut TestAp
     let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
     window
         .update(cx, |app, _window, cx| {
-            let loaded = app.open_archive(tmp.path().to_path_buf(), cx);
-            assert!(!loaded);
+            app.open_archive(tmp.path().to_path_buf(), cx);
+            assert!(app.is_loading_archive);
+        })
+        .expect("start async open");
+
+    cx.run_until_parked();
+
+    window
+        .update(cx, |app, _window, cx| {
+            assert!(!app.is_loading_archive);
             assert!(app.snapshot.is_none());
             assert!(app.error_banner.is_some());
             assert!(app.toasts.iter().any(|t| t.level == ToastLevel::Error));
@@ -157,7 +165,7 @@ fn test_open_corrupt_manifest_surfaces_error_toast_without_panic(cx: &mut TestAp
             app.dismiss_error_banner(cx);
             assert!(app.error_banner.is_none());
         })
-        .expect("update window");
+        .expect("verify async error state");
 }
 
 #[gpui::test]
@@ -169,7 +177,16 @@ fn test_sidebar_collapse_and_view_switching(cx: &mut TestAppContext) {
     window
         .update(cx, |app, _window, cx| {
             assert!(app.prefs.left_sidebar_open);
-            assert!(app.open_archive(tmp.path().to_path_buf(), cx));
+            app.open_archive(tmp.path().to_path_buf(), cx);
+        })
+        .expect("start async open");
+
+    cx.run_until_parked();
+
+    window
+        .update(cx, |app, _window, cx| {
+            assert!(!app.is_loading_archive);
+            assert!(app.snapshot.is_some());
 
             let counts = app.view_counts();
             assert_eq!(counts.total, 2);
@@ -242,6 +259,163 @@ fn test_cmd_k_palette_filters_commands_and_help_topics(cx: &mut TestAppContext) 
             assert_eq!(app.help_state.selected_topic, HelpTopic::Organize);
         })
         .expect("update window");
+}
+
+#[gpui::test]
+fn test_palette_body_does_not_fuzzy_subsequence_match_and_title_outranks_body(
+    cx: &mut TestAppContext,
+) {
+    let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
+    window
+        .update(cx, |app, _window, _cx| {
+            // Scattered characters appearing in order across HelpTopic::All content
+            // (e.g. "b" in bird, "q" in quick, "w" in window, "k" in keep, "z" in zero)
+            // must NOT match body text as a subsequence.
+            let scattered = "yqz";
+            assert!(!HelpTopic::All.content().to_lowercase().contains(scattered));
+            app.palette.set_query(scattered);
+            let matches = app.palette.filtered_items();
+            assert!(
+                !matches
+                    .iter()
+                    .any(|(_, item)| item.kind == PaletteItemKind::Help(HelpTopic::All)),
+                "scattered subsequence should not match HelpTopic::All body text"
+            );
+
+            // A query matching an action title ("reclass" -> Reclassify) must outrank
+            // a body-only substring match (HelpTopic::Organize).
+            app.palette.set_query("reclass");
+            let reclass_matches = app.palette.filtered_items();
+            let reclass_pos = reclass_matches
+                .iter()
+                .position(|(_, item)| item.kind == PaletteItemKind::Action(CommandId::Reclassify))
+                .expect("Reclassify present");
+            let help_pos = reclass_matches
+                .iter()
+                .position(|(_, item)| item.kind == PaletteItemKind::Help(HelpTopic::Organize))
+                .expect("Organize help present");
+            assert!(
+                reclass_pos < help_pos,
+                "title match Reclassify ({reclass_pos}) should outrank body match Organize help ({help_pos})"
+            );
+        })
+        .expect("verify palette scoring");
+}
+
+#[gpui::test]
+fn test_rapid_archive_switch_discards_stale_load(cx: &mut TestAppContext) {
+    let tmp_a = tempfile::tempdir().expect("tempdir a");
+    let tmp_b = tempfile::tempdir().expect("tempdir b");
+    seed_valid_archive(tmp_a.path(), false);
+    seed_valid_archive(tmp_b.path(), true);
+
+    let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
+    window
+        .update(cx, |app, _window, cx| {
+            app.open_archive(tmp_a.path().to_path_buf(), cx);
+            app.open_archive(tmp_b.path().to_path_buf(), cx);
+        })
+        .expect("rapid open");
+
+    cx.run_until_parked();
+
+    window
+        .read_with(cx, |app, _| {
+            assert_eq!(app.active_archive.as_deref(), Some(tmp_b.path()));
+            assert!(app.view_counts().has_rollup);
+            assert!(!app.is_loading_archive);
+        })
+        .expect("verify winning archive");
+}
+
+#[gpui::test]
+fn test_render_and_keystroke_dispatch_cmd_k_type_escape_and_cmd_b(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_valid_archive(tmp.path(), true);
+
+    let window = cx.add_window(|window, cx| {
+        let app = AvicullApp::with_prefs(GuiPrefs::default(), false, cx);
+        let focus = app.focus_handle.clone();
+        window.focus(&focus, cx);
+        app
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+
+    // Trigger an initial full layout/prepaint/paint pass on empty state.
+    vcx.update(|window, cx| {
+        window.resize(size(gpui::px(1280.0), gpui::px(800.0)));
+        window.refresh();
+        let _ = cx;
+    });
+    vcx.run_until_parked();
+
+    // Load archive asynchronously and re-render with populated sidebar + title bar.
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_archive(tmp.path().to_path_buf(), cx);
+        })
+        .expect("open archive");
+    vcx.run_until_parked();
+
+    // Ensure root focus before dispatching real keystrokes.
+    window
+        .update(&mut vcx, |app, window, cx| {
+            let focus = app.focus_handle.clone();
+            window.focus(&focus, cx);
+        })
+        .expect("focus root");
+
+    // cmd-k opens the Command Palette.
+    vcx.simulate_keystrokes("cmd-k");
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(app.palette.is_open, "cmd-k should open palette");
+        })
+        .expect("palette open");
+
+    // Typing filters the palette live, and ArrowDown moves selection.
+    vcx.simulate_input("reclass");
+    vcx.simulate_keystrokes("down");
+    window
+        .read_with(&vcx, |app, _| {
+            assert_eq!(app.palette.query, "reclass");
+            assert!(app.palette.selected_index >= 1);
+            let matches = app.palette.filtered_items();
+            assert!(matches
+                .iter()
+                .any(|(_, item)| item.kind == PaletteItemKind::Action(CommandId::Reclassify)));
+            assert!(matches
+                .iter()
+                .any(|(_, item)| item.kind == PaletteItemKind::Help(HelpTopic::Organize)));
+        })
+        .expect("palette filtered");
+
+    // escape closes the palette.
+    vcx.simulate_keystrokes("escape");
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(!app.palette.is_open, "escape should close palette");
+        })
+        .expect("palette closed");
+
+    // cmd-b collapses the left sidebar.
+    vcx.simulate_keystrokes("cmd-b");
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(
+                !app.prefs.left_sidebar_open,
+                "cmd-b should collapse sidebar"
+            );
+        })
+        .expect("sidebar collapsed");
+
+    // Re-open palette and draw a wide 1728x1117 frame to verify no layout/paint panics.
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.update(|window, _cx| {
+        window.resize(size(gpui::px(1728.0), gpui::px(1117.0)));
+        window.refresh();
+    });
+    vcx.run_until_parked();
 }
 
 #[gpui::test]

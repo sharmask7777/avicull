@@ -3,7 +3,8 @@
 use avicull::cli_descriptors::{CommandDescriptor, CommandId, SafetyBadge};
 use avicull::help::{list_topics, HelpTopic};
 use gpui::{
-    div, prelude::*, px, rgba, Context, FontWeight, KeyDownEvent, MouseButton, SharedString,
+    div, prelude::*, px, rgba, Context, FontWeight, KeyDownEvent, MouseButton, ScrollHandle,
+    SharedString,
 };
 
 use crate::app::{ActiveView, AvicullApp};
@@ -105,6 +106,8 @@ pub struct CommandPalette {
     pub query: String,
     /// Highlighted row index inside the filtered result list.
     pub selected_index: usize,
+    /// Scroll handle keeping the keyboard-selected row visible inside the results list.
+    pub scroll_handle: ScrollHandle,
     items: Vec<PaletteItem>,
 }
 
@@ -128,6 +131,7 @@ impl CommandPalette {
             is_open: false,
             query: String::new(),
             selected_index: 0,
+            scroll_handle: ScrollHandle::new(),
             items,
         }
     }
@@ -137,6 +141,7 @@ impl CommandPalette {
         self.is_open = true;
         self.query.clear();
         self.selected_index = 0;
+        self.scroll_handle.scroll_to_item(0);
     }
 
     /// Closes the palette and clears the active query.
@@ -144,12 +149,14 @@ impl CommandPalette {
         self.is_open = false;
         self.query.clear();
         self.selected_index = 0;
+        self.scroll_handle.scroll_to_item(0);
     }
 
     /// Replaces the search query and clamps selection back to the first match.
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.selected_index = 0;
+        self.scroll_handle.scroll_to_item(0);
     }
 
     /// Moves keyboard selection up/down within the currently filtered results.
@@ -167,6 +174,7 @@ impl CommandPalette {
             let step = usize::try_from(delta).unwrap_or(0);
             self.selected_index = self.selected_index.saturating_add(step).min(max_idx);
         }
+        self.scroll_handle.scroll_to_item(self.selected_index);
     }
 
     /// Returns the currently highlighted palette item, if any match exists.
@@ -222,6 +230,7 @@ impl CommandPalette {
             "backspace" => {
                 self.query.pop();
                 self.selected_index = 0;
+                self.scroll_handle.scroll_to_item(0);
                 None
             }
             _ => {
@@ -233,16 +242,19 @@ impl CommandPalette {
                     if !filtered.is_empty() {
                         self.query.push_str(&filtered);
                         self.selected_index = 0;
+                        self.scroll_handle.scroll_to_item(0);
                     }
                 } else if key.len() == 1 {
                     let ch = key.chars().next()?;
                     if !ch.is_control() {
                         self.query.push(ch);
                         self.selected_index = 0;
+                        self.scroll_handle.scroll_to_item(0);
                     }
                 } else if key == "space" {
                     self.query.push(' ');
                     self.selected_index = 0;
+                    self.scroll_handle.scroll_to_item(0);
                 }
                 None
             }
@@ -257,10 +269,11 @@ fn score_palette_item(query_lower: &str, item: &PaletteItem) -> Option<i32> {
     if let Some(s) = fuzzy_score(query_lower, &item.search_subtitle) {
         return Some(s + 150);
     }
+    // Body text uses substring-only matching to avoid scattered subsequence false positives.
     if item.search_body.contains(query_lower) {
         return Some(60);
     }
-    fuzzy_score(query_lower, &item.search_body)
+    None
 }
 
 /// Computes a lightweight fuzzy match score for `query_lower` against `candidate_lower`.
@@ -339,7 +352,18 @@ pub fn render_palette_overlay(
         rgba(0x00_00_00_55)
     };
 
-    let mut rows = div().flex().flex_col().gap_0p5().p_2();
+    // Attach rows as direct children of the scroll container so ScrollHandle::scroll_to_item
+    // indexes the highlighted row directly.
+    let mut rows = div()
+        .id("palette-results-scroll")
+        .track_scroll(&app.palette.scroll_handle)
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_0p5()
+        .p_2();
     if matches.is_empty() {
         rows = rows.child(
             div()
@@ -495,14 +519,7 @@ pub fn render_palette_overlay(
                                 .child(format!("{} matches", matches.len())),
                         ),
                 )
-                .child(
-                    div()
-                        .id("palette-results-scroll")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(rows),
-                )
+                .child(rows)
                 .child(
                     div()
                         .flex()

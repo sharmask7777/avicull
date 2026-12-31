@@ -12,7 +12,7 @@ use avicull::catalog::service::{CatalogSnapshot, HtmlSyncCoordinator};
 use avicull::cli_descriptors::{all_command_descriptors, CommandDescriptor, CommandId};
 use avicull::help::HelpTopic;
 use avicull::organizer::rollup_sync::BundleUndoEntry;
-use avicull::types::{CancelToken, OrganizationMode, RoutingTier};
+use avicull::types::{CancelToken, OrganizationMode, RenderCatalogConfig, RoutingTier};
 use gpui::{
     div, prelude::*, px, rgba, Context, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     PathPromptOptions, SharedString, Window, WindowAppearance,
@@ -220,9 +220,12 @@ pub struct AvicullApp {
     pub commands: Vec<CommandDescriptor>,
     /// Clamped left sidebar width in logical pixels (`200..=240`).
     pub sidebar_width: f32,
+    /// Whether an asynchronous archive load is currently in flight.
+    pub is_loading_archive: bool,
     /// Root keyboard focus handle.
     pub focus_handle: FocusHandle,
     next_toast_id: u64,
+    archive_load_gen: u64,
     persist_prefs: bool,
 }
 
@@ -257,17 +260,49 @@ impl AvicullApp {
             loupe_cache: Arc::new(TextureCache::loupe()),
             commands,
             sidebar_width,
+            is_loading_archive: false,
             focus_handle: cx.focus_handle(),
             next_toast_id: 1,
+            archive_load_gen: 0,
             persist_prefs: persist,
         }
     }
 
-    /// Loads an archive snapshot directly via [`CatalogSnapshot::load`].
+    /// Loads an archive snapshot asynchronously off the UI thread via [`CatalogSnapshot::load`].
     ///
-    /// Missing or corrupt manifests surface an error banner and toast without panicking.
-    pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) -> bool {
-        match CatalogSnapshot::load(&path, None) {
+    /// Uses a monotonically increasing generation counter so slower superseded archive loads
+    /// never overwrite a newer selection. Missing or corrupt manifests surface an error banner
+    /// and toast without panicking.
+    pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
+        let req_gen = self.archive_load_gen;
+        self.is_loading_archive = true;
+        let bg_path = path.clone();
+        let load_task = cx
+            .background_executor()
+            .spawn(async move { CatalogSnapshot::load(&bg_path, None).map_err(|e| e.to_string()) });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = load_task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
+                app.apply_archive_load_result(path, result, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_archive_load_result(
+        &mut self,
+        path: PathBuf,
+        result: std::result::Result<CatalogSnapshot, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.is_loading_archive = false;
+        match result {
             Ok(snap) => {
                 let count = snap.rows.len();
                 let mode = mode_badge_label(snap.mode);
@@ -284,14 +319,12 @@ impl AvicullApp {
                 );
                 self.save_prefs_if_enabled();
                 cx.notify();
-                true
             }
             Err(err) => {
                 let msg = format!("Could not open archive '{}': {err}", path.display());
                 self.error_banner = Some(msg.clone());
                 self.push_toast(ToastLevel::Error, "Failed to open archive", Some(msg), cx);
                 cx.notify();
-                false
             }
         }
     }
@@ -431,41 +464,60 @@ impl AvicullApp {
         }
     }
 
-    /// Flushes pending HTML regeneration and opens `<archive_root>/catalog.html` in the browser.
+    /// Regenerates only the active archive's HTML catalog if dirty and opens `catalog.html`
+    /// off the UI thread so unrelated dirty roots are not flushed and the UI never blocks.
     pub fn open_html_catalog(&mut self, cx: &mut Context<Self>) {
         let Some(root) = self.active_archive.clone() else {
             self.push_toast(ToastLevel::Warning, "No archive open", None, cx);
             return;
         };
-        if self.html_sync.is_dirty(&root) {
-            if let Err(err) = self.html_sync.flush_all() {
-                self.push_toast(
-                    ToastLevel::Error,
-                    "Failed to refresh catalog.html",
-                    Some(err.to_string()),
-                    cx,
-                );
-                return;
-            }
-        }
+        let needs_flush = self.html_sync.is_dirty(&root);
         let html_path = root.join("catalog.html");
-        if !html_path.exists() {
-            self.push_toast(
-                ToastLevel::Warning,
-                "catalog.html not found — run Render Catalog first",
-                Some(html_path.display().to_string()),
-                cx,
-            );
-            return;
-        }
-        if let Err(err) = open_path_in_default_app(&html_path) {
-            self.push_toast(
-                ToastLevel::Error,
-                "Could not open catalog.html",
-                Some(err.to_string()),
-                cx,
-            );
-        }
+        let bg_root = root;
+        let bg_html = html_path;
+
+        let task = cx.background_executor().spawn(async move {
+            if needs_flush {
+                let cfg = RenderCatalogConfig {
+                    input: bg_root,
+                    output_file: None,
+                    trip_name: None,
+                    mode: None,
+                    no_thumbnails: false,
+                };
+                if let Err(err) = avicull::organizer::render_catalog_standalone(&cfg) {
+                    return Err((
+                        "Failed to refresh catalog.html".to_string(),
+                        err.to_string(),
+                        ToastLevel::Error,
+                    ));
+                }
+            }
+            if !bg_html.exists() {
+                return Err((
+                    "catalog.html not found — run Render Catalog first".to_string(),
+                    bg_html.display().to_string(),
+                    ToastLevel::Warning,
+                ));
+            }
+            if let Err(err) = open_path_in_default_app(&bg_html) {
+                return Err((
+                    "Could not open catalog.html".to_string(),
+                    err.to_string(),
+                    ToastLevel::Error,
+                ));
+            }
+            Ok(())
+        });
+
+        cx.spawn(async move |this, cx| {
+            if let Err((msg, detail, level)) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    app.push_toast(level, msg, Some(detail), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Signals cooperative cancellation for the active background job, if present.
