@@ -124,11 +124,11 @@ pub struct CatalogGridState {
     pub density: f32,
     pub viewport_generation: u64,
     /// Indices into [`CatalogSnapshot::rows`] matching the active filters and sort.
-    pub filtered_indices: Vec<usize>,
+    pub filtered_indices: Arc<Vec<usize>>,
     /// Active cursor position inside [`Self::filtered_indices`].
     pub active_index: Option<usize>,
     /// Selected bundle IDs (supports single, shift-range, cmd-toggle, and cmd-a).
-    pub selected_bundle_ids: HashSet<String>,
+    pub selected_bundle_ids: Arc<HashSet<String>>,
     selection_anchor: Option<usize>,
     pub scroll_handle: UniformListScrollHandle,
     last_visible_range: Option<Range<usize>>,
@@ -146,9 +146,9 @@ impl Default for CatalogGridState {
             search_focused: false,
             density: DEFAULT_CARD_WIDTH,
             viewport_generation: 0,
-            filtered_indices: Vec::new(),
+            filtered_indices: Arc::new(Vec::new()),
             active_index: None,
-            selected_bundle_ids: HashSet::new(),
+            selected_bundle_ids: Arc::new(HashSet::new()),
             selection_anchor: None,
             scroll_handle: UniformListScrollHandle::new(),
             last_visible_range: None,
@@ -188,15 +188,14 @@ impl CatalogGridState {
                     .is_some_and(|row| self.status_filter.matches(row))
             });
         }
-        self.filtered_indices = indices;
+        self.filtered_indices = Arc::new(indices);
 
         let visible_ids: HashSet<&str> = self
             .filtered_indices
             .iter()
             .filter_map(|&ri| snap.rows.get(ri).map(|r| r.bundle_id.as_str()))
             .collect();
-        self.selected_bundle_ids
-            .retain(|id| visible_ids.contains(id.as_str()));
+        Arc::make_mut(&mut self.selected_bundle_ids).retain(|id| visible_ids.contains(id.as_str()));
 
         self.active_index = if self.filtered_indices.is_empty() {
             None
@@ -263,8 +262,9 @@ impl CatalogGridState {
         let Some(row) = snap.rows.get(row_idx) else {
             return;
         };
-        self.selected_bundle_ids.clear();
-        self.selected_bundle_ids.insert(row.bundle_id.clone());
+        let selected = Arc::make_mut(&mut self.selected_bundle_ids);
+        selected.clear();
+        selected.insert(row.bundle_id.clone());
         self.active_index = Some(filtered_pos);
         self.selection_anchor = Some(filtered_pos);
     }
@@ -280,14 +280,15 @@ impl CatalogGridState {
         } else {
             (filtered_pos, anchor)
         };
-        self.selected_bundle_ids.clear();
+        let selected = Arc::make_mut(&mut self.selected_bundle_ids);
+        selected.clear();
         for pos in lo..=hi {
             if let Some(row) = self
                 .filtered_indices
                 .get(pos)
                 .and_then(|&ri| snap.rows.get(ri))
             {
-                self.selected_bundle_ids.insert(row.bundle_id.clone());
+                selected.insert(row.bundle_id.clone());
             }
         }
         self.active_index = Some(filtered_pos);
@@ -302,8 +303,9 @@ impl CatalogGridState {
         else {
             return;
         };
-        if !self.selected_bundle_ids.remove(&row.bundle_id) {
-            self.selected_bundle_ids.insert(row.bundle_id.clone());
+        let selected = Arc::make_mut(&mut self.selected_bundle_ids);
+        if !selected.remove(&row.bundle_id) {
+            selected.insert(row.bundle_id.clone());
         }
         self.active_index = Some(filtered_pos);
         self.selection_anchor = Some(filtered_pos);
@@ -311,10 +313,11 @@ impl CatalogGridState {
 
     /// Selects every item currently matching the active filters (`⌘A`).
     pub fn select_all(&mut self, snap: &CatalogSnapshot) {
-        self.selected_bundle_ids.clear();
-        for &ri in &self.filtered_indices {
+        let selected = Arc::make_mut(&mut self.selected_bundle_ids);
+        selected.clear();
+        for &ri in self.filtered_indices.iter() {
             if let Some(row) = snap.rows.get(ri) {
-                self.selected_bundle_ids.insert(row.bundle_id.clone());
+                selected.insert(row.bundle_id.clone());
             }
         }
         if !self.filtered_indices.is_empty() && self.active_index.is_none() {
@@ -325,7 +328,7 @@ impl CatalogGridState {
 
     /// Clears the multi-selection set without changing the active cursor.
     pub fn clear_selection(&mut self) {
-        self.selected_bundle_ids.clear();
+        Arc::make_mut(&mut self.selected_bundle_ids).clear();
     }
 
     /// Moves the active cursor by `delta`, clamping to `0..filtered_indices.len()`.
@@ -341,13 +344,14 @@ impl CatalogGridState {
         }
         self.active_index = Some(next);
         self.selection_anchor = Some(next);
-        self.selected_bundle_ids.clear();
+        let selected = Arc::make_mut(&mut self.selected_bundle_ids);
+        selected.clear();
         if let Some(row) = self
             .filtered_indices
             .get(next)
             .and_then(|&ri| snap.rows.get(ri))
         {
-            self.selected_bundle_ids.insert(row.bundle_id.clone());
+            selected.insert(row.bundle_id.clone());
         }
         let row_pos = next / self.last_columns.max(1);
         self.scroll_handle
@@ -468,9 +472,9 @@ pub fn render_catalog_grid(
             )
             .into_any_element()
     } else {
-        let filtered = app.grid.filtered_indices.clone();
+        let filtered = Arc::clone(&app.grid.filtered_indices);
         let active_idx = app.grid.active_index;
-        let selected = app.grid.selected_bundle_ids.clone();
+        let selected = Arc::clone(&app.grid.selected_bundle_ids);
         let cache = Arc::clone(&app.grid_cache);
         let root = snap.archive_root.clone();
         let palette_copy = *palette;
@@ -685,6 +689,7 @@ fn render_filter_toolbar(
                     div()
                         .id("grid-search-input")
                         .flex_1()
+                        .min_w_0()
                         .max_w(px(320.0))
                         .px_2p5()
                         .py_1()
@@ -703,6 +708,7 @@ fn render_filter_toolbar(
                         } else {
                             palette.text_primary
                         })
+                        .truncate()
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.grid.search_focused = true;
                             this.inspector.blur_species_input();
@@ -719,15 +725,18 @@ fn render_filter_toolbar(
                         .child(
                             div()
                                 .id("grid-category-cycle")
+                                .max_w(px(140.0))
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
                                 .bg(palette.surface_card)
                                 .border_1()
                                 .border_color(palette.border)
+                                .hover(|s| s.border_color(palette.accent))
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(palette.text_primary)
+                                .truncate()
                                 .on_click(cx.listener(move |this, _ev, _window, cx| {
                                     let next =
                                         cycle_option(&categories, &this.grid.category_filter);
@@ -738,15 +747,18 @@ fn render_filter_toolbar(
                         .child(
                             div()
                                 .id("grid-subdir-cycle")
+                                .max_w(px(140.0))
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
                                 .bg(palette.surface_card)
                                 .border_1()
                                 .border_color(palette.border)
+                                .hover(|s| s.border_color(palette.accent))
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(palette.text_primary)
+                                .truncate()
                                 .on_click(cx.listener(|this, _ev, _window, cx| {
                                     let dirs = this
                                         .snapshot
@@ -761,15 +773,18 @@ fn render_filter_toolbar(
                         .child(
                             div()
                                 .id("grid-sort-cycle")
+                                .max_w(px(140.0))
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
                                 .bg(palette.surface_card)
                                 .border_1()
                                 .border_color(palette.border)
+                                .hover(|s| s.border_color(palette.accent))
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(palette.text_primary)
+                                .truncate()
                                 .on_click(cx.listener(|this, _ev, _window, cx| {
                                     this.grid.cycle_sort();
                                     if let Some(snap) = this.snapshot.clone() {
@@ -952,6 +967,7 @@ fn render_grid_card(
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .text_xs()
                                 .text_color(palette.text_muted)
                                 .child(format!(
@@ -974,60 +990,67 @@ fn render_multi_selection_bar(
         rgba(0xFF_FF_FF_F5)
     };
     div()
-        .id("multi-selection-bar")
         .absolute()
         .bottom(px(16.0))
-        .left_1_2()
-        .px_3()
-        .py_2()
-        .rounded_lg()
-        .bg(shadow_bg)
-        .border_1()
-        .border_color(palette.border_strong)
+        .left_0()
+        .right_0()
         .flex()
         .flex_row()
-        .items_center()
-        .gap_2()
+        .justify_center()
         .child(
             div()
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(palette.text_primary)
-                .child(format!("{count} selected")),
+                .id("multi-selection-bar")
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(shadow_bg)
+                .border_1()
+                .border_color(palette.border_strong)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text_primary)
+                        .child(format!("{count} selected")),
+                )
+                .child(selection_btn(
+                    "multi-clear-btn",
+                    "Clear",
+                    palette,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.grid.clear_selection();
+                        cx.notify();
+                    }),
+                ))
+                .child(selection_btn(
+                    "multi-validate-btn",
+                    "Mark Validated",
+                    palette,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.validate_selected_bundles(cx);
+                    }),
+                ))
+                .child(selection_btn(
+                    "multi-correct-btn",
+                    "Correct Selected…",
+                    palette,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.focus_species_autocomplete(cx);
+                    }),
+                ))
+                .child(selection_btn(
+                    "multi-location-btn",
+                    "Set Location…",
+                    palette,
+                    cx.listener(|this, _ev, _window, cx| {
+                        this.set_active_view(crate::app::ActiveView::Locations, cx);
+                    }),
+                )),
         )
-        .child(selection_btn(
-            "multi-clear-btn",
-            "Clear",
-            palette,
-            cx.listener(|this, _ev, _window, cx| {
-                this.grid.clear_selection();
-                cx.notify();
-            }),
-        ))
-        .child(selection_btn(
-            "multi-validate-btn",
-            "Mark Validated",
-            palette,
-            cx.listener(|this, _ev, _window, cx| {
-                this.validate_selected_bundles(cx);
-            }),
-        ))
-        .child(selection_btn(
-            "multi-correct-btn",
-            "Correct Selected…",
-            palette,
-            cx.listener(|this, _ev, _window, cx| {
-                this.focus_species_autocomplete(cx);
-            }),
-        ))
-        .child(selection_btn(
-            "multi-location-btn",
-            "Set Location…",
-            palette,
-            cx.listener(|this, _ev, _window, cx| {
-                this.set_active_view(crate::app::ActiveView::Locations, cx);
-            }),
-        ))
 }
 
 fn selection_btn(

@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
 use avicull::catalog::service::CatalogSnapshot;
@@ -77,6 +78,16 @@ pub const fn command_mutates_archive(id: CommandId) -> bool {
             | CommandId::Clean
             | CommandId::CompactPreviews
     )
+}
+
+/// Returns `true` when the active archive should be reloaded after `id` succeeds with `values`.
+#[must_use]
+pub fn should_reload_after_command(id: CommandId, values: &BTreeMap<String, String>) -> bool {
+    if !command_mutates_archive(id) {
+        return false;
+    }
+    let dry_run = values.get("dry_run").is_some_and(|v| v == "true");
+    !(dry_run && matches!(id, CommandId::Organize | CommandId::CompactPreviews))
 }
 
 /// Maps a command descriptor and its current form values to a plain-English safety badge label.
@@ -178,7 +189,7 @@ pub struct ActionSheetState {
     /// Sort direction for `report_rows`.
     pub report_sort_asc: bool,
     /// Raw JSON/CSV/table output produced by `CommandId::Report`.
-    pub report_raw_preview: Option<String>,
+    pub report_raw_preview: Option<Arc<String>>,
     /// Native status readout returned by `render_models_status` for `CommandId::Models`.
     pub models_status: Option<String>,
     /// Read-only release check payload for `CommandId::Update` (`#116`).
@@ -711,7 +722,10 @@ pub fn render_action_sheet(
     } else if sheet.command_id == CommandId::Update {
         "Check for Updates"
     } else if sheet.command_id == CommandId::Models {
-        "Refresh Status"
+        match sheet.values.get("action").map(String::as_str) {
+            Some("update") => "Update Models",
+            _ => "Refresh Status",
+        }
     } else {
         "Run"
     };
@@ -733,7 +747,7 @@ pub fn render_action_sheet(
             div()
                 .id("action-sheet-card")
                 .w(px(720.0))
-                .max_h(px(760.0))
+                .max_h(px(680.0))
                 .rounded_lg()
                 .bg(palette.surface_elevated)
                 .border_1()
@@ -746,6 +760,7 @@ pub fn render_action_sheet(
                 // Header
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px_5()
                         .py_3p5()
                         .border_b_1()
@@ -805,6 +820,7 @@ pub fn render_action_sheet(
                     div()
                         .id("action-sheet-body")
                         .flex_1()
+                        .min_h_0()
                         .overflow_y_scroll()
                         .track_scroll(&sheet.body_scroll)
                         .px_5()
@@ -924,6 +940,7 @@ pub fn render_action_sheet(
                 // Footer Actions
                 .child(
                     div()
+                        .flex_shrink_0()
                         .px_5()
                         .py_3()
                         .border_t_1()
@@ -965,12 +982,15 @@ pub fn render_action_sheet(
                                         }),
                                     ))
                                 })
-                                .child(action_button(
+                                .child(run_action_button(
                                     "action-sheet-run",
                                     run_label,
                                     palette,
-                                    true,
+                                    sheet.running,
                                     cx.listener(|this, _ev, _window, cx| {
+                                        if this.action_sheet.as_ref().is_some_and(|s| s.running) {
+                                            return;
+                                        }
                                         this.run_active_action_sheet(cx);
                                     }),
                                 )),
@@ -1310,6 +1330,15 @@ fn render_models_panel(
                     s.set_field("action", "update", &d);
                 }
                 this.run_active_action_sheet(cx);
+                if let (Some(d), Some(s)) = (
+                    this.commands
+                        .iter()
+                        .find(|d| d.id == CommandId::Models)
+                        .cloned(),
+                    this.action_sheet.as_mut(),
+                ) {
+                    s.set_field("action", "status", &d);
+                }
             }),
         ))
 }
@@ -1369,9 +1398,16 @@ fn render_report_panel(
     palette: &ThemePalette,
     cx: &mut Context<AvicullApp>,
 ) -> impl IntoElement {
-    let raw_copy = sheet.report_raw_preview.clone().unwrap_or_default();
+    let raw_copy = sheet
+        .report_raw_preview
+        .as_ref()
+        .map(|s| s.as_ref().clone())
+        .unwrap_or_default();
     let raw_save = raw_copy.clone();
-    let raw_preview = sheet.report_raw_preview.clone();
+    let raw_preview = sheet
+        .report_raw_preview
+        .as_ref()
+        .map(|s| s.as_ref().clone());
     let ext = match sheet.values.get("format").map(String::as_str) {
         Some("csv") => "csv",
         Some("table") => "txt",
@@ -1751,8 +1787,8 @@ fn render_progress_and_logs(sheet: &ActionSheetState, palette: &ThemePalette) ->
         })
         .when_some(sheet.last_result.as_ref(), |el, res| {
             let (color, text) = match res {
-                Ok(msg) => (rgb(0x1E_8E_3E), msg.clone()),
-                Err(err) => (rgb(0xD9_30_25), err.clone()),
+                Ok(msg) => (palette.confirmed, msg.clone()),
+                Err(err) => (palette.error, err.clone()),
             };
             el.child(
                 div()
@@ -1787,6 +1823,11 @@ fn action_button(
     primary: bool,
     on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let hover_border = if primary {
+        palette.border_focus
+    } else {
+        palette.accent
+    };
     div()
         .id(id.into())
         .px_2p5()
@@ -1804,6 +1845,7 @@ fn action_button(
         } else {
             palette.border
         })
+        .hover(move |s| s.border_color(hover_border))
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
         .text_color(if primary {
@@ -1813,4 +1855,44 @@ fn action_button(
         })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label.into())
+}
+
+fn run_action_button(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    palette: &ThemePalette,
+    disabled: bool,
+    on_click: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let el = div()
+        .id(id.into())
+        .px_2p5()
+        .py_1()
+        .rounded_md()
+        .bg(if disabled {
+            palette.surface_sidebar
+        } else {
+            palette.accent
+        })
+        .border_1()
+        .border_color(if disabled {
+            palette.border
+        } else {
+            palette.accent
+        })
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if disabled {
+            palette.text_muted
+        } else {
+            rgb(0xFF_FF_FF).into()
+        })
+        .child(label.into());
+    if disabled {
+        el.cursor_default()
+    } else {
+        el.cursor_pointer()
+            .hover(|s| s.border_color(palette.border_focus))
+            .on_mouse_down(MouseButton::Left, on_click)
+    }
 }

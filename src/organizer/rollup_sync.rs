@@ -82,6 +82,8 @@ pub struct BundleUndoEntry {
     pub parent_operating_root: Option<PathBuf>,
     /// Parent (or standalone) organization mode.
     pub parent_mode: Option<OrganizationMode>,
+    /// Pre-edit child `AssetBundle` snapshot used to restore child `bundle_json` on undo/rollback.
+    pub previous_child_bundle: Option<AssetBundle>,
     /// Pre-edit parent `AssetBundle` snapshot used to restore `bundle_json` on undo/rollback.
     pub previous_parent_bundle: Option<AssetBundle>,
     /// Pre-edit directory holding parent-mirrored hierarchy hardlinks, if any.
@@ -481,6 +483,9 @@ fn revert_child_only_entry(entry: &BundleUndoEntry) -> Result<()> {
         &entry.previous_species_slug,
         &entry.previous_decision,
     )?;
+    if let Some(prev_child_bundle) = &entry.previous_child_bundle {
+        let _ = child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle);
+    }
 
     // Best-effort cleanup for parent hardlinks/rows if mirror failed partway through.
     if let Some(parent_path) = &entry.parent_manifest_path {
@@ -667,6 +672,7 @@ fn run_edit_action(
                 can_child_root.as_deref(),
             );
             let new_inode = fs::metadata(&new_primary).map_or(0, |m| m.ino());
+            let prev_child_bundle = child.bundle.clone();
             let prev_parent_bundle = parent_bundle.clone();
             let prev_parent_hardlink_dir =
                 if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
@@ -704,6 +710,7 @@ fn run_edit_action(
                 parent_manifest_path: parent_manifest_path.clone(),
                 parent_operating_root: Some(operating_root.to_path_buf()),
                 parent_mode: Some(mode),
+                previous_child_bundle: Some(prev_child_bundle),
                 previous_parent_bundle: Some(prev_parent_bundle),
                 previous_parent_hardlink_dir: prev_parent_hardlink_dir,
             };
@@ -818,6 +825,7 @@ fn run_edit_action(
                 parent_manifest_path: parent_manifest_path.clone(),
                 parent_operating_root: Some(operating_root.to_path_buf()),
                 parent_mode: Some(mode),
+                previous_child_bundle: None,
                 previous_parent_bundle: Some(parent_bundle),
                 previous_parent_hardlink_dir: None,
             });
@@ -1578,6 +1586,9 @@ pub fn revert_edit_undo_entries(entries: &[BundleUndoEntry]) -> Result<Vec<PathB
                 &entry.previous_species_slug,
                 &entry.previous_decision,
             )?;
+            if let Some(prev_child_bundle) = &entry.previous_child_bundle {
+                child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle)?;
+            }
             push_unique_root(&mut dirty_roots, child_root);
         }
 

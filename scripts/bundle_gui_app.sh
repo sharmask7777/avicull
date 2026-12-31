@@ -78,6 +78,10 @@ CONTENTS_DIR="${OUTPUT_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
+if [[ -z "${OUTPUT_APP}" || "${OUTPUT_APP}" != *.app || "${OUTPUT_APP}" == "/" ]]; then
+  echo "error: refusing to remove invalid --output app bundle path: '${OUTPUT_APP}' (must be a non-empty path ending in .app)" >&2
+  exit 1
+fi
 rm -rf "${OUTPUT_APP}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 

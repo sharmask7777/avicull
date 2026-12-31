@@ -38,7 +38,7 @@ use gpui::{
 };
 
 use crate::action_sheet::{
-    build_cli_command, command_mutates_archive, render_action_sheet, ActionProgress,
+    build_cli_command, render_action_sheet, should_reload_after_command, ActionProgress,
     ActionSheetState, ReportTableRow,
 };
 use crate::catalog_grid::{render_catalog_grid, CatalogGridState, StatusFilter};
@@ -218,6 +218,8 @@ pub struct ViewCounts {
     pub has_rollup: bool,
 }
 
+type LocationBatchResult = (Vec<(String, LocationOutcome)>, Option<String>);
+
 enum DbWriteJob {
     Validate {
         manifest_path: PathBuf,
@@ -226,6 +228,13 @@ enum DbWriteJob {
         bundle_id: String,
         propagate_burst: bool,
         reply: mpsc::Sender<std::result::Result<EditOutcome, String>>,
+    },
+    ValidateBatch {
+        manifest_path: PathBuf,
+        operating_root: PathBuf,
+        mode: OrganizationMode,
+        bundle_ids: Vec<String>,
+        reply: mpsc::Sender<(Vec<EditOutcome>, Option<String>)>,
     },
     Correct {
         manifest_path: PathBuf,
@@ -236,6 +245,15 @@ enum DbWriteJob {
         new_species: String,
         propagate_burst: bool,
         reply: mpsc::Sender<std::result::Result<EditOutcome, String>>,
+    },
+    CorrectBatch {
+        manifest_path: PathBuf,
+        operating_root: PathBuf,
+        mode: OrganizationMode,
+        bundle_ids: Vec<String>,
+        category: String,
+        new_species: String,
+        reply: mpsc::Sender<(Vec<EditOutcome>, Option<String>)>,
     },
     Undo {
         entries: Vec<BundleUndoEntry>,
@@ -252,14 +270,14 @@ enum DbWriteJob {
         manifest_path: PathBuf,
         targets: Vec<(String, String)>,
         resolved: ResolvedLocation,
-        reply: mpsc::Sender<std::result::Result<Vec<LocationOutcome>, String>>,
+        reply: mpsc::Sender<LocationBatchResult>,
     },
     ApplyDiffBatch {
         manifest_path: PathBuf,
         operating_root: PathBuf,
         mode: OrganizationMode,
         rows: Vec<ReclassifyDiffRow>,
-        reply: mpsc::Sender<std::result::Result<Vec<EditOutcome>, String>>,
+        reply: mpsc::Sender<(Vec<EditOutcome>, Option<String>)>,
     },
     FlushBarrier {
         reply: mpsc::SyncSender<()>,
@@ -299,6 +317,42 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                             .map_err(|e| e.to_string());
                         let _ = reply.send(res);
                     }
+                    DbWriteJob::ValidateBatch {
+                        manifest_path,
+                        operating_root,
+                        mode,
+                        bundle_ids,
+                        reply,
+                    } => {
+                        let (mut outcomes, mut err_out) =
+                            (Vec::with_capacity(bundle_ids.len()), None);
+                        match ManifestDb::open(&manifest_path) {
+                            Ok(db) => {
+                                for bundle_id in bundle_ids {
+                                    match apply_bundle_validation_ext(
+                                        &db,
+                                        &operating_root,
+                                        mode,
+                                        &bundle_id,
+                                        None,
+                                        EditOptions {
+                                            no_prompt: true,
+                                            refresh_catalog: false,
+                                            propagate_burst: false,
+                                        },
+                                    ) {
+                                        Ok(outcome) => outcomes.push(outcome),
+                                        Err(e) => {
+                                            err_out = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => err_out = Some(e.to_string()),
+                        }
+                        let _ = reply.send((outcomes, err_out));
+                    }
                     DbWriteJob::Correct {
                         manifest_path,
                         operating_root,
@@ -328,6 +382,46 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                             })
                             .map_err(|e| e.to_string());
                         let _ = reply.send(res);
+                    }
+                    DbWriteJob::CorrectBatch {
+                        manifest_path,
+                        operating_root,
+                        mode,
+                        bundle_ids,
+                        category,
+                        new_species,
+                        reply,
+                    } => {
+                        let (mut outcomes, mut err_out) =
+                            (Vec::with_capacity(bundle_ids.len()), None);
+                        match ManifestDb::open(&manifest_path) {
+                            Ok(db) => {
+                                for bundle_id in bundle_ids {
+                                    match apply_bundle_correction_ext(
+                                        &db,
+                                        &operating_root,
+                                        mode,
+                                        &bundle_id,
+                                        &category,
+                                        &new_species,
+                                        None,
+                                        EditOptions {
+                                            no_prompt: true,
+                                            refresh_catalog: false,
+                                            propagate_burst: false,
+                                        },
+                                    ) {
+                                        Ok(outcome) => outcomes.push(outcome),
+                                        Err(e) => {
+                                            err_out = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => err_out = Some(e.to_string()),
+                        }
+                        let _ = reply.send((outcomes, err_out));
                     }
                     DbWriteJob::Undo { entries, reply } => {
                         let res = revert_edit_undo_entries(&entries).map_err(|e| e.to_string());
@@ -364,11 +458,12 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                         resolved,
                         reply,
                     } => {
-                        let res = ManifestDb::open(&manifest_path)
-                            .and_then(|db| {
-                                let mut outcomes = Vec::with_capacity(targets.len());
+                        let mut outcomes = Vec::with_capacity(targets.len());
+                        let mut err_out = None;
+                        match ManifestDb::open(&manifest_path) {
+                            Ok(db) => {
                                 for (directory_key, bundle_id) in targets {
-                                    let outcome = apply_location_ext(
+                                    match apply_location_ext(
                                         &db,
                                         &manifest_path,
                                         &directory_key,
@@ -379,13 +474,18 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             refresh_catalog: false,
                                             propagate_burst: false,
                                         },
-                                    )?;
-                                    outcomes.push(outcome);
+                                    ) {
+                                        Ok(outcome) => outcomes.push((bundle_id, outcome)),
+                                        Err(e) => {
+                                            err_out = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
                                 }
-                                Ok(outcomes)
-                            })
-                            .map_err(|e| e.to_string());
-                        let _ = reply.send(res);
+                            }
+                            Err(e) => err_out = Some(e.to_string()),
+                        }
+                        let _ = reply.send((outcomes, err_out));
                     }
                     DbWriteJob::ApplyDiffBatch {
                         manifest_path,
@@ -394,9 +494,10 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                         rows,
                         reply,
                     } => {
-                        let res = ManifestDb::open(&manifest_path)
-                            .and_then(|db| {
-                                let mut outcomes = Vec::with_capacity(rows.len());
+                        let mut outcomes = Vec::with_capacity(rows.len());
+                        let mut err_out = None;
+                        match ManifestDb::open(&manifest_path) {
+                            Ok(db) => {
                                 for row in rows {
                                     if row.is_human_reviewed
                                         || row.missing_embedding
@@ -404,7 +505,7 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                     {
                                         continue;
                                     }
-                                    let outcome = apply_bundle_correction_ext(
+                                    match apply_bundle_correction_ext(
                                         &db,
                                         &operating_root,
                                         mode,
@@ -417,13 +518,18 @@ fn spawn_db_writer() -> mpsc::Sender<DbWriteJob> {
                                             refresh_catalog: false,
                                             propagate_burst: false,
                                         },
-                                    )?;
-                                    outcomes.push(outcome);
+                                    ) {
+                                        Ok(outcome) => outcomes.push(outcome),
+                                        Err(e) => {
+                                            err_out = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
                                 }
-                                Ok(outcomes)
-                            })
-                            .map_err(|e| e.to_string());
-                        let _ = reply.send(res);
+                            }
+                            Err(e) => err_out = Some(e.to_string()),
+                        }
+                        let _ = reply.send((outcomes, err_out));
                     }
                     DbWriteJob::FlushBarrier { reply } => {
                         let _ = reply.send(());
@@ -633,6 +739,8 @@ impl AvicullApp {
             Ok(snap) => {
                 let count = snap.rows.len();
                 let mode = mode_badge_label(snap.mode);
+                self.grid_cache.clear_negative_cache();
+                self.loupe_cache.clear_negative_cache();
                 self.grid = CatalogGridState::default();
                 self.grid.recompute(&snap);
                 self.inspector = InspectorState::default();
@@ -845,6 +953,7 @@ impl AvicullApp {
         }
         self.review_diff.is_applying = true;
         self.review_diff.error = None;
+        let req_gen = self.archive_load_gen;
         cx.notify();
 
         let (reply_tx, reply_rx) = mpsc::channel();
@@ -860,40 +969,47 @@ impl AvicullApp {
             .background_executor()
             .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
         cx.spawn(async move |this, cx| {
-            let res = wait_task.await.and_then(|inner| inner);
+            let recv_res = wait_task.await;
             let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
                 app.review_diff.is_applying = false;
-                match res {
-                    Ok(outcomes) => {
-                        let applied_ids: std::collections::HashSet<String> = outcomes
-                            .iter()
-                            .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
-                            .collect();
-                        let mut undo_batch = Vec::new();
-                        for outcome in outcomes {
-                            app.apply_updated_pairs(&outcome.updated);
-                            undo_batch.extend(outcome.undo_entries);
-                            for root in outcome.dirty_catalog_roots {
-                                app.html_sync.mark_dirty(root);
-                            }
+                let (outcomes, maybe_err) = match recv_res {
+                    Ok(pair) => pair,
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                if !outcomes.is_empty() {
+                    let applied_ids: std::collections::HashSet<String> = outcomes
+                        .iter()
+                        .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
+                        .collect();
+                    let mut undo_batch = Vec::new();
+                    for outcome in outcomes {
+                        app.apply_updated_pairs(&outcome.updated);
+                        undo_batch.extend(outcome.undo_entries);
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
                         }
-                        if !undo_batch.is_empty() {
-                            app.undo_stack.push(undo_batch);
+                    }
+                    if !undo_batch.is_empty() {
+                        app.undo_stack.push(undo_batch);
+                    }
+                    for row in &mut app.review_diff.rows {
+                        if applied_ids.contains(&row.bundle_id) {
+                            row.current_category = row.proposed_category.clone();
+                            row.current_species_slug = row.proposed_species_slug.clone();
+                            row.current_tier = row.proposed_tier;
+                            row.current_confidence = row.proposed_confidence;
+                            row.is_human_reviewed = true;
+                            row.changed = false;
                         }
-                        for row in &mut app.review_diff.rows {
-                            if applied_ids.contains(&row.bundle_id) {
-                                row.current_category = row.proposed_category.clone();
-                                row.current_species_slug = row.proposed_species_slug.clone();
-                                row.current_tier = row.proposed_tier;
-                                row.current_confidence = row.proposed_confidence;
-                                row.is_human_reviewed = true;
-                                row.changed = false;
-                            }
-                        }
-                        app.review_diff
-                            .selected_to_apply
-                            .retain(|id| !applied_ids.contains(id));
-                        app.schedule_debounced_html_sync(cx);
+                    }
+                    app.review_diff
+                        .selected_to_apply
+                        .retain(|id| !applied_ids.contains(id));
+                    app.schedule_debounced_html_sync(cx);
+                    if maybe_err.is_none() {
                         app.push_toast(
                             ToastLevel::Success,
                             format!("Applied {} reclassification change(s)", applied_ids.len()),
@@ -901,15 +1017,15 @@ impl AvicullApp {
                             cx,
                         );
                     }
-                    Err(err) => {
-                        app.review_diff.error = Some(err.clone());
-                        app.push_toast(
-                            ToastLevel::Error,
-                            "Failed to apply diff changes",
-                            Some(err),
-                            cx,
-                        );
-                    }
+                }
+                if let Some(err) = maybe_err {
+                    app.review_diff.error = Some(err.clone());
+                    app.push_toast(
+                        ToastLevel::Error,
+                        "Failed to apply diff changes",
+                        Some(err),
+                        cx,
+                    );
                 }
                 cx.notify();
             });
@@ -1001,12 +1117,16 @@ impl AvicullApp {
 
         let manifest_path = snap.manifest_path.clone();
         let db_tx = self.db_writer.clone();
+        let req_gen = self.archive_load_gen;
 
         cx.spawn(async move |this, cx| {
             let (gaz, resolved) = match resolve_task.await {
                 Ok(pair) => pair,
                 Err(err) => {
                     let _ = this.update(cx, |app, cx| {
+                        if app.archive_load_gen != req_gen {
+                            return;
+                        }
                         app.locations.is_applying = false;
                         app.locations.error = Some(err.clone());
                         app.push_toast(
@@ -1030,54 +1150,53 @@ impl AvicullApp {
                 reply: reply_tx,
             });
 
-            let write_res = cx
+            let write_recv = cx
                 .background_executor()
                 .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) })
-                .await
-                .and_then(|inner| inner);
+                .await;
 
             let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
                 app.gazetteer = Some(gaz);
                 app.locations.is_applying = false;
-                match write_res {
-                    Ok(outcomes) => {
-                        let count = outcomes.len();
-                        let summary = format!(
-                            "Updated location to '{}' for {count} photo(s)",
-                            resolved.name
-                        );
-                        app.locations.resolved_preview = Some(resolved.clone());
-                        app.locations.status_message = Some(summary.clone());
+                let (outcomes, maybe_err) = match write_recv {
+                    Ok(pair) => pair,
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                if !outcomes.is_empty() {
+                    let count = outcomes.len();
+                    let summary = format!(
+                        "Updated location to '{}' for {count} photo(s)",
+                        resolved.name
+                    );
+                    app.locations.resolved_preview = Some(resolved.clone());
+                    app.locations.status_message = Some(summary.clone());
+                    if let Some(arc_snap) = app.snapshot.as_mut() {
+                        let snap = Arc::make_mut(arc_snap);
+                        for (bid, _) in &outcomes {
+                            snap.bundle_locations.insert(bid.clone(), resolved.clone());
+                            if let Some(row) = snap.rows.iter_mut().find(|r| r.bundle_id == *bid) {
+                                row.location_name = Some(resolved.name.clone());
+                                row.location_source = Some(resolved.source.clone());
+                            }
+                        }
+                    }
+                    for (_, outcome) in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    if maybe_err.is_none() {
                         app.locations.error = None;
-                        if let Some(arc_snap) = app.snapshot.as_mut() {
-                            let snap = Arc::make_mut(arc_snap);
-                            for (_, bid) in &targets {
-                                snap.bundle_locations.insert(bid.clone(), resolved.clone());
-                                if let Some(row) =
-                                    snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
-                                {
-                                    row.location_name = Some(resolved.name.clone());
-                                    row.location_source = Some(resolved.source.clone());
-                                }
-                            }
-                        }
-                        for outcome in outcomes {
-                            for root in outcome.dirty_catalog_roots {
-                                app.html_sync.mark_dirty(root);
-                            }
-                        }
-                        app.schedule_debounced_html_sync(cx);
                         app.push_toast(ToastLevel::Success, summary, None, cx);
                     }
-                    Err(err) => {
-                        app.locations.error = Some(err.clone());
-                        app.push_toast(
-                            ToastLevel::Error,
-                            "Failed to save locations",
-                            Some(err),
-                            cx,
-                        );
-                    }
+                }
+                if let Some(err) = maybe_err {
+                    app.locations.error = Some(err.clone());
+                    app.push_toast(ToastLevel::Error, "Failed to save locations", Some(err), cx);
                 }
                 cx.notify();
             });
@@ -1122,12 +1241,16 @@ impl AvicullApp {
 
         let manifest_path = snap.manifest_path.clone();
         let db_tx = self.db_writer.clone();
+        let req_gen = self.archive_load_gen;
 
         cx.spawn(async move |this, cx| {
             let (gaz, resolved) = match resolve_task.await {
                 Ok(pair) => pair,
                 Err(err) => {
                     let _ = this.update(cx, |app, cx| {
+                        if app.archive_load_gen != req_gen {
+                            return;
+                        }
                         app.locations.is_applying = false;
                         app.locations.error = Some(err.clone());
                         app.push_toast(
@@ -1158,6 +1281,9 @@ impl AvicullApp {
                 .and_then(|inner| inner);
 
             let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
                 app.gazetteer = Some(gaz);
                 app.locations.is_applying = false;
                 match write_res {
@@ -1179,11 +1305,12 @@ impl AvicullApp {
                                 snap.directory_locations
                                     .insert(directory_key.clone(), resolved.clone());
                                 for row in &mut snap.rows {
-                                    let matches_dir =
-                                        row.subdirectory.as_deref().is_some_and(|s| {
+                                    let matches_dir = directory_key == "."
+                                        || row.subdirectory.as_deref().is_some_and(|s| {
                                             s == directory_key
                                                 || s.starts_with(&format!("{directory_key}/"))
-                                        }) || row.trip_folder_name == directory_key;
+                                        })
+                                        || row.trip_folder_name == directory_key;
                                     if matches_dir
                                         && !snap.bundle_locations.contains_key(&row.bundle_id)
                                     {
@@ -1246,6 +1373,7 @@ impl AvicullApp {
         }
         self.evicted.is_hydrating = true;
         self.evicted.error = None;
+        let req_gen = self.archive_load_gen;
         self.active_job = Some(ActiveJob {
             label: "Hydrate Files".to_string(),
             stage: "hydrate".to_string(),
@@ -1298,6 +1426,9 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| loop {
             while let Ok(ev) = prog_rx.try_recv() {
                 let _ = this.update(cx, |app, cx| {
+                    if app.archive_load_gen != req_gen {
+                        return;
+                    }
                     if let Some(job) = &mut app.active_job {
                         job.stage = ev.stage;
                         job.current = ev.current;
@@ -1310,6 +1441,9 @@ impl AvicullApp {
             match done_rx.try_recv() {
                 Ok(done_res) => {
                     let _ = this.update(cx, |app, cx| {
+                        if app.archive_load_gen != req_gen {
+                            return;
+                        }
                         app.evicted.is_hydrating = false;
                         app.active_job = None;
                         match done_res {
@@ -1334,6 +1468,9 @@ impl AvicullApp {
                                     if let Some(arc_snap) = app.snapshot.as_mut() {
                                         let snap = Arc::make_mut(arc_snap);
                                         for (bid, is_local, is_evicted) in refreshed {
+                                            if !is_evicted {
+                                                app.evicted.selected_bundle_ids.remove(&bid);
+                                            }
                                             if let Some(row) =
                                                 snap.rows.iter_mut().find(|r| r.bundle_id == bid)
                                             {
@@ -1362,6 +1499,9 @@ impl AvicullApp {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let _ = this.update(cx, |app, cx| {
+                        if app.archive_load_gen != req_gen {
+                            return;
+                        }
                         app.evicted.is_hydrating = false;
                         app.active_job = None;
                         let err = "Hydration worker exited unexpectedly".to_string();
@@ -1385,6 +1525,15 @@ impl AvicullApp {
             self.active_action_sheet = None;
             self.action_sheet = None;
             self.set_active_view(ActiveView::HelpGuide, cx);
+            return;
+        }
+        if self.action_sheet.as_ref().is_some_and(|s| s.running) {
+            self.push_toast(
+                ToastLevel::Warning,
+                "Cancel the active job before opening another action sheet",
+                None,
+                cx,
+            );
             return;
         }
         let Some(desc) = self.commands.iter().find(|d| d.id == id).cloned() else {
@@ -1635,7 +1784,7 @@ impl AvicullApp {
                                                 rows.len()
                                             );
                                             s.report_rows = rows;
-                                            s.report_raw_preview = Some(raw);
+                                            s.report_raw_preview = Some(Arc::new(raw));
                                             s.push_log(msg.clone());
                                             s.last_result = Some(Ok(msg));
                                         }
@@ -1675,6 +1824,7 @@ impl AvicullApp {
             return;
         }
 
+        let should_reload = should_reload_after_command(cmd_id, &values);
         let cmd = match build_cli_command(cmd_id, &values) {
             Ok(c) => c,
             Err(err) => {
@@ -1756,7 +1906,7 @@ impl AvicullApp {
                                             }
                                         }
                                     }
-                                    if res.is_ok() && command_mutates_archive(cmd_id) {
+                                    if res.is_ok() && should_reload {
                                         if let Some(root) = target_archive.clone() {
                                             if app.active_archive.as_deref() == Some(root.as_path())
                                             {
@@ -2051,6 +2201,7 @@ impl AvicullApp {
         }
         cx.notify();
 
+        let req_gen = self.archive_load_gen;
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Validate {
             manifest_path: snap.manifest_path.clone(),
@@ -2066,20 +2217,25 @@ impl AvicullApp {
             .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
         cx.spawn(async move |this, cx| {
             let result = wait_task.await.and_then(|inner| inner);
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(outcome) => {
-                    app.finish_edit_outcome(outcome, "Validated", cx);
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
                 }
-                Err(err) => {
-                    app.rollback_rows(&prev_rows);
-                    app.push_toast(ToastLevel::Error, "Validation failed", Some(err), cx);
+                match result {
+                    Ok(outcome) => {
+                        app.finish_edit_outcome(outcome, "Validated", cx);
+                    }
+                    Err(err) => {
+                        app.rollback_rows(&prev_rows);
+                        app.push_toast(ToastLevel::Error, "Validation failed", Some(err), cx);
+                    }
                 }
             });
         })
         .detach();
     }
 
-    /// Validates all currently selected bundles sequentially on the serialized DB worker.
+    /// Validates all currently selected bundles in one serialized DB job with a single undo entry.
     pub fn validate_selected_bundles(&mut self, cx: &mut Context<Self>) {
         let Some(snap) = self.snapshot.clone() else {
             return;
@@ -2088,30 +2244,60 @@ impl AvicullApp {
         if ids.is_empty() {
             return;
         }
-        for id in ids {
-            let (reply_tx, reply_rx) = mpsc::channel();
-            let _ = self.db_writer.send(DbWriteJob::Validate {
-                manifest_path: snap.manifest_path.clone(),
-                operating_root: snap.archive_root.clone(),
-                mode: snap.mode,
-                bundle_id: id,
-                propagate_burst: false,
-                reply: reply_tx,
+        let targets: Vec<usize> = snap
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| self.grid.selected_bundle_ids.contains(&r.bundle_id))
+            .map(|(i, _)| i)
+            .collect();
+        let prev_rows = snapshot_rows(&snap, &targets);
+        let req_gen = self.archive_load_gen;
+        self.apply_optimistic_rows(&targets, |r| {
+            r.review_state = ReviewState::HumanValidated;
+            r.is_user_override = true;
+        });
+        cx.notify();
+
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.db_writer.send(DbWriteJob::ValidateBatch {
+            manifest_path: snap.manifest_path.clone(),
+            operating_root: snap.archive_root.clone(),
+            mode: snap.mode,
+            bundle_ids: ids,
+            reply: reply_tx,
+        });
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let recv_res = wait_task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
+                let (outcomes, maybe_err) = match recv_res {
+                    Ok(pair) => pair,
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                if let Some(err) = maybe_err {
+                    let committed_ids: std::collections::HashSet<String> = outcomes
+                        .iter()
+                        .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
+                        .collect();
+                    let uncommitted_prev: Vec<_> = prev_rows
+                        .into_iter()
+                        .filter(|(_, r)| !committed_ids.contains(&r.bundle_id))
+                        .collect();
+                    app.rollback_rows(&uncommitted_prev);
+                    app.push_batch_outcomes(outcomes, "Validated", false, cx);
+                    app.push_toast(ToastLevel::Error, "Batch validation failed", Some(err), cx);
+                } else {
+                    app.push_batch_outcomes(outcomes, "Validated", true, cx);
+                }
             });
-            let wait_task = cx
-                .background_executor()
-                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
-            cx.spawn(async move |this, cx| {
-                let result = wait_task.await.and_then(|inner| inner);
-                let _ = this.update(cx, |app, cx| match result {
-                    Ok(outcome) => app.finish_edit_outcome(outcome, "Validated", cx),
-                    Err(err) => {
-                        app.push_toast(ToastLevel::Error, "Batch validation failed", Some(err), cx);
-                    }
-                });
-            })
-            .detach();
-        }
+        })
+        .detach();
     }
 
     /// Applies the top-N AI prediction candidate (`0..3`) to the active bundle.
@@ -2203,39 +2389,48 @@ impl AvicullApp {
         cx.notify();
 
         let label = format!("Set {new_species}");
-        for id in ids {
-            let (reply_tx, reply_rx) = mpsc::channel();
-            let _ = self.db_writer.send(DbWriteJob::Correct {
-                manifest_path: snap.manifest_path.clone(),
-                operating_root: snap.archive_root.clone(),
-                mode: snap.mode,
-                bundle_id: id.clone(),
-                category: category.to_string(),
-                new_species: new_species.to_string(),
-                propagate_burst: false,
-                reply: reply_tx,
+        let req_gen = self.archive_load_gen;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let _ = self.db_writer.send(DbWriteJob::CorrectBatch {
+            manifest_path: snap.manifest_path.clone(),
+            operating_root: snap.archive_root.clone(),
+            mode: snap.mode,
+            bundle_ids: ids,
+            category: category.to_string(),
+            new_species: new_species.to_string(),
+            reply: reply_tx,
+        });
+        let wait_task = cx
+            .background_executor()
+            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
+        cx.spawn(async move |this, cx| {
+            let recv_res = wait_task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
+                let (outcomes, maybe_err) = match recv_res {
+                    Ok(pair) => pair,
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                if let Some(err) = maybe_err {
+                    let committed_ids: std::collections::HashSet<String> = outcomes
+                        .iter()
+                        .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
+                        .collect();
+                    let uncommitted_prev: Vec<_> = prev_rows
+                        .into_iter()
+                        .filter(|(_, r)| !committed_ids.contains(&r.bundle_id))
+                        .collect();
+                    app.rollback_rows(&uncommitted_prev);
+                    app.push_batch_outcomes(outcomes, &label, false, cx);
+                    app.push_toast(ToastLevel::Error, "Batch correction failed", Some(err), cx);
+                } else {
+                    app.push_batch_outcomes(outcomes, &label, true, cx);
+                }
             });
-            let wait_task = cx
-                .background_executor()
-                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
-            let row_prev: Vec<(usize, avicull::catalog::service::CatalogRow)> = prev_rows
-                .iter()
-                .filter(|(_, r)| r.bundle_id == id)
-                .cloned()
-                .collect();
-            let label_clone = label.clone();
-            cx.spawn(async move |this, cx| {
-                let result = wait_task.await.and_then(|inner| inner);
-                let _ = this.update(cx, |app, cx| match result {
-                    Ok(outcome) => app.finish_edit_outcome(outcome, &label_clone, cx),
-                    Err(err) => {
-                        app.rollback_rows(&row_prev);
-                        app.push_toast(ToastLevel::Error, "Batch correction failed", Some(err), cx);
-                    }
-                });
-            })
-            .detach();
-        }
+        })
+        .detach();
     }
 
     /// Applies a species correction on the serialized DB worker with optimistic update & rollback.
@@ -2276,6 +2471,7 @@ impl AvicullApp {
         }
         cx.notify();
 
+        let req_gen = self.archive_load_gen;
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Correct {
             manifest_path: snap.manifest_path.clone(),
@@ -2294,11 +2490,16 @@ impl AvicullApp {
             .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
         cx.spawn(async move |this, cx| {
             let result = wait_task.await.and_then(|inner| inner);
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(outcome) => app.finish_edit_outcome(outcome, &label, cx),
-                Err(err) => {
-                    app.rollback_rows(&prev_rows);
-                    app.push_toast(ToastLevel::Error, "Correction failed", Some(err), cx);
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
+                match result {
+                    Ok(outcome) => app.finish_edit_outcome(outcome, &label, cx),
+                    Err(err) => {
+                        app.rollback_rows(&prev_rows);
+                        app.push_toast(ToastLevel::Error, "Correction failed", Some(err), cx);
+                    }
                 }
             });
         })
@@ -2310,6 +2511,7 @@ impl AvicullApp {
         let Some(entries) = self.undo_stack.pop() else {
             return;
         };
+        let req_gen = self.archive_load_gen;
         let (reply_tx, reply_rx) = mpsc::channel();
         let entries_bg = entries.clone();
         let _ = self.db_writer.send(DbWriteJob::Undo {
@@ -2322,23 +2524,64 @@ impl AvicullApp {
             .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
         cx.spawn(async move |this, cx| {
             let result = wait_task.await.and_then(|inner| inner);
-            let _ = this.update(cx, |app, cx| match result {
-                Ok(dirty_roots) => {
-                    app.apply_undo_to_snapshot(&entries);
-                    for root in dirty_roots {
-                        app.html_sync.mark_dirty(root);
-                    }
-                    app.schedule_debounced_html_sync(cx);
-                    app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
-                    cx.notify();
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
                 }
-                Err(err) => {
-                    app.undo_stack.push(entries);
-                    app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
+                match result {
+                    Ok(dirty_roots) => {
+                        app.apply_undo_to_snapshot(&entries);
+                        for root in dirty_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                        app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
+                        cx.notify();
+                    }
+                    Err(err) => {
+                        app.undo_stack.push(entries);
+                        app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
+                    }
                 }
             });
         })
         .detach();
+    }
+
+    fn push_batch_outcomes(
+        &mut self,
+        outcomes: Vec<EditOutcome>,
+        label: &str,
+        emit_success_toast: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if outcomes.is_empty() {
+            return;
+        }
+        let mut all_updated = Vec::new();
+        let mut all_undo = Vec::new();
+        for outcome in outcomes {
+            all_updated.extend(outcome.updated);
+            all_undo.extend(outcome.undo_entries);
+            for root in outcome.dirty_catalog_roots {
+                self.html_sync.mark_dirty(root);
+            }
+        }
+        let count = all_updated.len();
+        self.apply_updated_pairs(&all_updated);
+        if !all_undo.is_empty() {
+            self.undo_stack.push(all_undo);
+        }
+        self.schedule_debounced_html_sync(cx);
+        if emit_success_toast {
+            let msg = if count > 1 {
+                format!("{label} ({count} frames)")
+            } else {
+                label.to_string()
+            };
+            self.push_toast(ToastLevel::Success, msg, None, cx);
+        }
+        cx.notify();
     }
 
     fn finish_edit_outcome(&mut self, outcome: EditOutcome, label: &str, cx: &mut Context<Self>) {
@@ -2444,12 +2687,22 @@ impl AvicullApp {
             return;
         };
         let snap = Arc::make_mut(arc_snap);
+        let index_map = (updated.len() > 1).then(|| {
+            snap.rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.bundle_id.clone(), i))
+                .collect::<std::collections::HashMap<String, usize>>()
+        });
         for (decision, bundle) in updated {
-            if let Some(row) = snap
-                .rows
-                .iter_mut()
-                .find(|r| r.bundle_id == bundle.bundle_id)
-            {
+            let row_idx = if let Some(ref map) = index_map {
+                map.get(bundle.bundle_id.as_str()).copied()
+            } else {
+                snap.rows
+                    .iter()
+                    .position(|r| r.bundle_id == bundle.bundle_id)
+            };
+            if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
                 row.primary_image = bundle.primary_image.clone();
                 row.current_path = bundle.primary_image.clone();
                 row.assigned_species = decision.assigned_species_slug().replace('_', " ");
@@ -2470,12 +2723,22 @@ impl AvicullApp {
             return;
         };
         let snap = Arc::make_mut(arc_snap);
+        let index_map = (entries.len() > 1).then(|| {
+            snap.rows
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (r.bundle_id.clone(), i))
+                .collect::<std::collections::HashMap<String, usize>>()
+        });
         for entry in entries {
-            if let Some(row) = snap
-                .rows
-                .iter_mut()
-                .find(|r| r.bundle_id == entry.bundle_id)
-            {
+            let row_idx = if let Some(ref map) = index_map {
+                map.get(entry.bundle_id.as_str()).copied()
+            } else {
+                snap.rows
+                    .iter()
+                    .position(|r| r.bundle_id == entry.bundle_id)
+            };
+            if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
                 row.primary_image = entry.previous_primary_path.clone();
                 row.current_path = entry.previous_primary_path.clone();
                 row.assigned_species = entry.previous_species_slug.replace('_', " ");
@@ -2862,15 +3125,19 @@ impl AvicullApp {
         }
 
         if mods.platform && key == "z" {
-            self.undo_last_edit(cx);
+            if self.active_action_sheet.is_none() && self.loupe.is_none() {
+                self.undo_last_edit(cx);
+            }
             cx.stop_propagation();
             return;
         }
 
         if mods.platform && key == "a" && self.snapshot.is_some() {
-            if let Some(snap) = self.snapshot.clone() {
-                self.grid.select_all(&snap);
-                cx.notify();
+            if self.active_action_sheet.is_none() && self.loupe.is_none() {
+                if let Some(snap) = self.snapshot.clone() {
+                    self.grid.select_all(&snap);
+                    cx.notify();
+                }
             }
             cx.stop_propagation();
             return;
@@ -2915,6 +3182,11 @@ impl AvicullApp {
                     }
                     "3" => {
                         self.apply_candidate_index(2, cx);
+                        cx.stop_propagation();
+                    }
+                    "b" => {
+                        self.inspector.toggle_propagate_burst();
+                        cx.notify();
                         cx.stop_propagation();
                     }
                     _ => {}
@@ -3186,7 +3458,6 @@ impl AvicullApp {
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(palette.error)
-                    .truncate()
                     .child(message.to_string()),
             )
             .child(
@@ -3602,6 +3873,7 @@ impl AvicullApp {
             };
             let toast_id = toast.id;
             let text = toast.message.clone();
+            let detail = toast.detail.clone();
             div()
                 .flex()
                 .flex_row()
@@ -3616,6 +3888,16 @@ impl AvicullApp {
                         .truncate()
                         .child(text),
                 )
+                .when_some(detail, |el, d| {
+                    el.child(
+                        div()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .truncate()
+                            .child(format!("· {d}")),
+                    )
+                })
                 .child(
                     div()
                         .id("status-dismiss-toast")
@@ -3645,15 +3927,18 @@ impl AvicullApp {
             });
             let bar_width = (pct * 120.0).round();
             div()
-                .flex_shrink_0()
+                .min_w_0()
                 .flex()
                 .flex_row()
                 .items_center()
                 .gap_2()
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w(px(280.0))
                         .text_xs()
                         .text_color(palette.text_secondary)
+                        .truncate()
                         .child(format!("{} · {}", job.stage, job.message)),
                 )
                 .child(

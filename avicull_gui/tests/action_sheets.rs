@@ -460,3 +460,50 @@ fn test_malformed_numeric_fields_return_validation_error() {
         build_cli_command(CommandId::Scan, &values).expect_err("malformed default_lat should fail");
     assert!(err.to_string().contains("default_lat") && err.to_string().contains("north"));
 }
+
+#[gpui::test]
+fn test_open_action_sheet_blocked_while_running(cx: &mut TestAppContext) {
+    let (window, mut vcx) = build_test_app(cx);
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
+            app.action_sheet.as_mut().unwrap().running = true;
+
+            // Attempting to open another non-Help sheet while running must be blocked.
+            app.open_action_sheet(CommandId::Organize, cx);
+            assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
+            assert!(app
+                .toasts
+                .back()
+                .is_some_and(|t| t.message.contains("Cancel the active job")));
+
+            // Help guide route remains allowed.
+            app.open_action_sheet(CommandId::Help, cx);
+            assert_eq!(app.active_action_sheet, None);
+        })
+        .expect("verify open_action_sheet guard");
+}
+
+#[test]
+fn test_dry_run_command_skips_archive_reload() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("dry_run".to_string(), "true".to_string());
+    assert!(!avicull_gui::action_sheet::should_reload_after_command(
+        CommandId::Organize,
+        &values
+    ));
+    assert!(!avicull_gui::action_sheet::should_reload_after_command(
+        CommandId::CompactPreviews,
+        &values
+    ));
+    assert!(avicull_gui::action_sheet::should_reload_after_command(
+        CommandId::Reclassify,
+        &values
+    ));
+    values.insert("dry_run".to_string(), "false".to_string());
+    assert!(avicull_gui::action_sheet::should_reload_after_command(
+        CommandId::Organize,
+        &values
+    ));
+}

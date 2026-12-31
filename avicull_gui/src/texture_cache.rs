@@ -3,7 +3,8 @@
 //! Fetches raw encoded preview bytes exclusively via
 //! [`avicull::catalog::previews::resolve_preview_bytes`] and never opens archive files directly.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -19,6 +20,12 @@ pub const DEFAULT_GRID_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 pub const DEFAULT_LOUPE_BUDGET_BYTES: usize = 128 * 1024 * 1024;
 /// Default fixed decode worker count (kept inside 2–4 threads).
 pub const DEFAULT_DECODE_WORKERS: usize = 3;
+/// Maximum number of missing/evicted/undecodable keys retained in the negative cache.
+pub const DEFAULT_NEGATIVE_CACHE_LIMIT: usize = 2048;
+/// Maximum image dimension allowed when decoding preview bytes.
+const MAX_DECODE_DIMENSION: u32 = 8192;
+/// Maximum pixel buffer allocation allowed when decoding preview bytes (128 MiB).
+const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Decoded image stored in the bounded LRU cache.
 #[derive(Debug, Clone)]
@@ -85,6 +92,8 @@ pub struct CacheStats {
     pub evicted_count: u64,
     /// Total number of decode requests cancelled due to stale viewport generations.
     pub cancelled_count: u64,
+    /// Number of keys currently suppressed in the bounded negative cache.
+    pub negative_count: usize,
 }
 
 struct LruEntry {
@@ -184,8 +193,48 @@ struct JobQueue {
     in_flight: HashMap<String, u64>,
 }
 
+struct NegativeCache {
+    limit: usize,
+    entries: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl NegativeCache {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            entries: HashSet::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn contains(&self, key: &str) -> bool {
+        self.entries.contains(key)
+    }
+
+    fn insert(&mut self, key: String) {
+        if self.limit == 0 || self.entries.contains(&key) {
+            return;
+        }
+        while self.entries.len() >= self.limit {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key);
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
 struct SharedState {
     lru: Mutex<LruStore>,
+    negative: Mutex<NegativeCache>,
     queue: Mutex<JobQueue>,
     condvar: Condvar,
     current_generation: AtomicU64,
@@ -231,6 +280,7 @@ impl SharedState {
 
         let preview = resolve_preview_bytes(&job.row, &job.root, job.high_res);
         let PreviewBytesResult::Bytes { data, mime, .. } = preview else {
+            self.record_negative(job.key.clone());
             self.finish_in_flight(&job.key, job.generation);
             return;
         };
@@ -242,7 +292,8 @@ impl SharedState {
             return;
         }
 
-        let Ok(decoded) = image::load_from_memory(&data) else {
+        let Some(decoded) = decode_image_with_limits(&data) else {
+            self.record_negative(job.key.clone());
             self.finish_in_flight(&job.key, job.generation);
             return;
         };
@@ -263,6 +314,11 @@ impl SharedState {
         }
         self.dirty.store(true, Ordering::Release);
         self.finish_in_flight(&job.key, job.generation);
+    }
+
+    fn record_negative(&self, key: String) {
+        let mut negative = self.negative.lock().unwrap_or_else(|e| e.into_inner());
+        negative.insert(key);
     }
 
     fn pop_next_job(&self) -> Option<DecodeJob> {
@@ -299,6 +355,7 @@ impl TextureCache {
     pub fn with_budget_and_workers(budget_bytes: usize, worker_count: usize) -> Self {
         let shared = Arc::new(SharedState {
             lru: Mutex::new(LruStore::new(budget_bytes)),
+            negative: Mutex::new(NegativeCache::new(DEFAULT_NEGATIVE_CACHE_LIMIT)),
             queue: Mutex::new(JobQueue {
                 pending: VecDeque::new(),
                 in_flight: HashMap::new(),
@@ -364,6 +421,16 @@ impl TextureCache {
                 return;
             }
         }
+        {
+            let negative = self
+                .shared
+                .negative
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if negative.contains(&key) {
+                return;
+            }
+        }
 
         {
             let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -421,17 +488,56 @@ impl TextureCache {
         self.shared.dirty.swap(false, Ordering::AcqRel)
     }
 
+    /// Clears all entries from the bounded negative cache (e.g. on archive reload).
+    pub fn clear_negative_cache(&self) {
+        let mut negative = self
+            .shared
+            .negative
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        negative.clear();
+    }
+
+    /// Returns `true` if `key` is currently suppressed in the bounded negative cache.
+    #[must_use]
+    pub fn is_negatively_cached(&self, key: &str) -> bool {
+        let negative = self
+            .shared
+            .negative
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        negative.contains(key)
+    }
+
     /// Returns a snapshot of cache occupancy, eviction count, and cancellation count.
     #[must_use]
     pub fn stats(&self) -> CacheStats {
         let lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+        let negative = self
+            .shared
+            .negative
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         CacheStats {
             entry_count: lru.entries.len(),
             bytes_used: lru.bytes_used,
             evicted_count: lru.evicted_count,
             cancelled_count: self.shared.cancelled_count.load(Ordering::Relaxed),
+            negative_count: negative.entries.len(),
         }
     }
+}
+
+fn decode_image_with_limits(data: &[u8]) -> Option<image::DynamicImage> {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_DIMENSION);
+    limits.max_image_height = Some(MAX_DECODE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
+    let mut reader = image::ImageReader::new(Cursor::new(data))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits);
+    reader.decode().ok()
 }
 
 impl Drop for TextureCache {

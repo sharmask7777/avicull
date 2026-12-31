@@ -791,4 +791,91 @@ fn test_multiselect_species_correction_updates_all_selected(cx: &mut TestAppCont
         "Common_Rosefinch",
         "unselected b-3 must remain unchanged"
     );
+    // Multi-select correction pushes ONE undo entry containing both bundles.
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            assert_eq!(app.undo_stack.len(), 1);
+            assert_eq!(app.undo_stack[0].len(), 2);
+        })
+        .expect("check single undo entry for CorrectBatch");
+}
+
+#[gpui::test]
+fn test_validate_batch_single_undo_and_cmd_keys_blocked_behind_sheet(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_curation_archive(tmp.path(), OrganizationMode::InPlace);
+    let (window, mut vcx) = open_window_with_archive(cx, tmp.path());
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            let snap = app.snapshot.clone().expect("snapshot loaded");
+            app.grid.select_single(0, &snap);
+            app.grid.extend_select(1, &snap);
+            app.validate_selected_bundles(cx);
+        })
+        .expect("validate batch");
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            assert_eq!(app.undo_stack.len(), 1);
+            assert_eq!(app.undo_stack[0].len(), 2);
+
+            // Open an action sheet and verify Cmd+Z and Cmd+A are ignored behind the modal.
+            app.grid.clear_selection();
+            app.open_action_sheet(avicull::cli_descriptors::CommandId::Scan, cx);
+            assert!(app.active_action_sheet.is_some());
+        })
+        .expect("open action sheet");
+
+    vcx.simulate_keystrokes("cmd-z");
+    vcx.simulate_keystrokes("cmd-a");
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            assert_eq!(
+                app.undo_stack.len(),
+                1,
+                "cmd-z must be blocked behind sheet"
+            );
+            assert!(
+                app.grid.selected_bundle_ids.is_empty(),
+                "cmd-a must be blocked behind sheet"
+            );
+        })
+        .expect("verify modal key guards");
+}
+
+#[gpui::test]
+fn test_stale_archive_load_gen_drops_async_completion(cx: &mut TestAppContext) {
+    let tmp_a = tempfile::tempdir().expect("tempdir a");
+    let tmp_b = tempfile::tempdir().expect("tempdir b");
+    seed_curation_archive(tmp_a.path(), OrganizationMode::InPlace);
+    seed_curation_archive(tmp_b.path(), OrganizationMode::InPlace);
+    let (window, mut vcx) = open_window_with_archive(cx, tmp_a.path());
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.grid.select_single(0, app.snapshot.as_ref().unwrap());
+            app.validate_active_bundle(false, cx);
+            // Switch archive before the async DB completion updates UI state.
+            app.open_archive(tmp_b.path().to_path_buf(), cx);
+        })
+        .expect("trigger stale validate + archive switch");
+    vcx.run_until_parked();
+
+    window
+        .update(&mut vcx, |app, _window, _cx| {
+            assert_eq!(
+                app.active_archive.as_deref(),
+                Some(tmp_b.path()),
+                "active archive should be B"
+            );
+            assert!(
+                app.undo_stack.is_empty(),
+                "stale validation from archive A must not push onto archive B undo stack"
+            );
+        })
+        .expect("verify stale completion dropped");
 }

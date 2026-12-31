@@ -2446,6 +2446,7 @@ pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_manifest_path: core
 pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
@@ -2540,6 +2541,7 @@ pub avicull::organizer::BundleUndoEntry::parent_manifest_path: core::option::Opt
 pub avicull::organizer::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
 pub avicull::organizer::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
 pub avicull::organizer::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::organizer::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::organizer::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::organizer::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
@@ -3028,6 +3030,7 @@ pub avicull::rollup_sync::BundleUndoEntry::parent_manifest_path: core::option::O
 pub avicull::rollup_sync::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
 pub avicull::rollup_sync::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
 pub avicull::rollup_sync::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::rollup_sync::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::rollup_sync::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::rollup_sync::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::rollup_sync::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>
@@ -4652,6 +4655,7 @@ pub avicull::BundleUndoEntry::parent_manifest_path: core::option::Option<std::pa
 pub avicull::BundleUndoEntry::parent_mode: core::option::Option<avicull::OrganizationMode>
 pub avicull::BundleUndoEntry::parent_operating_root: core::option::Option<std::path::PathBuf>
 pub avicull::BundleUndoEntry::previous_category: alloc::string::String
+pub avicull::BundleUndoEntry::previous_child_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::BundleUndoEntry::previous_decision: avicull::BundleDecision
 pub avicull::BundleUndoEntry::previous_parent_bundle: core::option::Option<avicull::AssetBundle>
 pub avicull::BundleUndoEntry::previous_parent_hardlink_dir: core::option::Option<std::path::PathBuf>

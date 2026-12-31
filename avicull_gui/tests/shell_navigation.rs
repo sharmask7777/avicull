@@ -460,7 +460,7 @@ fn test_needs_review_view_filters_grid_to_needs_review_rows(cx: &mut TestAppCont
             );
             let snap = app.snapshot.as_ref().expect("snapshot loaded");
             assert!(!app.grid.filtered_indices.is_empty());
-            for &idx in &app.grid.filtered_indices {
+            for &idx in app.grid.filtered_indices.iter() {
                 assert_eq!(
                     snap.rows[idx].routing_tier,
                     avicull::types::RoutingTier::NeedsReview

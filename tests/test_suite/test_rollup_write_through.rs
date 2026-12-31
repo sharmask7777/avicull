@@ -915,8 +915,20 @@ fn test_rollup_inplace_rename_companion_sidecar_updates_and_undoes_parent_bundle
     assert_eq!(restored_dec.assigned_species_slug(), "House_Sparrow");
     assert!(!restored_dec.has_user_override());
     assert_eq!(restored_parent_bundle.primary_image, primary);
-    assert_eq!(restored_parent_bundle.companion_images, vec![companion]);
-    assert_eq!(restored_parent_bundle.sidecar_files, vec![sidecar]);
+    assert_eq!(
+        restored_parent_bundle.companion_images,
+        vec![companion.clone()]
+    );
+    assert_eq!(restored_parent_bundle.sidecar_files, vec![sidecar.clone()]);
+
+    let child_db_reopened = ManifestDb::open(&child_db_path).expect("reopen child db");
+    let (restored_child_dec, restored_child_bundle) =
+        child_db_reopened.get_bundle_by_id("b-pair").unwrap().unwrap();
+    assert_eq!(restored_child_dec.assigned_species_slug(), "House_Sparrow");
+    assert!(!restored_child_dec.has_user_override());
+    assert_eq!(restored_child_bundle.primary_image, primary);
+    assert_eq!(restored_child_bundle.companion_images, vec![companion]);
+    assert_eq!(restored_child_bundle.sidecar_files, vec![sidecar]);
 }
 
 #[test]

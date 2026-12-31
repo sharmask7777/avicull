@@ -279,3 +279,47 @@ fn test_open_url_rejects_non_http_schemes() {
     assert!(open_url("file:///etc/passwd").is_err());
     assert!(open_url("").is_err());
 }
+
+#[test]
+fn test_negative_cache_suppresses_repeated_misses_and_clears() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let missing = tmp.path().join("does_not_exist.jpg");
+    let row = make_catalog_row("MISSING_0001", missing);
+    let cache = TextureCache::with_budget_and_workers(DEFAULT_LOUPE_BUDGET_BYTES, 0);
+    cache.set_viewport_generation(1);
+
+    cache.request(
+        "grid:MISSING_0001".to_string(),
+        row.clone(),
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    assert!(cache.process_next_job());
+    assert!(cache.get("grid:MISSING_0001").is_none());
+    assert!(cache.is_negatively_cached("grid:MISSING_0001"));
+    assert_eq!(cache.stats().negative_count, 1);
+
+    // Subsequent request for the same missing key must be suppressed without queueing a job.
+    cache.request(
+        "grid:MISSING_0001".to_string(),
+        row.clone(),
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    assert!(!cache.process_next_job());
+
+    // Clearing the negative cache allows re-probing (e.g. after archive reload).
+    cache.clear_negative_cache();
+    assert!(!cache.is_negatively_cached("grid:MISSING_0001"));
+    assert_eq!(cache.stats().negative_count, 0);
+    cache.request(
+        "grid:MISSING_0001".to_string(),
+        row,
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    assert!(cache.process_next_job());
+}
