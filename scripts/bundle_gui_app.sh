@@ -45,6 +45,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Validate output bundle path before running cargo build.
+if [[ -z "${OUTPUT_APP}" || "$(basename "${OUTPUT_APP}")" != ?*.app || "${OUTPUT_APP}" == "/" ]]; then
+  echo "error: refusing to remove invalid --output app bundle path: '${OUTPUT_APP}' (must be a non-empty path ending in .app with a non-empty name)" >&2
+  exit 1
+fi
+
 # Optional default icon slot inside avicull_gui/assets/AppIcon.icns
 if [[ -z "${ICON_PATH}" && -f "${GUI_DIR}/assets/AppIcon.icns" ]]; then
   ICON_PATH="${GUI_DIR}/assets/AppIcon.icns"
@@ -78,10 +84,6 @@ CONTENTS_DIR="${OUTPUT_APP}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-if [[ -z "${OUTPUT_APP}" || "${OUTPUT_APP}" != *.app || "${OUTPUT_APP}" == "/" ]]; then
-  echo "error: refusing to remove invalid --output app bundle path: '${OUTPUT_APP}' (must be a non-empty path ending in .app)" >&2
-  exit 1
-fi
 rm -rf "${OUTPUT_APP}"
 mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}"
 

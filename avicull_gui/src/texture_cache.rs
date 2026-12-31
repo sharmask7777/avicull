@@ -280,7 +280,11 @@ impl SharedState {
 
         let preview = resolve_preview_bytes(&job.row, &job.root, job.high_res);
         let PreviewBytesResult::Bytes { data, mime, .. } = preview else {
-            self.record_negative(job.key.clone());
+            if self.is_stale(job.generation) {
+                self.record_cancelled();
+            } else {
+                self.record_negative(job.key.clone());
+            }
             self.finish_in_flight(&job.key, job.generation);
             return;
         };
@@ -293,7 +297,11 @@ impl SharedState {
         }
 
         let Some(decoded) = decode_image_with_limits(&data) else {
-            self.record_negative(job.key.clone());
+            if self.is_stale(job.generation) {
+                self.record_cancelled();
+            } else {
+                self.record_negative(job.key.clone());
+            }
             self.finish_in_flight(&job.key, job.generation);
             return;
         };
@@ -488,7 +496,7 @@ impl TextureCache {
         self.shared.dirty.swap(false, Ordering::AcqRel)
     }
 
-    /// Clears all entries from the bounded negative cache (e.g. on archive reload).
+    /// Clears all entries from the bounded negative cache (e.g. after cloud hydration).
     pub fn clear_negative_cache(&self) {
         let mut negative = self
             .shared
@@ -496,6 +504,38 @@ impl TextureCache {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         negative.clear();
+    }
+
+    /// Advances the viewport generation and clears pending jobs, LRU textures, and negative entries.
+    pub fn reset(&self) {
+        {
+            let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
+            self.shared
+                .current_generation
+                .fetch_add(1, Ordering::AcqRel);
+            let pruned = queue.pending.len() as u64;
+            queue.pending.clear();
+            queue.in_flight.clear();
+            if pruned > 0 {
+                self.shared
+                    .cancelled_count
+                    .fetch_add(pruned, Ordering::Relaxed);
+            }
+        }
+        {
+            let mut lru = self.shared.lru.lock().unwrap_or_else(|e| e.into_inner());
+            lru.entries.clear();
+            lru.order.clear();
+            lru.bytes_used = 0;
+        }
+        {
+            let mut negative = self
+                .shared
+                .negative
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            negative.clear();
+        }
     }
 
     /// Returns `true` if `key` is currently suppressed in the bounded negative cache.

@@ -275,6 +275,9 @@ impl ActionSheetState {
             key.to_string(),
             if next { "true" } else { "false" }.to_string(),
         );
+        if self.command_id == CommandId::Clean {
+            self.clean_confirm_pending = false;
+        }
         self.refresh_preview();
     }
 
@@ -748,6 +751,7 @@ pub fn render_action_sheet(
                 .id("action-sheet-card")
                 .w(px(720.0))
                 .max_h(px(680.0))
+                .max_h_full()
                 .rounded_lg()
                 .bg(palette.surface_elevated)
                 .border_1()
@@ -1315,12 +1319,15 @@ fn render_models_panel(
                 .text_color(palette.text_secondary)
                 .child(text.to_string()),
         )
-        .child(action_button(
+        .child(run_action_button(
             "models-update-btn",
             "Update Models",
             palette,
-            false,
+            sheet.running,
             cx.listener(|this, _ev, _window, cx| {
+                if this.action_sheet.as_ref().is_some_and(|s| s.running) {
+                    return;
+                }
                 let desc = this
                     .commands
                     .iter()
@@ -1801,12 +1808,13 @@ fn render_progress_and_logs(sheet: &ActionSheetState, palette: &ThemePalette) ->
         .when(!sheet.log_lines.is_empty(), |el| {
             el.child(
                 div()
+                    .id("action-sheet-log-scroll")
                     .max_h(px(140.0))
-                    .overflow_hidden()
+                    .overflow_y_scroll()
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .children(sheet.log_lines.iter().rev().take(12).rev().map(|line| {
+                    .children(sheet.log_lines.iter().map(|line| {
                         div()
                             .text_xs()
                             .text_color(palette.text_muted)

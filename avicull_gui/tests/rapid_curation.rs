@@ -879,3 +879,64 @@ fn test_stale_archive_load_gen_drops_async_completion(cx: &mut TestAppContext) {
         })
         .expect("verify stale completion dropped");
 }
+
+#[gpui::test]
+fn test_enqueue_then_immediate_flush_html_now_regenerates_catalog(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_curation_archive(tmp.path(), OrganizationMode::InPlace);
+    let catalog_path = tmp.path().join("catalog.html");
+    assert!(
+        !catalog_path.exists(),
+        "catalog.html should not exist before flush"
+    );
+
+    let (window, mut vcx) = open_window_with_archive(cx, tmp.path());
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.grid.select_single(0, app.snapshot.as_ref().unwrap());
+            app.validate_active_bundle(false, cx);
+            let flushed = app.flush_html_now().expect("flush html immediately");
+            assert!(
+                flushed.contains(&tmp.path().to_path_buf()),
+                "immediate flush after enqueue must include active archive root: {flushed:?}"
+            );
+        })
+        .expect("enqueue and flush immediately");
+    assert!(
+        catalog_path.exists(),
+        "catalog.html must be regenerated when flushing immediately after enqueue"
+    );
+}
+
+#[gpui::test]
+fn test_rapid_curation_v_shortcut_works_in_needs_review(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_curation_archive(tmp.path(), OrganizationMode::InPlace);
+    let (window, mut vcx) = open_window_with_archive(cx, tmp.path());
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.set_active_view(avicull_gui::app::ActiveView::NeedsReview, cx);
+            assert_eq!(app.active_view, avicull_gui::app::ActiveView::NeedsReview);
+            assert!(
+                app.grid
+                    .active_row(app.snapshot.as_ref().unwrap())
+                    .is_some(),
+                "NeedsReview view should have an active row"
+            );
+        })
+        .expect("switch to NeedsReview");
+
+    vcx.simulate_keystrokes("v");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |app, _cx| {
+            assert_eq!(
+                app.undo_stack.len(),
+                1,
+                "pressing 'v' in NeedsReview must trigger validation"
+            );
+        })
+        .expect("verify validation triggered in NeedsReview");
+}

@@ -208,6 +208,7 @@ pub fn render_inspector(
                 }))
                 .child(
                     div()
+                        .flex_1()
                         .flex()
                         .flex_row()
                         .items_center()
@@ -215,6 +216,7 @@ pub fn render_inspector(
                         .min_w_0()
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .px_1()
                                 .rounded_sm()
                                 .bg(palette.surface_sidebar)
@@ -225,6 +227,8 @@ pub fn render_inspector(
                         )
                         .child(
                             div()
+                                .flex_1()
+                                .min_w_0()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(palette.text_primary)
@@ -315,6 +319,8 @@ pub fn render_inspector(
                 }))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_xs()
                         .text_color(palette.text_primary)
                         .truncate()
@@ -413,6 +419,8 @@ pub fn render_inspector(
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(palette.human_badge)
@@ -550,7 +558,14 @@ pub fn render_inspector(
                             palette.accent
                         } else {
                             palette.surface_card
-                        }),
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui::rgb(0xFF_FF_FF))
+                        .when(app.inspector.propagate_burst, |el| el.child("✓")),
                 )
                 .child(
                     div()

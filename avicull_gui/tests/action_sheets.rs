@@ -507,3 +507,18 @@ fn test_dry_run_command_skips_archive_reload() {
         &values
     ));
 }
+
+#[test]
+fn test_clean_toggle_bool_resets_confirm_pending() {
+    let desc = all_command_descriptors()
+        .into_iter()
+        .find(|d| d.id == CommandId::Clean)
+        .expect("clean descriptor");
+    let mut state = ActionSheetState::new(&desc, None, None);
+    state.clean_confirm_pending = true;
+    state.toggle_bool("verbose", &desc);
+    assert!(
+        !state.clean_confirm_pending,
+        "toggling a bool flag on Clean must disarm pending confirmation"
+    );
+}

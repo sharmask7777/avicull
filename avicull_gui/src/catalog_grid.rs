@@ -133,6 +133,8 @@ pub struct CatalogGridState {
     pub scroll_handle: UniformListScrollHandle,
     last_visible_range: Option<Range<usize>>,
     pub last_columns: usize,
+    pub status_counts: StatusCounts,
+    pub available_categories: Vec<AssetCategory>,
 }
 
 impl Default for CatalogGridState {
@@ -153,6 +155,8 @@ impl Default for CatalogGridState {
             scroll_handle: UniformListScrollHandle::new(),
             last_visible_range: None,
             last_columns: 4,
+            status_counts: StatusCounts::default(),
+            available_categories: Vec::new(),
         }
     }
 }
@@ -217,15 +221,12 @@ impl CatalogGridState {
         } else {
             self.selection_anchor = None;
         }
-    }
 
-    /// Computes live [`StatusCounts`] across the snapshot's rows.
-    #[must_use]
-    pub fn status_counts(&self, snap: &CatalogSnapshot) -> StatusCounts {
         let mut counts = StatusCounts {
             all: snap.rows.len(),
             ..StatusCounts::default()
         };
+        let mut categories = HashSet::new();
         for row in &snap.rows {
             match row.routing_tier {
                 RoutingTier::ConfirmedSpecies => counts.confirmed += 1,
@@ -237,8 +238,18 @@ impl CatalogGridState {
                 ReviewState::HumanCorrected => counts.human_corrected += 1,
                 ReviewState::None => {}
             }
+            categories.insert(row.category.clone());
         }
-        counts
+        self.status_counts = counts;
+        let mut sorted_categories: Vec<AssetCategory> = categories.into_iter().collect();
+        sorted_categories.sort_by_key(|c| c.as_str().to_string());
+        self.available_categories = sorted_categories;
+    }
+
+    /// Returns cached [`StatusCounts`] computed during the last [`Self::recompute`].
+    #[must_use]
+    pub fn status_counts(&self, _snap: &CatalogSnapshot) -> StatusCounts {
+        self.status_counts
     }
 
     /// Returns the snapshot row index for the currently active item, if any.
@@ -426,14 +437,14 @@ pub fn render_catalog_grid(
             .size_full()
             .into_any_element();
     };
-    let counts = app.grid.status_counts(&snap);
+    let counts = app.grid.status_counts;
     let cols = app.grid.columns_for_width(container_width);
     app.grid.last_columns = cols;
     let total_items = app.grid.filtered_indices.len();
     let total_rows = total_items.div_ceil(cols);
     let card_height = (app.grid.density * 0.85).round().clamp(140.0, 280.0);
 
-    let toolbar = render_filter_toolbar(app, &snap, counts, palette, cx);
+    let toolbar = render_filter_toolbar(app, counts, palette, cx);
     let multi_count = app.grid.selected_bundle_ids.len();
 
     let grid_body = if total_items == 0 {
@@ -595,7 +606,6 @@ pub fn render_catalog_grid(
 
 fn render_filter_toolbar(
     app: &AvicullApp,
-    snap: &CatalogSnapshot,
     counts: StatusCounts,
     palette: &ThemePalette,
     cx: &mut Context<AvicullApp>,
@@ -646,14 +656,7 @@ fn render_filter_toolbar(
         app.grid.search_query.clone()
     };
 
-    let mut categories: Vec<AssetCategory> = snap
-        .rows
-        .iter()
-        .map(|r| r.category.clone())
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    categories.sort_by_key(|c| c.as_str().to_string());
+    let categories = app.grid.available_categories.clone();
 
     let category_label = app
         .grid

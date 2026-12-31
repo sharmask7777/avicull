@@ -107,8 +107,9 @@ pub fn render_loupe(
         .justify_between()
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|_this, _ev, _window, cx| {
-                cx.stop_propagation();
+            cx.listener(|this, _ev, _window, cx| {
+                this.loupe = None;
+                cx.notify();
             }),
         )
         .child(
@@ -119,8 +120,14 @@ pub fn render_loupe(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap_3()
+                .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+                    cx.stop_propagation();
+                })
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg_primary)
@@ -129,6 +136,7 @@ pub fn render_loupe(
                 )
                 .child(
                     div()
+                        .flex_shrink_0()
                         .flex()
                         .flex_row()
                         .items_center()
@@ -141,6 +149,7 @@ pub fn render_loupe(
                                 .py_1()
                                 .rounded_md()
                                 .bg(rgba(0xFF_FF_FF_22))
+                                .hover(|s| s.bg(rgba(0xFF_FF_FF_38)))
                                 .cursor_pointer()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
@@ -171,9 +180,13 @@ pub fn render_loupe(
                         .py_4()
                         .rounded_md()
                         .bg(rgba(0xFF_FF_FF_14))
+                        .hover(|s| s.bg(rgba(0xFF_FF_FF_28)))
                         .cursor_pointer()
                         .text_lg()
                         .text_color(fg_primary)
+                        .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.step_loupe(-1, cx);
                         }))
@@ -187,6 +200,9 @@ pub fn render_loupe(
                         .flex()
                         .items_center()
                         .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+                            cx.stop_propagation();
+                        })
                         .child(stage),
                 )
                 .child(
@@ -196,9 +212,13 @@ pub fn render_loupe(
                         .py_4()
                         .rounded_md()
                         .bg(rgba(0xFF_FF_FF_14))
+                        .hover(|s| s.bg(rgba(0xFF_FF_FF_28)))
                         .cursor_pointer()
                         .text_lg()
                         .text_color(fg_primary)
+                        .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+                            cx.stop_propagation();
+                        })
                         .on_click(cx.listener(|this, _ev, _window, cx| {
                             this.step_loupe(1, cx);
                         }))
@@ -213,7 +233,17 @@ pub fn render_loupe(
                 .flex_row()
                 .items_center()
                 .justify_between()
+                .gap_3()
+                .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+                    cx.stop_propagation();
+                })
                 .child(div().text_xs().text_color(fg_muted).child(footer_text))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(fg_muted)
+                        .child("←/→ Navigate · V Validate · B Burst · C Species · Esc Close"),
+                )
                 .child(
                     div()
                         .id("loupe-validate-btn")
@@ -221,6 +251,7 @@ pub fn render_loupe(
                         .py_1()
                         .rounded_md()
                         .bg(palette.accent)
+                        .hover(|s| s.bg(palette.accent_hover))
                         .cursor_pointer()
                         .text_xs()
                         .font_weight(FontWeight::MEDIUM)

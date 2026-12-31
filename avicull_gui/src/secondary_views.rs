@@ -494,14 +494,16 @@ pub fn render_species_tally_view(
             }
 
             div()
+                .id("tally-detail-scroll")
                 .flex_1()
                 .min_w_0()
+                .min_h_0()
                 .h_full()
+                .overflow_y_scroll()
                 .p_5()
                 .flex()
                 .flex_col()
                 .gap_4()
-                .overflow_hidden()
                 .child(
                     div()
                         .flex()
@@ -927,6 +929,7 @@ pub fn render_review_diff_view(
                             "diff-run-preview",
                             "Run Preview",
                             false,
+                            !app.review_diff.is_loading,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.load_review_diff_preview(cx);
@@ -936,6 +939,7 @@ pub fn render_review_diff_view(
                             "diff-take-all",
                             "Take All",
                             false,
+                            !app.review_diff.rows.is_empty(),
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.review_diff.take_all();
@@ -946,6 +950,7 @@ pub fn render_review_diff_view(
                             "diff-keep-all",
                             "Keep All",
                             false,
+                            !app.review_diff.selected_to_apply.is_empty(),
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.review_diff.keep_all();
@@ -955,6 +960,7 @@ pub fn render_review_diff_view(
                         .child(action_button(
                             "diff-apply-selected",
                             format!("Apply Selected Changes ({})", summary.selected_to_apply),
+                            true,
                             summary.selected_to_apply > 0 && !app.review_diff.is_applying,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
@@ -1096,6 +1102,7 @@ pub fn render_locations_view(
                             } else {
                                 "Apply Location"
                             },
+                            true,
                             !app.locations.input.trim().is_empty() && !app.locations.is_applying,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
@@ -1107,6 +1114,7 @@ pub fn render_locations_view(
                             "loc-preview-reclassify",
                             "Preview Reclassify →",
                             false,
+                            true,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.set_active_view(ActiveView::ReviewDiff, cx);
@@ -1218,6 +1226,7 @@ pub fn render_locations_view(
                             .child(action_button(
                                 format!("loc-subdir-apply-{idx}"),
                                 "Apply",
+                                true,
                                 !draft.trim().is_empty() && !app.locations.is_applying,
                                 palette,
                                 cx.listener(move |this, _ev, _window, cx| {
@@ -1271,6 +1280,8 @@ pub fn render_locations_view(
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.locations.tab = LocationTab::Target;
+                                this.locations.input_focused = false;
+                                this.locations.active_subdir_input = None;
                                 cx.notify();
                             }),
                         ))
@@ -1281,6 +1292,8 @@ pub fn render_locations_view(
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.locations.tab = LocationTab::BulkSubdirectories;
+                                this.locations.input_focused = false;
+                                this.locations.active_subdir_input = None;
                                 cx.notify();
                             }),
                         )),
@@ -1439,6 +1452,7 @@ pub fn render_evicted_files_view(
                         .child(action_button(
                             "evicted-hydrate-selected",
                             format!("Hydrate Selected ({selected_count})"),
+                            true,
                             selected_count > 0 && !app.evicted.is_hydrating,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
@@ -1450,6 +1464,7 @@ pub fn render_evicted_files_view(
                         .child(action_button(
                             "evicted-hydrate-all",
                             format!("Hydrate All ({})", evicted.len()),
+                            true,
                             !evicted.is_empty() && !app.evicted.is_hydrating,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
@@ -1527,6 +1542,7 @@ fn empty_archive_prompt(
         .child(action_button(
             "secondary-open-folder",
             "Open Folder…",
+            true,
             true,
             palette,
             cx.listener(|this, _ev, _window, cx| {
@@ -1613,41 +1629,51 @@ fn action_button(
     id: impl Into<SharedString>,
     label: impl Into<SharedString>,
     primary: bool,
+    enabled: bool,
     palette: &ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
-    div()
+    let el = div()
         .id(id.into())
         .flex_shrink_0()
         .px_3()
         .py_1p5()
         .rounded_md()
-        .bg(if primary {
+        .bg(if !enabled {
+            palette.surface_sidebar
+        } else if primary {
             palette.accent
         } else {
             palette.surface_card
         })
         .border_1()
-        .border_color(if primary {
+        .border_color(if !enabled {
+            palette.border
+        } else if primary {
             palette.accent
         } else {
             palette.border
         })
         .text_xs()
         .font_weight(FontWeight::MEDIUM)
-        .text_color(if primary {
+        .text_color(if !enabled {
+            palette.text_muted
+        } else if primary {
             gpui::rgb(0xFF_FF_FF).into()
         } else {
             palette.text_primary
         })
-        .cursor_pointer()
-        .hover(|s| {
-            if primary {
-                s.bg(palette.accent_hover)
-            } else {
-                s.bg(palette.surface_card_hover)
-            }
-        })
-        .on_click(on_click)
-        .child(label.into())
+        .child(label.into());
+    if enabled {
+        let hover_bg = if primary {
+            palette.accent_hover
+        } else {
+            palette.surface_card_hover
+        };
+        el.cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            .on_click(on_click)
+    } else {
+        el.cursor_default()
+    }
 }

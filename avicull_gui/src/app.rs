@@ -739,8 +739,8 @@ impl AvicullApp {
             Ok(snap) => {
                 let count = snap.rows.len();
                 let mode = mode_badge_label(snap.mode);
-                self.grid_cache.clear_negative_cache();
-                self.loupe_cache.clear_negative_cache();
+                self.grid_cache.reset();
+                self.loupe_cache.reset();
                 self.grid = CatalogGridState::default();
                 self.grid.recompute(&snap);
                 self.inspector = InspectorState::default();
@@ -893,6 +893,7 @@ impl AvicullApp {
         self.review_diff.is_loading = true;
         self.review_diff.error = None;
         self.review_diff.selected_to_apply.clear();
+        let req_gen = self.archive_load_gen;
         cx.notify();
 
         let manifest_path = snap.manifest_path.clone();
@@ -915,6 +916,9 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let res = task.await;
             let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
                 app.review_diff.is_loading = false;
                 match res {
                     Ok(rows) => {
@@ -953,6 +957,7 @@ impl AvicullApp {
         }
         self.review_diff.is_applying = true;
         self.review_diff.error = None;
+        self.html_sync.mark_dirty(snap.archive_root.clone());
         let req_gen = self.archive_load_gen;
         cx.notify();
 
@@ -971,14 +976,20 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let recv_res = wait_task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.archive_load_gen != req_gen {
-                    return;
-                }
-                app.review_diff.is_applying = false;
                 let (outcomes, maybe_err) = match recv_res {
                     Ok(pair) => pair,
                     Err(err) => (Vec::new(), Some(err)),
                 };
+                if app.archive_load_gen != req_gen {
+                    for outcome in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    return;
+                }
+                app.review_diff.is_applying = false;
                 if !outcomes.is_empty() {
                     let applied_ids: std::collections::HashSet<String> = outcomes
                         .iter()
@@ -1149,6 +1160,11 @@ impl AvicullApp {
                 resolved: resolved.clone(),
                 reply: reply_tx,
             });
+            let _ = this.update(cx, |app, _cx| {
+                if app.archive_load_gen == req_gen {
+                    app.html_sync.mark_dirty(snap.archive_root.clone());
+                }
+            });
 
             let write_recv = cx
                 .background_executor()
@@ -1156,15 +1172,21 @@ impl AvicullApp {
                 .await;
 
             let _ = this.update(cx, |app, cx| {
-                if app.archive_load_gen != req_gen {
-                    return;
-                }
-                app.gazetteer = Some(gaz);
-                app.locations.is_applying = false;
                 let (outcomes, maybe_err) = match write_recv {
                     Ok(pair) => pair,
                     Err(err) => (Vec::new(), Some(err)),
                 };
+                if app.archive_load_gen != req_gen {
+                    for (_, outcome) in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    return;
+                }
+                app.gazetteer = Some(gaz);
+                app.locations.is_applying = false;
                 if !outcomes.is_empty() {
                     let count = outcomes.len();
                     let summary = format!(
@@ -1175,9 +1197,21 @@ impl AvicullApp {
                     app.locations.status_message = Some(summary.clone());
                     if let Some(arc_snap) = app.snapshot.as_mut() {
                         let snap = Arc::make_mut(arc_snap);
+                        let index_map = (outcomes.len() > 1).then(|| {
+                            snap.rows
+                                .iter()
+                                .enumerate()
+                                .map(|(i, r)| (r.bundle_id.clone(), i))
+                                .collect::<std::collections::HashMap<String, usize>>()
+                        });
                         for (bid, _) in &outcomes {
                             snap.bundle_locations.insert(bid.clone(), resolved.clone());
-                            if let Some(row) = snap.rows.iter_mut().find(|r| r.bundle_id == *bid) {
+                            let row_idx = if let Some(ref map) = index_map {
+                                map.get(bid.as_str()).copied()
+                            } else {
+                                snap.rows.iter().position(|r| r.bundle_id == *bid)
+                            };
+                            if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
                                 row.location_name = Some(resolved.name.clone());
                                 row.location_source = Some(resolved.source.clone());
                             }
@@ -1273,6 +1307,11 @@ impl AvicullApp {
                 resolved: resolved.clone(),
                 reply: reply_tx,
             });
+            let _ = this.update(cx, |app, _cx| {
+                if app.archive_load_gen == req_gen {
+                    app.html_sync.mark_dirty(snap.archive_root.clone());
+                }
+            });
 
             let write_res = cx
                 .background_executor()
@@ -1282,6 +1321,12 @@ impl AvicullApp {
 
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
+                    if let Ok(outcome) = write_res {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                    }
                     return;
                 }
                 app.gazetteer = Some(gaz);
@@ -1465,6 +1510,13 @@ impl AvicullApp {
                                 };
                                 app.evicted.last_stats = Some(stats);
                                 if !refreshed.is_empty() {
+                                    let any_materialized = refreshed
+                                        .iter()
+                                        .any(|(_, is_local, is_evicted)| *is_local && !*is_evicted);
+                                    if any_materialized {
+                                        app.grid_cache.clear_negative_cache();
+                                        app.loupe_cache.clear_negative_cache();
+                                    }
                                     if let Some(arc_snap) = app.snapshot.as_mut() {
                                         let snap = Arc::make_mut(arc_snap);
                                         for (bid, is_local, is_evicted) in refreshed {
@@ -1544,6 +1596,12 @@ impl AvicullApp {
             self.active_archive.as_deref(),
             self.snapshot.as_deref(),
         );
+        self.inspector.blur_species_input();
+        self.grid.search_focused = false;
+        self.help_state.search_focused = false;
+        self.species_tally.query_focused = false;
+        self.locations.input_focused = false;
+        self.locations.active_subdir_input = None;
         self.active_action_sheet = Some(id);
         self.action_sheet = Some(state);
 
@@ -1906,6 +1964,9 @@ impl AvicullApp {
                                             }
                                         }
                                     }
+                                    if res.is_ok() && cmd_id == CommandId::Models {
+                                        app.refresh_models_status(cx);
+                                    }
                                     if res.is_ok() && should_reload {
                                         if let Some(root) = target_archive.clone() {
                                             if app.active_archive.as_deref() == Some(root.as_path())
@@ -2093,6 +2154,7 @@ impl AvicullApp {
         let Some(row) = snap.rows.get(row_index) else {
             return;
         };
+        self.grid.search_focused = false;
         self.loupe = Some(LoupeState {
             bundle_id: row.bundle_id.clone(),
             row_index,
@@ -2153,23 +2215,31 @@ impl AvicullApp {
     /// Hydrates a single cloud-evicted (`SF_DATALESS`) file off the UI thread.
     pub fn hydrate_single_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.push_toast(ToastLevel::Info, "Hydrating file from cloud…", None, cx);
+        let req_gen = self.archive_load_gen;
         let task = cx.background_executor().spawn(async move {
             hydrate_dataless_files(&[path], None, None).map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| {
             let res = task.await;
-            let _ = this.update(cx, |app, cx| match res {
-                Ok(stats) if stats.hydrated > 0 => {
-                    app.push_toast(ToastLevel::Success, "File hydrated locally", None, cx);
-                    if let Some(root) = app.active_archive.clone() {
-                        app.open_archive(root, cx);
+            let _ = this.update(cx, |app, cx| {
+                if app.archive_load_gen != req_gen {
+                    return;
+                }
+                match res {
+                    Ok(stats) if stats.hydrated > 0 => {
+                        app.grid_cache.clear_negative_cache();
+                        app.loupe_cache.clear_negative_cache();
+                        app.push_toast(ToastLevel::Success, "File hydrated locally", None, cx);
+                        if let Some(root) = app.active_archive.clone() {
+                            app.open_archive(root, cx);
+                        }
                     }
-                }
-                Ok(_) => {
-                    app.push_toast(ToastLevel::Warning, "File could not be hydrated", None, cx);
-                }
-                Err(err) => {
-                    app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
+                    Ok(_) => {
+                        app.push_toast(ToastLevel::Warning, "File could not be hydrated", None, cx);
+                    }
+                    Err(err) => {
+                        app.push_toast(ToastLevel::Error, "Hydration failed", Some(err), cx);
+                    }
                 }
             });
         })
@@ -2202,6 +2272,7 @@ impl AvicullApp {
         cx.notify();
 
         let req_gen = self.archive_load_gen;
+        self.html_sync.mark_dirty(snap.archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Validate {
             manifest_path: snap.manifest_path.clone(),
@@ -2219,6 +2290,12 @@ impl AvicullApp {
             let result = wait_task.await.and_then(|inner| inner);
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
+                    if let Ok(outcome) = result {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                    }
                     return;
                 }
                 match result {
@@ -2253,6 +2330,7 @@ impl AvicullApp {
             .collect();
         let prev_rows = snapshot_rows(&snap, &targets);
         let req_gen = self.archive_load_gen;
+        self.html_sync.mark_dirty(snap.archive_root.clone());
         self.apply_optimistic_rows(&targets, |r| {
             r.review_state = ReviewState::HumanValidated;
             r.is_user_override = true;
@@ -2273,13 +2351,19 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let recv_res = wait_task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.archive_load_gen != req_gen {
-                    return;
-                }
                 let (outcomes, maybe_err) = match recv_res {
                     Ok(pair) => pair,
                     Err(err) => (Vec::new(), Some(err)),
                 };
+                if app.archive_load_gen != req_gen {
+                    for outcome in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    return;
+                }
                 if let Some(err) = maybe_err {
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
@@ -2390,6 +2474,7 @@ impl AvicullApp {
 
         let label = format!("Set {new_species}");
         let req_gen = self.archive_load_gen;
+        self.html_sync.mark_dirty(snap.archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::CorrectBatch {
             manifest_path: snap.manifest_path.clone(),
@@ -2406,13 +2491,19 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let recv_res = wait_task.await;
             let _ = this.update(cx, |app, cx| {
-                if app.archive_load_gen != req_gen {
-                    return;
-                }
                 let (outcomes, maybe_err) = match recv_res {
                     Ok(pair) => pair,
                     Err(err) => (Vec::new(), Some(err)),
                 };
+                if app.archive_load_gen != req_gen {
+                    for outcome in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    return;
+                }
                 if let Some(err) = maybe_err {
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
@@ -2472,6 +2563,7 @@ impl AvicullApp {
         cx.notify();
 
         let req_gen = self.archive_load_gen;
+        self.html_sync.mark_dirty(snap.archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Correct {
             manifest_path: snap.manifest_path.clone(),
@@ -2492,6 +2584,12 @@ impl AvicullApp {
             let result = wait_task.await.and_then(|inner| inner);
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
+                    if let Ok(outcome) = result {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                    }
                     return;
                 }
                 match result {
@@ -2512,6 +2610,14 @@ impl AvicullApp {
             return;
         };
         let req_gen = self.archive_load_gen;
+        for entry in &entries {
+            if let Some(root) = &entry.parent_operating_root {
+                self.html_sync.mark_dirty(root.clone());
+            }
+            if let Some(root) = &entry.child_operating_root {
+                self.html_sync.mark_dirty(root.clone());
+            }
+        }
         let (reply_tx, reply_rx) = mpsc::channel();
         let entries_bg = entries.clone();
         let _ = self.db_writer.send(DbWriteJob::Undo {
@@ -2526,6 +2632,12 @@ impl AvicullApp {
             let result = wait_task.await.and_then(|inner| inner);
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
+                    if let Ok(dirty_roots) = result {
+                        for root in dirty_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                        app.schedule_debounced_html_sync(cx);
+                    }
                     return;
                 }
                 match result {
@@ -2730,7 +2842,7 @@ impl AvicullApp {
                 .map(|(i, r)| (r.bundle_id.clone(), i))
                 .collect::<std::collections::HashMap<String, usize>>()
         });
-        for entry in entries {
+        for entry in entries.iter().rev() {
             let row_idx = if let Some(ref map) = index_map {
                 map.get(entry.bundle_id.as_str()).copied()
             } else {
@@ -2739,7 +2851,12 @@ impl AvicullApp {
                     .position(|r| r.bundle_id == entry.bundle_id)
             };
             if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
-                row.primary_image = entry.previous_primary_path.clone();
+                row.primary_image = entry
+                    .previous_parent_bundle
+                    .as_ref()
+                    .map(|b| &b.primary_image)
+                    .unwrap_or(&entry.previous_primary_path)
+                    .clone();
                 row.current_path = entry.previous_primary_path.clone();
                 row.assigned_species = entry.previous_species_slug.replace('_', " ");
                 row.assigned_species_slug = entry.previous_species_slug.clone();
@@ -2957,11 +3074,11 @@ impl AvicullApp {
                 if let Some(sheet) = self.action_sheet.as_mut() {
                     if sheet.handle_key_event(event, &desc) {
                         cx.notify();
-                        cx.stop_propagation();
-                        return;
                     }
                 }
             }
+            cx.stop_propagation();
+            return;
         }
 
         if self.active_view == ActiveView::SpeciesTally && self.species_tally.query_focused {
@@ -3153,7 +3270,11 @@ impl AvicullApp {
 
         if self.snapshot.is_some()
             && self.active_action_sheet.is_none()
-            && (self.loupe.is_some() || self.active_view == ActiveView::CatalogGrid)
+            && (self.loupe.is_some()
+                || matches!(
+                    self.active_view,
+                    ActiveView::CatalogGrid | ActiveView::NeedsReview
+                ))
             && !mods.platform
             && !mods.control
             && !mods.alt
@@ -3187,6 +3308,11 @@ impl AvicullApp {
                     "b" => {
                         self.inspector.toggle_propagate_burst();
                         cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "c" => {
+                        self.loupe = None;
+                        self.focus_species_autocomplete(cx);
                         cx.stop_propagation();
                     }
                     _ => {}

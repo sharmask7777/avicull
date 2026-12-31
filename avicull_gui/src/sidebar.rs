@@ -62,9 +62,9 @@ fn archive_display_name(path: &std::path::Path) -> String {
 
 fn safety_tag(safety: SafetyBadge) -> &'static str {
     match safety {
-        SafetyBadge::ReadOnly => "RO",
-        SafetyBadge::CatalogOnly => "CAT",
-        SafetyBadge::Reversible => "REV",
+        SafetyBadge::ReadOnly => "Read-Only",
+        SafetyBadge::CatalogOnly => "Catalog",
+        SafetyBadge::Reversible => "Undoable",
     }
 }
 
