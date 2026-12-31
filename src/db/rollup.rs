@@ -24,12 +24,15 @@ impl ManifestDb {
 
         let child_bundles = child_db.get_all_bundles(None)?;
         let latest_run_id = child_db.get_latest_run_id()?.unwrap_or_default();
+        if child_bundles.is_empty() && latest_run_id.is_empty() {
+            eprintln!(
+                "Warning: Skipping empty stray child manifest '{}' (0 bundles, 0 runs); leaving parent manifest intact.",
+                child_db_path.display()
+            );
+            return Ok(0);
+        }
         let child_mode = child_db.get_latest_run_mode().ok().flatten();
-        let deep_mtime = child_db
-            .get_directory_sync_state(".")
-            .ok()
-            .flatten()
-            .map_or(0, |s| s.max_mtime_secs);
+        let state_fp = child_db.child_state_fingerprint(&latest_run_id)?;
 
         // Cleanse prior child records if re-importing (only after child_db is verified & read)
         {
@@ -50,7 +53,8 @@ impl ManifestDb {
                     child_last_run_id: latest_run_id,
                     imported_at: Utc::now().to_rfc3339(),
                     bundle_count: 0,
-                    deep_mtime_secs: deep_mtime,
+                    // Legacy column stores the deterministic child_state_fingerprint digest.
+                    deep_mtime_secs: state_fp,
                 };
                 self.record_child_sync(&sync_record)?;
                 return Ok(0);
@@ -177,7 +181,8 @@ impl ManifestDb {
                 child_last_run_id: latest_run_id,
                 imported_at: Utc::now().to_rfc3339(),
                 bundle_count: bundles.len(),
-                deep_mtime_secs: deep_mtime,
+                // Legacy column stores the deterministic child_state_fingerprint digest.
+                deep_mtime_secs: state_fp,
             };
             self.record_child_sync(&sync_record)?;
 
@@ -450,5 +455,201 @@ impl ManifestDb {
             syncs.push(r?);
         }
         Ok(syncs)
+    }
+
+    /// Returns `true` when this manifest contains zero bundles and zero recorded runs
+    /// (e.g. an empty stray `avicull_catalog_files/manifest.sqlite` created inside a leaf subfolder).
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub(crate) fn is_empty_stray_manifest(&self) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        let has_data: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM bundles LIMIT 1) OR EXISTS(SELECT 1 FROM runs LIMIT 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(!has_data)
+    }
+
+    /// Computes a deterministic 64-bit content fingerprint over `latest_run_id` and the
+    /// imported manifest state (`bundles`, `bundle_decisions`, `directory_locations`,
+    /// `skipped_directory_locations`, and `bundle_thumbnails`) inside a single lock guard
+    /// so parent rollups detect in-place child edits even when `run_id` and `bundle_count`
+    /// are unchanged.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub(crate) fn child_state_fingerprint(&self, latest_run_id: &str) -> Result<i64> {
+        fn hash_field(hasher: &mut blake3::Hasher, bytes: &[u8]) {
+            let len = bytes.len() as u64;
+            hasher.update(&len.to_le_bytes());
+            hasher.update(bytes);
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hash_field(&mut hasher, b"run_id");
+        hash_field(&mut hasher, latest_run_id.as_bytes());
+
+        let conn = self.lock_conn()?;
+
+        hash_field(&mut hasher, b"bundles");
+        let mut bundle_stmt = conn.prepare(
+            "SELECT bundle_id,
+                    COALESCE(category, ''),
+                    COALESCE(assigned_species_slug, ''),
+                    COALESCE(routing_tier, ''),
+                    COALESCE(final_conf, 0.0),
+                    COALESCE(is_user_override, 0),
+                    COALESCE(review_state, 'none'),
+                    COALESCE(relative_path, ''),
+                    COALESCE(lat, 0.0),
+                    COALESCE(lon, 0.0),
+                    COALESCE(location_source, ''),
+                    COALESCE(burst_id, ''),
+                    COALESCE(was_dataless, 0)
+             FROM bundles
+             ORDER BY bundle_id ASC",
+        )?;
+        let bundle_rows = bundle_stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, f64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, f64>(8)?,
+                row.get::<_, f64>(9)?,
+                row.get::<_, String>(10)?,
+                row.get::<_, String>(11)?,
+                row.get::<_, i64>(12)?,
+            ))
+        })?;
+        for row in bundle_rows {
+            let (bid, cat, slug, tier, fconf, ov, rs, rel, lat, lon, lsrc, burst, dl) = row?;
+            hash_field(&mut hasher, bid.as_bytes());
+            hash_field(&mut hasher, cat.as_bytes());
+            hash_field(&mut hasher, slug.as_bytes());
+            hash_field(&mut hasher, tier.as_bytes());
+            hash_field(&mut hasher, &fconf.to_le_bytes());
+            hash_field(&mut hasher, &ov.to_le_bytes());
+            hash_field(&mut hasher, rs.as_bytes());
+            hash_field(&mut hasher, rel.as_bytes());
+            hash_field(&mut hasher, &lat.to_le_bytes());
+            hash_field(&mut hasher, &lon.to_le_bytes());
+            hash_field(&mut hasher, lsrc.as_bytes());
+            hash_field(&mut hasher, burst.as_bytes());
+            hash_field(&mut hasher, &dl.to_le_bytes());
+        }
+
+        if super::has_column(&conn, "bundle_decisions", "bundle_id").unwrap_or(false) {
+            hash_field(&mut hasher, b"bundle_decisions");
+            let mut stmt = conn.prepare(
+                "SELECT bundle_id,
+                        COALESCE(category, ''),
+                        COALESCE(assigned_species_slug, ''),
+                        COALESCE(routing_tier, ''),
+                        COALESCE(final_conf, 0.0),
+                        COALESCE(is_user_override, 0),
+                        COALESCE(review_state, 'none'),
+                        COALESCE(LENGTH(visual_embedding), 0)
+                 FROM bundle_decisions
+                 ORDER BY bundle_id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            })?;
+            for row in rows {
+                let (bid, cat, slug, tier, fconf, ov, rs, emb_len) = row?;
+                hash_field(&mut hasher, bid.as_bytes());
+                hash_field(&mut hasher, cat.as_bytes());
+                hash_field(&mut hasher, slug.as_bytes());
+                hash_field(&mut hasher, tier.as_bytes());
+                hash_field(&mut hasher, &fconf.to_le_bytes());
+                hash_field(&mut hasher, &ov.to_le_bytes());
+                hash_field(&mut hasher, rs.as_bytes());
+                hash_field(&mut hasher, &emb_len.to_le_bytes());
+            }
+        }
+
+        if super::has_column(&conn, "directory_locations", "path_key").unwrap_or(false) {
+            hash_field(&mut hasher, b"directory_locations");
+            let mut stmt = conn.prepare(
+                "SELECT path_key, COALESCE(resolved_name, ''), COALESCE(region_code, ''),
+                        COALESCE(latitude, 0.0), COALESCE(longitude, 0.0), COALESCE(source, '')
+                 FROM directory_locations
+                 ORDER BY path_key ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, f64>(3)?,
+                    row.get::<_, f64>(4)?,
+                    row.get::<_, String>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (key, name, region, lat, lon, src) = row?;
+                hash_field(&mut hasher, key.as_bytes());
+                hash_field(&mut hasher, name.as_bytes());
+                hash_field(&mut hasher, region.as_bytes());
+                hash_field(&mut hasher, &lat.to_le_bytes());
+                hash_field(&mut hasher, &lon.to_le_bytes());
+                hash_field(&mut hasher, src.as_bytes());
+            }
+        }
+
+        if super::has_column(&conn, "skipped_directory_locations", "path_key").unwrap_or(false) {
+            hash_field(&mut hasher, b"skipped_directory_locations");
+            let mut stmt = conn.prepare(
+                "SELECT path_key FROM skipped_directory_locations ORDER BY path_key ASC",
+            )?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                hash_field(&mut hasher, row?.as_bytes());
+            }
+        }
+
+        if super::has_column(&conn, "bundle_thumbnails", "bundle_id").unwrap_or(false) {
+            hash_field(&mut hasher, b"bundle_thumbnails");
+            let mut stmt = conn.prepare(
+                "SELECT bundle_id, COALESCE(LENGTH(data_uri), 0), COALESCE(updated_at, 0)
+                 FROM bundle_thumbnails
+                 ORDER BY bundle_id ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (bid, len, updated_at) = row?;
+                hash_field(&mut hasher, bid.as_bytes());
+                hash_field(&mut hasher, &len.to_le_bytes());
+                hash_field(&mut hasher, &updated_at.to_le_bytes());
+            }
+        }
+
+        let digest = hasher.finalize();
+        let bytes = digest.as_bytes();
+        Ok(i64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+        ]))
     }
 }

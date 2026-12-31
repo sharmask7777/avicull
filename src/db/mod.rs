@@ -65,7 +65,8 @@ pub struct ChildSyncRecord {
     pub imported_at: String,
     /// Number of asset bundles imported from the child manifest.
     pub bundle_count: usize,
-    /// Deep modification time (maximum mtime among directory nodes) at sync time.
+    /// Content fingerprint from `child_state_fingerprint` at sync time.
+    /// Retained under the legacy column/field name for schema and public-API compatibility.
     pub deep_mtime_secs: i64,
 }
 
