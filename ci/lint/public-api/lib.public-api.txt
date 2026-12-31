@@ -202,8 +202,10 @@ impl core::fmt::Debug for avicull::catalog::service::CatalogSnapshot
 pub fn avicull::catalog::service::CatalogSnapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct avicull::catalog::service::HtmlSyncCoordinator
 impl avicull::catalog::service::HtmlSyncCoordinator
+pub fn avicull::catalog::service::HtmlSyncCoordinator::clear_dirty(&mut self, &std::path::Path)
 pub fn avicull::catalog::service::HtmlSyncCoordinator::dirty_count(&self) -> usize
 pub fn avicull::catalog::service::HtmlSyncCoordinator::flush_all(&mut self) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::catalog::service::HtmlSyncCoordinator::flush_root(&mut self, &std::path::Path) -> anyhow::Result<bool>
 pub fn avicull::catalog::service::HtmlSyncCoordinator::is_dirty(&self, &std::path::Path) -> bool
 pub fn avicull::catalog::service::HtmlSyncCoordinator::mark_dirty(&mut self, std::path::PathBuf)
 pub fn avicull::catalog::service::HtmlSyncCoordinator::new() -> Self

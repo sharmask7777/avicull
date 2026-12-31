@@ -454,6 +454,33 @@ impl HtmlSyncCoordinator {
         due
     }
 
+    /// Removes `root` from the dirty set without regenerating its catalog.
+    pub fn clear_dirty(&mut self, root: &Path) {
+        self.dirty.remove(root);
+    }
+
+    /// Synchronously regenerates the standalone HTML catalog for `root` if it is dirty.
+    ///
+    /// Leaves unrelated dirty roots untouched and clears `root` only on success.
+    ///
+    /// # Errors
+    /// Returns an error if regenerating the catalog for `root` fails.
+    pub fn flush_root(&mut self, root: &Path) -> Result<bool> {
+        if !self.dirty.contains_key(root) {
+            return Ok(false);
+        }
+        let cfg = RenderCatalogConfig {
+            input: root.to_path_buf(),
+            output_file: None,
+            trip_name: None,
+            mode: None,
+            no_thumbnails: false,
+        };
+        crate::organizer::render_catalog_standalone(&cfg)?;
+        self.dirty.remove(root);
+        Ok(true)
+    }
+
     /// Synchronously regenerates standalone HTML catalogs for all dirty archive roots.
     ///
     /// Already-rendered roots are cleared from the dirty set even if a later root fails,
