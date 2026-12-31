@@ -17,6 +17,7 @@ For shared domain vocabulary, coding standards, and review policy, see [CONCEPTS
 | [`solutions/`](solutions/) | Categorized post-mortems, bug analyses, and durable architectural learnings |
 | [`superpowers/specs/`](superpowers/specs/) | Dated feature design specifications (`YYYY-MM-DD-<feature>-design.md`) |
 | [`superpowers/plans/`](superpowers/plans/) | Dated step-by-step implementation plans (`YYYY-MM-DD-<feature>.md`) |
+| [`superpowers/uat/`](superpowers/uat/) | User acceptance and multimodal verification reports (`YYYY-MM-DD-<feature>-uat.md`) |
 | [`superpowers/sdd/`](superpowers/sdd/) | Spec-Driven Development execution ledgers, task briefs, reports, and review diffs |
 | [`superpowers/brainstorm/`](superpowers/brainstorm/) | Interactive HTML UI design explorations and mockups |
 | [`avicull_explainer.html`](avicull_explainer.html) | Interactive animated architecture & workflow explainer |
@@ -62,6 +63,9 @@ Each solution document includes YAML frontmatter (`module`, `tags`, `problem_typ
 - [`2026-11-17-maintainability-sensors/`](superpowers/sdd/2026-11-17-maintainability-sensors/progress.md) — Complexity, coverage, and contract sensors
 - [`2026-12-13-compiler-grade-lint-suite-design.md`](superpowers/specs/2026-12-13-compiler-grade-lint-suite-design.md) — Dylint lint suite in `avicull_lints/` (design)
 - [`2026-12-13-compiler-grade-lint-suite.md`](superpowers/plans/2026-12-13-compiler-grade-lint-suite.md) — Compiler-grade dylint lint suite implementation plan
+- [`2026-12-31-gpui-desktop-app-design.md`](superpowers/specs/2026-12-31-gpui-desktop-app-design.md) — Pure-UI GPUI desktop app & shared functional core design
+- [`2026-12-31-gpui-desktop-app.md`](superpowers/plans/2026-12-31-gpui-desktop-app.md) — GPUI desktop app & shared-core implementation plan
+- [`2026-12-31-gpui-multimodal-uat.md`](superpowers/uat/2026-12-31-gpui-multimodal-uat.md) — GPUI desktop app verification & multimodal UAT report
 
 ### UI Brainstorms (`superpowers/brainstorm/`)
 - [`2026-11-11-multi-category-override/`](superpowers/brainstorm/2026-11-11-multi-category-override/interactive-design-spec.html) — Multi-category override UI options & interactive spec

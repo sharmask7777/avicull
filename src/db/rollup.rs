@@ -141,6 +141,13 @@ impl ManifestDb {
                 }
             }
 
+            // Import child bundle location overrides
+            if let Ok(child_bundle_locs) = child_db.list_bundle_location_entries() {
+                for (bundle_id, loc) in child_bundle_locs {
+                    let _ = self.set_bundle_location(&bundle_id, &loc);
+                }
+            }
+
             // Import child skipped directory locations
             if let Ok(child_skipped) = child_db.get_all_skipped_directory_locations() {
                 for key in child_skipped {
@@ -455,6 +462,80 @@ impl ManifestDb {
             syncs.push(r?);
         }
         Ok(syncs)
+    }
+
+    /// Retrieves all imported child synchronization records ordered by `child_rel_path`.
+    ///
+    /// # Returns
+    /// A vector of [`ChildSyncRecord`] entries.
+    ///
+    /// # Errors
+    /// Returns an error if querying `parent_child_sync` fails.
+    pub fn get_child_sync_records(&self) -> Result<Vec<ChildSyncRecord>> {
+        self.get_all_child_syncs()
+    }
+
+    /// Finds the most specific imported child manifest owning `bundle`, if any.
+    ///
+    /// Matches `bundle.relative_path` component-wise against each recorded `child_rel_path`
+    /// (preferring the deepest match so nested child manifests take precedence over parents).
+    /// Falls back to an exact match on `bundle.trip_folder_name` only when `relative_path` is
+    /// absent or has no parent directory component, avoiding cross-child mismatches.
+    ///
+    /// # Arguments
+    /// * `bundle` - Asset bundle to resolve to an owning child manifest.
+    ///
+    /// # Returns
+    /// `Ok(Some(ChildSyncRecord))` for the deepest matching child, or `Ok(None)` if unowned.
+    ///
+    /// # Errors
+    /// Returns an error if querying `parent_child_sync` fails.
+    pub fn find_owning_child_for_bundle(
+        &self,
+        bundle: &crate::types::AssetBundle,
+    ) -> Result<Option<ChildSyncRecord>> {
+        let syncs = self.get_all_child_syncs()?;
+        let has_rel_dir = bundle.relative_path.as_ref().is_some_and(|rel| {
+            let rel_clean = rel.strip_prefix(".").unwrap_or(rel);
+            rel_clean
+                .parent()
+                .is_some_and(|p| !p.as_os_str().is_empty())
+        });
+
+        if let Some(rel) = &bundle.relative_path {
+            let rel_clean = rel.strip_prefix(".").unwrap_or(rel);
+            let mut best: Option<(usize, ChildSyncRecord)> = None;
+            for rec in &syncs {
+                let child_path = Path::new(&rec.child_rel_path);
+                let child_clean = child_path.strip_prefix(".").unwrap_or(child_path);
+                if child_clean.as_os_str().is_empty() {
+                    continue;
+                }
+                if rel_clean == child_clean || rel_clean.starts_with(child_clean) {
+                    let depth = child_clean.components().count();
+                    if best
+                        .as_ref()
+                        .is_none_or(|(best_depth, _)| depth > *best_depth)
+                    {
+                        best = Some((depth, rec.clone()));
+                    }
+                }
+            }
+            if let Some((_, matched)) = best {
+                return Ok(Some(matched));
+            }
+        }
+
+        if !has_rel_dir && !bundle.trip_folder_name.is_empty() {
+            if let Some(rec) = syncs
+                .into_iter()
+                .find(|r| r.child_rel_path == bundle.trip_folder_name)
+            {
+                return Ok(Some(rec));
+            }
+        }
+
+        Ok(None)
     }
 
     /// Returns `true` when this manifest contains zero bundles and zero recorded runs

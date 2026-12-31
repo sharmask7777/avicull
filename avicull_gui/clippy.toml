@@ -1,0 +1,16 @@
+# Clippy guardrails keeping avicull_gui strictly pure-UI.
+# Archive mutations, subprocess spawning, and direct SQLite access belong in avicull core.
+
+disallowed-methods = [
+    { path = "std::fs::rename", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::hard_link", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::remove_file", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::remove_dir", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::remove_dir_all", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::copy", reason = "Archive mutations must go through avicull core" },
+    { path = "std::process::Command::new", reason = "Subprocess execution must go through avicull core" },
+]
+
+disallowed-types = [
+    { path = "rusqlite::Connection", reason = "SQLite access must go through avicull core" },
+]

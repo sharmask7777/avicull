@@ -6,7 +6,8 @@
 
 mod model;
 mod paths;
-mod previews;
+pub mod previews;
+pub mod service;
 pub mod template;
 
 pub use crate::types::{CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME, LEGACY_CATALOG_FILES_DIR};
@@ -18,8 +19,9 @@ pub use model::{
 pub use paths::{resolve_manifest_db_path, resolve_operating_root};
 pub use previews::{
     encode_base64, ensure_persistent_thumbnail, generate_base64_micro_thumbnail,
-    migrate_legacy_jpg_previews, preview_path_and_name, resolve_relative_preview_path,
-    write_webp_preview_from_bytes, write_webp_preview_from_image, PreviewMigrationStats,
+    migrate_legacy_jpg_previews, preview_path_and_name, resolve_preview_bytes,
+    resolve_relative_preview_path, write_webp_preview_from_bytes, write_webp_preview_from_image,
+    PreviewBytesResult, PreviewMigrationStats,
 };
 
 use crate::types::OrganizationMode;

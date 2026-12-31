@@ -168,6 +168,38 @@ A strict four-tier hierarchy determining when previously evaluated asset bundles
 
 Reclassification precedence prevents unnecessary re-inference of unchanged assets by ensuring explicit archive-wide reclassification requests force full re-evaluation, normal incremental runs keep human overrides intact, coordinate shifts trigger re-evaluation for non-overridden assets against regional biodiversity checklists, and unchanged bundles reuse cached decisions.
 
+## Desktop UI & Shared Core Architecture
+
+### SharedFunctionalCore
+The library surface in `avicull` that owns all archive mutation, SQLite access, EXIF/hashing, ML inference, preview resolution, taxonomy search, and descriptor-driven CLI execution shared by both the CLI binary and the desktop app.
+*Avoid:* Core backend, GUI helpers
+
+Keeping functional logic in the core library guarantees parity across CLI commands, `catalog.html`, and `Avicull.app` with a single source of truth for invariants and error handling.
+
+### PureUiShell
+The isolated `avicull_gui` GPUI workspace that renders views, manages focus/selection/LRU texture state, and invokes `SharedFunctionalCore` APIs without performing archive mutations, subprocess spawning, or direct SQLite queries.
+*Avoid:* Thick desktop client, forked GUI logic
+
+The boundary is enforced statically by `scripts/assert_gui_ui_only.py` (normal dependency allowlist) and `avicull_gui/clippy.toml` (disallowed `std::fs` mutators, `std::process::Command::new`, and `rusqlite::Connection`).
+
+### ParentRollupWriteThrough
+The transactional update pattern where edits, validations, or location overrides made from a parent rollup propagate child-first to each owning trip manifest and roll back atomically on failure, with undo support across both CLI and GUI.
+*Avoid:* Parent-only edit, best-effort sync
+
+Write-through keeps child trip manifests, parent rollup manifests, and rendered `catalog.html` views consistent without silent divergence.
+
+### DebouncedCatalogSync
+The background synchronization coordinator (`HtmlSyncCoordinator`) that coalesces rapid implicit GUI curation edits and flushes updated `catalog.html` artifacts asynchronously, with explicit synchronous flushing before opening the HTML view.
+*Avoid:* Per-click HTML rebuild, manual save step
+
+Debounced syncing preserves instant single-keystroke curation responsiveness while keeping standalone offline HTML catalogs up to date.
+
+### NonMutatingReclassifyPreview
+A dry-run reclassification path (`preview_reclassify`) that computes proposed species, confidence, and tier changes without writing to SQLite or mutating disk links, powering the GUI Review Diff view and safe `--dry-run` previews.
+*Avoid:* Read-only reclassify hack, destructive preview
+
+Separating preview computation from mutation lets reviewers inspect proposed `Take`/`Keep` diffs while guaranteeing human overrides remain untouched until explicitly applied.
+
 ## Flagged ambiguities
 
 - 'TaxonIdentifier' had been used interchangeably with 'FolderSlug' — these are distinct: the identifier is an immutable upstream key, while the slug is a human-readable, mutable folder name.

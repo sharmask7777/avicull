@@ -495,6 +495,9 @@ fn test_fast_reclassify_syncs_hierarchy_hardlinks_on_tier_change() {
         std::slice::from_ref(&bundle),
     )
     .unwrap();
+    let dummy_embedding = vec![0.1f32; 512];
+    db.insert_bundle_decision(&dec, &avicull::AssetCategory::Bird, Some(&dummy_embedding))
+        .unwrap();
 
     // Materialize initial Confirmed hardlink.
     let ops = materialize_bundle_hardlinks(&bundle, &dec, &output, "run_init", false).unwrap();

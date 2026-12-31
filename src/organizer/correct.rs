@@ -235,9 +235,10 @@ pub fn apply_bundle_correction(
 }
 
 /// Selects the target bundle or prompts the user interactively when query yields multiple matches.
-fn select_target_bundle(
+pub(crate) fn select_target_bundle_with_prompt(
     file_query: &str,
     mut matched_bundles: Vec<(BundleDecision, AssetBundle)>,
+    allow_prompt: bool,
 ) -> Result<(BundleDecision, AssetBundle)> {
     match matched_bundles.len() {
         0 => Err(anyhow!(
@@ -245,7 +246,7 @@ fn select_target_bundle(
         )),
         1 => Ok(matched_bundles.remove(0)),
         _ => {
-            let is_interactive = is_interactive_session();
+            let is_interactive = allow_prompt && is_interactive_session();
             if is_interactive {
                 println!("\nMultiple photo bundles matched query '{file_query}':");
                 for (i, (dec, b)) in matched_bundles.iter().enumerate() {
@@ -339,16 +340,18 @@ fn normalize_user_category(category: &str) -> String {
     }
 }
 
-struct ClassificationResolution {
-    normalized_category: String,
-    target_slug: String,
-    routing_tier: RoutingTier,
+#[derive(Debug)]
+pub(crate) struct ClassificationResolution {
+    pub(crate) normalized_category: String,
+    pub(crate) target_slug: String,
+    pub(crate) routing_tier: RoutingTier,
 }
 
 /// Resolves species and category validation logic, reconciling typos and non-avian slugs.
-fn resolve_species_and_category(
+pub(crate) fn resolve_species_and_category_with_prompt(
     new_species: &str,
     initial_category: &str,
+    allow_prompt: bool,
 ) -> Result<ClassificationResolution> {
     let mut normalized_category = normalize_user_category(initial_category);
 
@@ -370,7 +373,7 @@ fn resolve_species_and_category(
 
     let (resolved_species, suggestion_declined, has_bird_suggestion) =
         if normalized_category == "Bird" && !is_no_bird && !species_to_check.is_empty() {
-            resolve_species_suggestion(species_to_check, has_needs_review)
+            resolve_species_suggestion(species_to_check, has_needs_review, allow_prompt)
         } else {
             (new_species.to_string(), false, false)
         };
@@ -438,6 +441,7 @@ fn resolve_species_and_category(
 fn resolve_species_suggestion(
     species_to_check: &str,
     has_needs_review: bool,
+    allow_prompt: bool,
 ) -> (String, bool, bool) {
     let mut resolved_species = species_to_check.to_string();
     let mut suggestion_declined = false;
@@ -446,7 +450,7 @@ fn resolve_species_suggestion(
     let taxonomy = load_taxonomy_records();
     if let Some(suggestion) = find_species_typo_suggestion(species_to_check, &taxonomy) {
         has_bird_suggestion = true;
-        if is_interactive_session() {
+        if allow_prompt && is_interactive_session() {
             print!(
                 "\nSpecies '{}' not found in taxonomy. Did you mean '{}'? [Y/n]: ",
                 species_to_check, suggestion.common_name
@@ -480,18 +484,18 @@ fn resolve_species_suggestion(
     (resolved_species, suggestion_declined, has_bird_suggestion)
 }
 
-struct RelocateContext<'a> {
-    target_dir: &'a Path,
-    normalized_category: &'a str,
-    operating_root: &'a Path,
-    canonical_root: Option<&'a Path>,
-    db: &'a ManifestDb,
-    storage_backend: &'a dyn crate::storage::StorageBackend,
-    was_dataless: bool,
+pub(crate) struct RelocateContext<'a> {
+    pub(crate) target_dir: &'a Path,
+    pub(crate) normalized_category: &'a str,
+    pub(crate) operating_root: &'a Path,
+    pub(crate) canonical_root: Option<&'a Path>,
+    pub(crate) db: &'a ManifestDb,
+    pub(crate) storage_backend: &'a dyn crate::storage::StorageBackend,
+    pub(crate) was_dataless: bool,
 }
 
 /// Relocates hard links in hierarchy mode to the new species directory for a single bundle.
-fn relocate_bundle_hardlinks(
+pub(crate) fn relocate_bundle_hardlinks(
     bundle: &AssetBundle,
     decision: &BundleDecision,
     ctx: &RelocateContext<'_>,
@@ -633,11 +637,12 @@ fn execute_bundle_inplace_rename(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn resolve_target_bundles_for_action(
+pub(crate) fn resolve_target_bundles_for_action_with_prompt(
     db: &ManifestDb,
     file_query: &str,
     propagate_burst: bool,
     prompt_verb: &str,
+    allow_prompt: bool,
 ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
     let query_trim = file_query.trim();
     if query_trim.is_empty() || query_trim == "./" || query_trim == ".\\" {
@@ -646,7 +651,8 @@ fn resolve_target_bundles_for_action(
         ));
     }
     let matched_bundles = db.find_candidate_bundle_entries_by_query(file_query)?;
-    let (target_dec, target_bundle) = select_target_bundle(file_query, matched_bundles)?;
+    let (target_dec, target_bundle) =
+        select_target_bundle_with_prompt(file_query, matched_bundles, allow_prompt)?;
 
     let burst_members: Vec<(BundleDecision, AssetBundle)> =
         if let Some(ref b_id) = target_dec.burst_id {
@@ -663,7 +669,7 @@ fn resolve_target_bundles_for_action(
         };
 
     let mut should_propagate = propagate_burst;
-    if burst_members.len() > 1 && !should_propagate && is_interactive_session() {
+    if burst_members.len() > 1 && !should_propagate && allow_prompt && is_interactive_session() {
         let b_id = target_dec.burst_id.as_deref().unwrap_or("burst");
         print!(
             "\nPhoto is part of a {}-photo burst ({}). {} entire burst? [y/N]: ",
@@ -687,86 +693,44 @@ fn resolve_target_bundles_for_action(
     }
 }
 
-fn finalize_bundle_action(
-    db: &ManifestDb,
+pub(crate) fn prune_empty_hierarchy_dirs(
     operating_root: &Path,
-    mode: OrganizationMode,
-    input_root: Option<&Path>,
     old_dirs_to_prune: std::collections::HashSet<PathBuf>,
 ) {
-    if mode == OrganizationMode::HierarchicalHardlinkHierarchy && operating_root.exists() {
-        for old_dir in old_dirs_to_prune {
-            if old_dir != operating_root && old_dir.exists() {
-                let is_empty = fs::read_dir(&old_dir).is_ok_and(|mut i| i.next().is_none());
-                if is_empty {
-                    let _ = fs::remove_dir(&old_dir);
-                }
-                if let Some(parent) = old_dir.parent() {
-                    if parent != operating_root && parent.exists() {
-                        let is_parent_empty =
-                            fs::read_dir(parent).is_ok_and(|mut i| i.next().is_none());
-                        if is_parent_empty {
-                            let _ = fs::remove_dir(parent);
-                        }
+    if !operating_root.exists() {
+        return;
+    }
+    for old_dir in old_dirs_to_prune {
+        if old_dir != operating_root && old_dir.exists() {
+            let is_empty = fs::read_dir(&old_dir).is_ok_and(|mut i| i.next().is_none());
+            if is_empty {
+                let _ = fs::remove_dir(&old_dir);
+            }
+            if let Some(parent) = old_dir.parent() {
+                if parent != operating_root && parent.exists() {
+                    let is_parent_empty =
+                        fs::read_dir(parent).is_ok_and(|mut i| i.next().is_none());
+                    if is_parent_empty {
+                        let _ = fs::remove_dir(parent);
                     }
                 }
             }
         }
     }
-
-    if operating_root.exists() {
-        let trip_name = input_root
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str());
-        if let Err(err) = crate::organizer::regenerate_catalog_from_manifest(
-            db,
-            operating_root,
-            trip_name,
-            Some(mode),
-        ) {
-            eprintln!("[WARN] Failed to refresh catalog.html: {err}");
-        }
-    }
 }
 
-/// Applies a direct manual classification correction for a single photo bundle or burst with an explicit category.
-///
-/// Updates the bundle's classification, category, and routing tier in the SQLite manifest,
-/// marks it as a durable user override (`is_user_override = 1`, `final_confidence = 1.0`),
-/// moves or renames all associated files (primary image, companions, and sidecars)
-/// according to the active organization mode, and regenerates `catalog.html`.
-/// When `propagate_burst` is enabled or confirmed interactively, all frames belonging
-/// to the same burst are reclassified and relocated lockstep.
 #[allow(clippy::too_many_arguments)]
-///
-/// # Errors
-/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
-pub fn apply_bundle_correction_with_category(
+pub(crate) fn apply_single_bundle_correction(
     db: &ManifestDb,
     operating_root: &Path,
     mode: OrganizationMode,
-    file_query: &str,
-    category: &str,
-    new_species: &str,
     input_root: Option<&Path>,
-    propagate_burst: bool,
-) -> Result<Vec<(BundleDecision, AssetBundle)>> {
-    let default_root = PathBuf::from(".");
-    let operating_root = if operating_root.as_os_str().is_empty() {
-        &default_root
-    } else {
-        operating_root
-    };
-    let bundles_to_update =
-        resolve_target_bundles_for_action(db, file_query, propagate_burst, "Reclassify")?;
-
-    let ClassificationResolution {
-        normalized_category,
-        target_slug,
-        routing_tier,
-    } = resolve_species_and_category(new_species, category)?;
-
-    let canonical_operating_root = operating_root.canonicalize().ok();
+    resolution: &ClassificationResolution,
+    mut decision: BundleDecision,
+    mut bundle: AssetBundle,
+    old_dirs_to_prune: &mut HashSet<PathBuf>,
+) -> Result<(BundleDecision, AssetBundle)> {
+    let canonical_operating_root = fs::canonicalize(operating_root).ok();
     let canonical_input_root = input_root.and_then(|p| p.canonicalize().ok());
     let eff_operating_root = canonical_operating_root
         .as_deref()
@@ -774,9 +738,9 @@ pub fn apply_bundle_correction_with_category(
 
     let target_dir = build_output_destination_path(
         eff_operating_root,
-        &normalized_category,
-        &target_slug,
-        routing_tier,
+        &resolution.normalized_category,
+        &resolution.target_slug,
+        resolution.routing_tier,
     );
 
     if mode == OrganizationMode::HierarchicalHardlinkHierarchy && operating_root.exists() {
@@ -786,7 +750,7 @@ pub fn apply_bundle_correction_with_category(
                 target_dir.display()
             )
         })?;
-        if routing_tier == RoutingTier::NoBirdDetected {
+        if resolution.routing_tier == RoutingTier::NoBirdDetected {
             let legacy_symlink = eff_operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
             if !legacy_symlink.exists() && fs::symlink_metadata(&legacy_symlink).is_err() {
                 let _ = std::os::unix::fs::symlink(
@@ -797,117 +761,216 @@ pub fn apply_bundle_correction_with_category(
         }
     }
 
-    let mut results = Vec::with_capacity(bundles_to_update.len());
-    let mut old_dirs_to_prune = std::collections::HashSet::new();
+    let storage_root = input_root.unwrap_or(operating_root);
+    let storage_backend = detect_storage_backend(storage_root);
 
+    if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
+        if let Some(inp) = input_root {
+            crate::organizer::rebase_bundle_to_operating_root(
+                &mut bundle,
+                inp,
+                canonical_input_root.as_deref(),
+            );
+        }
+    } else {
+        crate::organizer::rebase_bundle_to_operating_root(
+            &mut bundle,
+            operating_root,
+            canonical_operating_root.as_deref(),
+        );
+    }
+
+    let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
+    let was_dataless = primary_locality
+        .as_ref()
+        .is_some_and(|loc| loc.is_dataless || !loc.pre_existing_local);
+
+    let norm_cat: AssetCategory = resolution
+        .normalized_category
+        .parse()
+        .unwrap_or(AssetCategory::NoSubjectDetected);
+    decision.classification = if resolution.target_slug.is_empty() {
+        Classification::top_level(norm_cat)
+    } else {
+        Classification::granular(norm_cat, &resolution.target_slug)
+    };
+    decision.routing_tier = resolution.routing_tier;
+    decision.final_confidence = 1.0;
+    decision.is_user_override = true;
+    decision.review_state = ReviewState::HumanCorrected;
+
+    db.update_bundle_override_with_category(
+        &bundle.bundle_id,
+        &resolution.normalized_category,
+        &resolution.target_slug,
+        resolution.routing_tier,
+        1.0,
+        ReviewState::HumanCorrected,
+    )?;
+
+    let ctx = RelocateContext {
+        target_dir: &target_dir,
+        normalized_category: &resolution.normalized_category,
+        operating_root,
+        canonical_root: canonical_operating_root.as_deref(),
+        db,
+        storage_backend: storage_backend.as_ref(),
+        was_dataless,
+    };
+
+    match mode {
+        OrganizationMode::HierarchicalHardlinkHierarchy => {
+            if operating_root.exists() {
+                relocate_bundle_hardlinks(&bundle, &decision, &ctx, old_dirs_to_prune)?;
+                if decision.routing_tier == RoutingTier::NoBirdDetected {
+                    let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
+                    if !legacy_symlink.exists() && fs::symlink_metadata(&legacy_symlink).is_err() {
+                        let _ = std::os::unix::fs::symlink(
+                            RoutingTier::DIR_NO_SUBJECT_DETECTED,
+                            &legacy_symlink,
+                        );
+                    }
+                }
+            }
+        }
+        OrganizationMode::InPlace => {}
+        OrganizationMode::InPlaceRename => {
+            execute_bundle_inplace_rename(&bundle, &resolution.target_slug, &ctx)?;
+        }
+    }
+
+    Ok((decision, bundle))
+}
+
+pub(crate) fn apply_single_bundle_validation(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    input_root: Option<&Path>,
+    mut decision: BundleDecision,
+    bundle: AssetBundle,
+    old_dirs_to_prune: &mut HashSet<PathBuf>,
+) -> Result<(BundleDecision, AssetBundle)> {
     let storage_root = input_root.unwrap_or(operating_root);
     let storage_backend = detect_storage_backend(storage_root);
     let canonical_operating_root = fs::canonicalize(operating_root).ok();
 
-    for (mut decision, mut bundle) in bundles_to_update {
-        if mode == OrganizationMode::HierarchicalHardlinkHierarchy {
-            if let Some(inp) = input_root {
-                crate::organizer::rebase_bundle_to_operating_root(
-                    &mut bundle,
-                    inp,
-                    canonical_input_root.as_deref(),
+    let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
+    let was_dataless = primary_locality
+        .as_ref()
+        .is_some_and(|loc| loc.is_dataless || !loc.pre_existing_local);
+
+    let new_tier = match decision.routing_tier {
+        RoutingTier::NeedsReview => RoutingTier::ConfirmedSpecies,
+        other => other,
+    };
+    decision.routing_tier = new_tier;
+    decision.review_state = ReviewState::HumanValidated;
+    decision.is_user_override = true;
+    decision.final_confidence = 1.0;
+
+    let normalized_category = decision.category().to_string();
+    let target_slug = decision.assigned_species_slug().to_string();
+
+    // Perform filesystem operations BEFORE updating SQLite so read-only target dirs leave DB untouched.
+    match mode {
+        OrganizationMode::HierarchicalHardlinkHierarchy => {
+            if operating_root.exists() {
+                let target_dir = build_output_destination_path(
+                    operating_root,
+                    &normalized_category,
+                    &target_slug,
+                    new_tier,
                 );
-            }
-        } else {
-            crate::organizer::rebase_bundle_to_operating_root(
-                &mut bundle,
-                operating_root,
-                canonical_operating_root.as_deref(),
-            );
-        }
-
-        // Inspect locality prior to movement/rename so dataless stubs can be evicted post-rename
-        let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
-        let was_dataless = primary_locality
-            .as_ref()
-            .is_some_and(|loc| loc.is_dataless || !loc.pre_existing_local);
-
-        let norm_cat: AssetCategory = normalized_category
-            .parse()
-            .unwrap_or(AssetCategory::NoSubjectDetected);
-        decision.classification = if target_slug.is_empty() {
-            Classification::top_level(norm_cat)
-        } else {
-            Classification::granular(norm_cat, &target_slug)
-        };
-        decision.routing_tier = routing_tier;
-        decision.final_confidence = 1.0;
-        decision.is_user_override = true;
-        decision.review_state = ReviewState::HumanCorrected;
-
-        db.update_bundle_override_with_category(
-            &bundle.bundle_id,
-            &normalized_category,
-            &target_slug,
-            routing_tier,
-            1.0,
-            ReviewState::HumanCorrected,
-        )?;
-
-        let ctx = RelocateContext {
-            target_dir: &target_dir,
-            normalized_category: &normalized_category,
-            operating_root,
-            canonical_root: canonical_operating_root.as_deref(),
-            db,
-            storage_backend: storage_backend.as_ref(),
-            was_dataless,
-        };
-
-        match mode {
-            OrganizationMode::HierarchicalHardlinkHierarchy => {
-                if operating_root.exists() {
-                    relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
-                    if decision.routing_tier == RoutingTier::NoBirdDetected {
-                        let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
-                        if !legacy_symlink.exists()
-                            && fs::symlink_metadata(&legacy_symlink).is_err()
-                        {
-                            let _ = std::os::unix::fs::symlink(
-                                RoutingTier::DIR_NO_SUBJECT_DETECTED,
-                                &legacy_symlink,
-                            );
-                        }
+                fs::create_dir_all(&target_dir).with_context(|| {
+                    format!(
+                        "Failed to create target directory: {}",
+                        target_dir.display()
+                    )
+                })?;
+                let ctx = RelocateContext {
+                    target_dir: &target_dir,
+                    normalized_category: &normalized_category,
+                    operating_root,
+                    canonical_root: canonical_operating_root.as_deref(),
+                    db,
+                    storage_backend: storage_backend.as_ref(),
+                    was_dataless,
+                };
+                relocate_bundle_hardlinks(&bundle, &decision, &ctx, old_dirs_to_prune)?;
+                if decision.routing_tier == RoutingTier::NoBirdDetected {
+                    let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
+                    if !legacy_symlink.exists() && fs::symlink_metadata(&legacy_symlink).is_err() {
+                        let _ = std::os::unix::fs::symlink(
+                            RoutingTier::DIR_NO_SUBJECT_DETECTED,
+                            &legacy_symlink,
+                        );
                     }
                 }
             }
-
-            OrganizationMode::InPlace => {
-                // Untouched files on disk: only SQLite records are updated with user override
-            }
-
-            OrganizationMode::InPlaceRename => {
+        }
+        OrganizationMode::InPlace => {}
+        OrganizationMode::InPlaceRename => {
+            if new_tier != RoutingTier::NoBirdDetected {
+                let ctx = RelocateContext {
+                    target_dir: operating_root,
+                    normalized_category: &normalized_category,
+                    operating_root,
+                    canonical_root: canonical_operating_root.as_deref(),
+                    db,
+                    storage_backend: storage_backend.as_ref(),
+                    was_dataless,
+                };
                 execute_bundle_inplace_rename(&bundle, &target_slug, &ctx)?;
             }
         }
-
-        results.push((decision, bundle));
     }
 
-    finalize_bundle_action(db, operating_root, mode, input_root, old_dirs_to_prune);
+    db.validate_bundle(&bundle.bundle_id, new_tier)?;
+    Ok((decision, bundle))
+}
 
-    Ok(results)
+/// Applies a direct manual classification correction for a single photo bundle or burst with an explicit category.
+///
+/// Delegates to [`crate::organizer::apply_bundle_correction_ext`] with catalog refresh enabled so
+/// CLI `avicull correct` automatically writes through parent rollups child-first.
+///
+/// # Errors
+/// Returns an error if the correction cannot be applied to the manifest or files cannot be renamed/relinked.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_bundle_correction_with_category(
+    db: &ManifestDb,
+    operating_root: &Path,
+    mode: OrganizationMode,
+    file_query: &str,
+    category: &str,
+    new_species: &str,
+    input_root: Option<&Path>,
+    propagate_burst: bool,
+) -> Result<Vec<(BundleDecision, AssetBundle)>> {
+    let outcome = crate::organizer::apply_bundle_correction_ext(
+        db,
+        operating_root,
+        mode,
+        file_query,
+        category,
+        new_species,
+        input_root,
+        crate::organizer::EditOptions {
+            no_prompt: false,
+            refresh_catalog: true,
+            propagate_burst,
+        },
+    )?;
+    Ok(outcome.updated)
 }
 
 /// Validates a bundle's existing AI classification as human-approved (`ReviewState::HumanValidated`)
 /// without changing its species or category, promoting `NeedsReview` to `ConfirmedSpecies`
 /// while preserving `NoBirdDetected`.
 ///
-/// # Arguments
-/// * `db` - Manifest database handle.
-/// * `operating_root` - Root directory for output or in-place operations.
-/// * `mode` - Active [`OrganizationMode`].
-/// * `file_query` - Unambiguous file path or stem query identifying the bundle.
-/// * `input_root` - Optional original input root for storage backend detection and catalog title.
-/// * `propagate_burst` - Whether to automatically propagate validation to all burst siblings.
-///
-/// # Returns
-/// A list of `(BundleDecision, AssetBundle)` pairs that were validated.
+/// Delegates to [`crate::organizer::apply_bundle_validation_ext`] with catalog refresh enabled so
+/// CLI `avicull correct --validate` automatically writes through parent rollups child-first.
 ///
 /// # Errors
 /// Returns an error if the query is empty/ambiguous, database updates fail, or filesystem
@@ -920,102 +983,19 @@ pub fn apply_bundle_validation(
     input_root: Option<&Path>,
     propagate_burst: bool,
 ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
-    let default_root = PathBuf::from(".");
-    let operating_root = if operating_root.as_os_str().is_empty() {
-        &default_root
-    } else {
-        operating_root
-    };
-    let bundles_to_update =
-        resolve_target_bundles_for_action(db, file_query, propagate_burst, "Validate")?;
-
-    let mut results = Vec::with_capacity(bundles_to_update.len());
-    let mut old_dirs_to_prune = std::collections::HashSet::new();
-
-    let storage_root = input_root.unwrap_or(operating_root);
-    let storage_backend = detect_storage_backend(storage_root);
-    let canonical_operating_root = fs::canonicalize(operating_root).ok();
-
-    for (mut decision, bundle) in bundles_to_update {
-        let primary_locality = storage_backend.inspect_locality(&bundle.primary_image).ok();
-        let was_dataless = primary_locality
-            .as_ref()
-            .is_some_and(|loc| loc.is_dataless || !loc.pre_existing_local);
-
-        let new_tier = match decision.routing_tier {
-            RoutingTier::NeedsReview => RoutingTier::ConfirmedSpecies,
-            other => other,
-        };
-        decision.routing_tier = new_tier;
-        decision.review_state = ReviewState::HumanValidated;
-        decision.is_user_override = true;
-        decision.final_confidence = 1.0;
-
-        let normalized_category = decision.category().to_string();
-        let target_slug = decision.assigned_species_slug().to_string();
-
-        match mode {
-            OrganizationMode::HierarchicalHardlinkHierarchy => {
-                if operating_root.exists() {
-                    let target_dir = build_output_destination_path(
-                        operating_root,
-                        &normalized_category,
-                        &target_slug,
-                        new_tier,
-                    );
-                    fs::create_dir_all(&target_dir).with_context(|| {
-                        format!(
-                            "Failed to create target directory: {}",
-                            target_dir.display()
-                        )
-                    })?;
-                    let ctx = RelocateContext {
-                        target_dir: &target_dir,
-                        normalized_category: &normalized_category,
-                        operating_root,
-                        canonical_root: canonical_operating_root.as_deref(),
-                        db,
-                        storage_backend: storage_backend.as_ref(),
-                        was_dataless,
-                    };
-                    relocate_bundle_hardlinks(&bundle, &decision, &ctx, &mut old_dirs_to_prune)?;
-                    if decision.routing_tier == RoutingTier::NoBirdDetected {
-                        let legacy_symlink = operating_root.join(RoutingTier::DIR_NO_BIRD_DETECTED);
-                        if !legacy_symlink.exists()
-                            && fs::symlink_metadata(&legacy_symlink).is_err()
-                        {
-                            let _ = std::os::unix::fs::symlink(
-                                RoutingTier::DIR_NO_SUBJECT_DETECTED,
-                                &legacy_symlink,
-                            );
-                        }
-                    }
-                }
-            }
-            OrganizationMode::InPlace => {}
-            OrganizationMode::InPlaceRename => {
-                if new_tier != RoutingTier::NoBirdDetected {
-                    let ctx = RelocateContext {
-                        target_dir: operating_root,
-                        normalized_category: &normalized_category,
-                        operating_root,
-                        canonical_root: canonical_operating_root.as_deref(),
-                        db,
-                        storage_backend: storage_backend.as_ref(),
-                        was_dataless,
-                    };
-                    execute_bundle_inplace_rename(&bundle, &target_slug, &ctx)?;
-                }
-            }
-        }
-
-        db.validate_bundle(&bundle.bundle_id, new_tier)?;
-        results.push((decision, bundle));
-    }
-
-    finalize_bundle_action(db, operating_root, mode, input_root, old_dirs_to_prune);
-
-    Ok(results)
+    let outcome = crate::organizer::apply_bundle_validation_ext(
+        db,
+        operating_root,
+        mode,
+        file_query,
+        input_root,
+        crate::organizer::EditOptions {
+            no_prompt: false,
+            refresh_catalog: true,
+            propagate_burst,
+        },
+    )?;
+    Ok(outcome.updated)
 }
 
 #[cfg(test)]

@@ -723,3 +723,238 @@ pub(super) fn resolve_or_extract_preview(
     // 5. Fallback relative path (or string representation) for onerror browser fallback
     to_relative_string(active_primary, output_root)
 }
+
+/// Result of safely loading displayable preview image bytes for a [`super::service::CatalogRow`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreviewBytesResult {
+    /// Decodable image bytes loaded from a local preview cache, companion image, or RAW embedded JPEG.
+    Bytes {
+        /// Raw encoded image bytes.
+        data: Vec<u8>,
+        /// MIME type matching `data` (e.g. `"image/webp"`, `"image/jpeg"`, `"image/png"`).
+        mime: &'static str,
+        /// Identifier describing which fallback tier produced `data`.
+        source_label: &'static str,
+    },
+    /// No local cached preview was readable and at least one source candidate is cloud-evicted (`SF_DATALESS`).
+    CloudEvicted,
+    /// No readable preview or local image source was found.
+    Missing,
+}
+
+fn mime_for_image_format(format: image::ImageFormat) -> &'static str {
+    match format {
+        image::ImageFormat::WebP => "image/webp",
+        image::ImageFormat::Jpeg => "image/jpeg",
+        image::ImageFormat::Png => "image/png",
+        image::ImageFormat::Tiff => "image/tiff",
+        _ => "application/octet-stream",
+    }
+}
+
+fn validate_encoded_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    reader.decode().ok()?;
+    Some(mime_for_image_format(format))
+}
+
+fn try_read_validated_image(
+    path: &Path,
+    source_label: &'static str,
+    seen_evicted: &mut bool,
+) -> Option<PreviewBytesResult> {
+    // Check Darwin SF_DATALESS before any open() call to avoid FileProvider hydration faults.
+    if crate::types::is_dataless_file(path) {
+        *seen_evicted = true;
+        return None;
+    }
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let mime = validate_encoded_image(&bytes)?;
+    Some(PreviewBytesResult::Bytes {
+        data: bytes,
+        mime,
+        source_label,
+    })
+}
+
+fn is_web_renderable_path(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        matches!(
+            e.to_ascii_lowercase().as_str(),
+            "jpg" | "jpeg" | "png" | "webp"
+        )
+    })
+}
+
+fn is_safe_single_component(name: &str) -> bool {
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(std::path::Component::Normal(_))) && comps.next().is_none()
+}
+
+fn sanitize_subdirectory(sub: &str) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for comp in Path::new(sub).components() {
+        match comp {
+            std::path::Component::Normal(part) => clean.push(part),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return None,
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn preview_cache_candidates(
+    output_root: &Path,
+    stem: &str,
+    subdirectory: Option<&str>,
+) -> Vec<(PathBuf, &'static str)> {
+    if !is_safe_single_component(stem) {
+        return Vec::new();
+    }
+
+    let mut candidates = Vec::with_capacity(8);
+    let webp_name = format!("{stem}.webp");
+    let jpg_name = format!("{stem}.jpg");
+
+    let root_unhidden = output_root.join(CATALOG_FILES_DIR).join("previews");
+    let root_legacy = output_root.join(LEGACY_CATALOG_FILES_DIR).join("previews");
+    candidates.push((root_unhidden.join(&webp_name), "preview_webp"));
+    candidates.push((root_legacy.join(&webp_name), "legacy_preview_webp"));
+    candidates.push((root_unhidden.join(&jpg_name), "preview_jpg"));
+    candidates.push((root_legacy.join(&jpg_name), "legacy_preview_jpg"));
+
+    if let Some(sub) = subdirectory.and_then(sanitize_subdirectory) {
+        let top_sub = sub
+            .components()
+            .next()
+            .map_or_else(|| sub.clone(), |c| PathBuf::from(c.as_os_str()));
+        let prefixes = if top_sub == sub {
+            vec![sub]
+        } else {
+            vec![sub, top_sub]
+        };
+        for prefix in prefixes {
+            let child_unhidden = output_root
+                .join(&prefix)
+                .join(CATALOG_FILES_DIR)
+                .join("previews");
+            let child_legacy = output_root
+                .join(&prefix)
+                .join(LEGACY_CATALOG_FILES_DIR)
+                .join("previews");
+            candidates.push((child_unhidden.join(&webp_name), "child_preview_webp"));
+            candidates.push((child_legacy.join(&webp_name), "child_legacy_preview_webp"));
+            candidates.push((child_unhidden.join(&jpg_name), "child_preview_jpg"));
+            candidates.push((child_legacy.join(&jpg_name), "child_legacy_preview_jpg"));
+        }
+    }
+
+    candidates
+}
+
+fn try_read_cached_preview(
+    row: &super::service::CatalogRow,
+    output_root: &Path,
+    seen_evicted: &mut bool,
+) -> Option<PreviewBytesResult> {
+    for (candidate, label) in
+        preview_cache_candidates(output_root, &row.original_stem, row.subdirectory.as_deref())
+    {
+        if let Some(res) = try_read_validated_image(&candidate, label, seen_evicted) {
+            return Some(res);
+        }
+    }
+    None
+}
+
+fn try_read_local_source_image(
+    row: &super::service::CatalogRow,
+    seen_evicted: &mut bool,
+) -> Option<PreviewBytesResult> {
+    // Try local companion image first (e.g. paired JPEG alongside RAW).
+    for companion in &row.companion_images {
+        if let Some(res) = try_read_validated_image(companion, "companion_image", seen_evicted) {
+            return Some(res);
+        }
+    }
+
+    if row.is_evicted {
+        *seen_evicted = true;
+        return None;
+    }
+
+    let active_primary = row.active_primary_path();
+    if crate::types::is_dataless_file(active_primary) {
+        *seen_evicted = true;
+        return None;
+    }
+
+    if is_web_renderable_path(active_primary) {
+        return try_read_validated_image(active_primary, "primary_image", seen_evicted);
+    }
+
+    // On-demand embedded JPEG preview extraction from local camera RAW files.
+    let meta = fs::metadata(active_primary).ok()?;
+    if !meta.is_file() || meta.len() == 0 {
+        return None;
+    }
+    let raw_bytes = fs::read(active_primary).ok()?;
+    let embedded = extract_embedded_jpeg_preview(&raw_bytes)?;
+    let mime = validate_encoded_image(&embedded)?;
+    Some(PreviewBytesResult::Bytes {
+        data: embedded,
+        mime,
+        source_label: "raw_embedded_preview",
+    })
+}
+
+/// Resolves displayable preview bytes for `row` without opening any `SF_DATALESS` file.
+///
+/// For standard previews (`high_res == false`), prioritizes:
+/// 1. `avicull_catalog_files/previews/{stem}.webp`
+/// 2. Legacy `.avicull/previews/{stem}.webp`, `.jpg`, and child-rollup equivalents
+/// 3. Local companion JPEG / web-renderable primary image
+/// 4. On-demand embedded JPEG extracted from a local camera RAW file
+///
+/// When `high_res == true`, checks local companion/source images before cached WebP previews.
+/// Corrupt or truncated preview files fall through gracefully without panicking.
+#[must_use]
+pub fn resolve_preview_bytes(
+    row: &super::service::CatalogRow,
+    output_root: &Path,
+    high_res: bool,
+) -> PreviewBytesResult {
+    let mut seen_evicted = row.is_evicted;
+
+    let result = if high_res {
+        try_read_local_source_image(row, &mut seen_evicted)
+            .or_else(|| try_read_cached_preview(row, output_root, &mut seen_evicted))
+    } else {
+        try_read_cached_preview(row, output_root, &mut seen_evicted)
+            .or_else(|| try_read_local_source_image(row, &mut seen_evicted))
+    };
+
+    if let Some(bytes) = result {
+        bytes
+    } else if seen_evicted {
+        PreviewBytesResult::CloudEvicted
+    } else {
+        PreviewBytesResult::Missing
+    }
+}

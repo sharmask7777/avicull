@@ -8,7 +8,7 @@
 //!   APFS inode, relative path, and portable `(trip_folder, original_stem)` keys, bypassing neural inference
 //!   on subsequent runs.
 
-use crate::types::{AssetBundle, AvicullError, BundleDecision};
+use crate::types::{AssetBundle, AvicullError, BundleDecision, OrganizationMode};
 use anyhow::Result;
 use rusqlite::Connection;
 use std::fs;
@@ -68,6 +68,25 @@ pub struct ChildSyncRecord {
     /// Content fingerprint from `child_state_fingerprint` at sync time.
     /// Retained under the legacy column/field name for schema and public-API compatibility.
     pub deep_mtime_secs: i64,
+}
+
+/// Summary metadata and row counts for a recorded run in `manifest.sqlite`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunSummary {
+    /// Unique run identifier.
+    pub run_id: String,
+    /// ISO 8601 start timestamp.
+    pub started_at: String,
+    /// Optional ISO 8601 completion timestamp.
+    pub completed_at: Option<String>,
+    /// Organization mode parsed from `config_json`, if present.
+    pub mode: Option<OrganizationMode>,
+    /// Whether the run was executed in dry-run mode.
+    pub dry_run: bool,
+    /// Number of rows in `bundles` referencing this `run_id`.
+    pub bundle_count: usize,
+    /// Number of rows in `hardlink_operations` referencing this `run_id`.
+    pub op_count: usize,
 }
 
 pub struct ManifestDb {
@@ -262,6 +281,23 @@ impl ManifestDb {
         let conn = self.lock_conn()?;
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         Ok(())
+    }
+
+    /// Returns the filesystem path of the primary (`main`) SQLite database file, if file-backed.
+    pub(crate) fn database_file_path(&self) -> Option<PathBuf> {
+        let conn = self.lock_conn().ok()?;
+        let mut stmt = conn.prepare("PRAGMA database_list;").ok()?;
+        let mut rows = stmt.query([]).ok()?;
+        while let Some(row) = rows.next().ok()? {
+            let name: String = row.get(1).ok()?;
+            if name == "main" {
+                let file: String = row.get(2).ok()?;
+                if !file.is_empty() {
+                    return Some(PathBuf::from(file));
+                }
+            }
+        }
+        None
     }
 
     /// Acquires a lock on the database connection, mapping mutex poison errors to [`AvicullError::DatabaseError`].

@@ -14,6 +14,7 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 | [`REVIEW.md`](REVIEW.md) | Code review severity definitions, evidence requirements, and explicit exclusions |
 | [`docs/README.md`](docs/README.md) | Index of designs, specs, plans, SDD ledgers, UI brainstorms, and [`docs/solutions/`](docs/solutions/) (check before debugging known issues) |
 | [`ci/lint/README.md`](ci/lint/README.md) | Normative reference for the compiler-grade lint suite (`avicull_lints/`): pinned nightly, public-API baseline, module graph, and snapshot refresh |
+| [`avicull_gui/README.md`](avicull_gui/README.md) | Pure-UI GPUI desktop app workspace (`avicull_gui/`): dependency/Clippy boundaries, shortcuts, and macOS bundling |
 | [`skills/avian-model-updater/SKILL.md`](skills/avian-model-updater/SKILL.md) | Workflow for upgrading neural backbones, detectors, taxonomies, and spatial priors |
 
 ## 2. Non-Negotiable Tripwires
@@ -24,6 +25,7 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
 - **Decoupled View & Performance Modes**: Keep `render-catalog` / `organize-all --view-only` pure SQLite->HTML with zero image I/O, honoring `DualThumbnailStrategy` (`CONCEPTS.md`), depth-8 directory-only NAS probes, incremental bundle caching, and `--reclassify-mode fast` as default.
 - **Human-Review & UI Z-Index Contracts**: Human-review checks in `src/organizer/` must use `BundleDecision::is_human_reviewed()` (enforced by the `is_user_reviewed_contract` dylint lint in `avicull_lints/avicull_hir/`). UI modal/overlay changes in `src/catalog/template/markup.rs` + `src/catalog/template/styles.css` must keep `.modal-backdrop` `z-index` above `.selection-bar` and `.inspector-drawer`, and regenerate static fixtures (`cargo run --example generate_fixture_catalog`) + snapshots before running `./scripts/verify.sh`.
 - **Compiler-Grade Lints Own `src/` Shape**: Each rule has exactly one owner — a `src/`-shape rule lives in a dylint lint under `avicull_lints/` (`avicull_hir`, `avicull_mir`, `avicull_ast`), a behavioural rule lives in a Rust test, and a Python/TypeScript rule lives in its own tooling. Do not re-add `str::contains` (or other source-text) guards in `tests/` for a rule a dylint owns; text-based guards remain only where no compiler-grade rule can express the invariant: `test_unsafe_code_allow_attribute_strictly_scoped`, `test_guardrail_catalog_command_builders_stay_modular_and_refresh_catalog`, `test_guardrail_source_code_view_rendering_never_imports_image_scanners`, and `test_types_module_does_not_use_clap` (an external-crate derive is invisible to a same-crate MIR rule). Do not delete those for being text-based. Run the lint for the crate you are touching, e.g. `cargo dylint --path avicull_lints/avicull_mir -- --lib --bins` (see [`ci/lint/README.md`](ci/lint/README.md)).
+- **Pure-UI GPUI Desktop Workspace (`avicull_gui/`)**: `avicull_gui/` is a separate Cargo workspace that must stay strictly pure-UI over the shared `avicull` library. Never add functional/archive/I/O crates (`rusqlite`, `walkdir`, `blake3`, `nom-exif`, `kamadak-exif`, `rayon`, `opendal`, `dav-server`, `webp`, `toml`, `clap`, `tokio`) or bypass disallowed filesystem/subprocess/SQLite APIs — enforced by `scripts/assert_gui_ui_only.py`, `avicull_gui/clippy.toml`, and the `avicull-gui` job in `.github/workflows/pr_checks.yml`. Parent-rollup edits write through child-first with rollback and undo across both CLI and GUI.
 - **Clean & Generic Code**: No hardcoded personal paths, trip names, or regional heuristics; no procedural AI meta-comments (`// Step 1: ...`).
 
 ## 3. Workflow & Verification Commands
@@ -41,6 +43,7 @@ Read the relevant source-of-truth document before designing, editing, or reviewi
   ```bash
   ./scripts/verify.sh          # 9-stage Rust, Python, cargo-deny, Playwright, and rustdoc gate (stage 3a: compiler-grade lints)
   ./.githooks/pre-push         # Full gate including llvm-cov thresholds (lines 84.1%, regions 78.6%, functions 79.8%) and real/mock binary E2E
+  python3 scripts/assert_gui_ui_only.py && (cd avicull_gui && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)  # `avicull-gui` CI job
   ```
 
 ## 4. Pre-Completion Review & Compounding
@@ -81,7 +84,7 @@ uv run python scripts/validate_archive_parity.py --input "$TRIP" --shadow-db "$T
 ```
 
 **Gotchas:**
-- `reclassify` resolves its manifest from `<output>/avicull_catalog_files/manifest.sqlite` in hierarchy mode; the `--db` flag on `reclassify` is silently dropped by the CLI today, so stage the copy as shown and always pass `--mode hierarchy --output`.
+- `reclassify` resolves its manifest via `resolve_reclassify_paths` (preserving explicit `--db` overrides, or defaulting to `<output>/avicull_catalog_files/manifest.sqlite` in hierarchy mode). Still stage a copied manifest as shown above so shadow runs never mutate the real archive.
 - Run from a cwd where the manifest's `primary_image` paths resolve (some fixtures store bare filenames). Otherwise the run aborts with `Failed to stat source file`.
 - **Hierarchy archives:** `reclassify` syncs disk state and unlinks files recorded in the copied manifest's `hardlink_operations` table (absolute `dest_path`s into the real archive). The recipe clears that table first; do not remove the `DELETE` unless the shadow runs inside a full archive copy on the same volume.
 - `fast` preserves human-reviewed decisions 1:1; only machine rows are regression candidates.

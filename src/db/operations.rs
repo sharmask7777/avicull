@@ -8,7 +8,18 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use super::{HardlinkOperation, ManifestDb};
+use super::{HardlinkOperation, ManifestDb, RunSummary};
+
+fn parse_mode_from_config_json(config_str: &str) -> Option<OrganizationMode> {
+    let val = serde_json::from_str::<serde_json::Value>(config_str).ok()?;
+    let mode_str = val.get("mode").and_then(|m| m.as_str())?;
+    match mode_str {
+        "in_place" | "in-place" => Some(OrganizationMode::InPlace),
+        "in_place_rename" | "in-place-rename" => Some(OrganizationMode::InPlaceRename),
+        "hierarchy" => Some(OrganizationMode::HierarchicalHardlinkHierarchy),
+        _ => None,
+    }
+}
 
 impl ManifestDb {
     ///
@@ -284,6 +295,54 @@ impl ManifestDb {
         Ok(ops)
     }
 
+    /// Queries all active (`linked` or `renamed`) operations grouped by `bundle_id`, ordered by `op_id ASC`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub(crate) fn get_all_active_operations_by_bundle(
+        &self,
+    ) -> Result<std::collections::HashMap<String, Vec<HardlinkOperation>>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT op_id, run_id, bundle_id, source_path, dest_path, source_inode, status, executed_at, operation_type
+             FROM hardlink_operations
+             WHERE status IN ('linked', 'renamed') AND bundle_id IS NOT NULL
+             ORDER BY op_id ASC",
+        )?;
+
+        let rows = stmt.query_map([], |row| {
+            let op_id: i64 = row.get(0)?;
+            let run_id: String = row.get(1)?;
+            let b_id: String = row.get(2)?;
+            let source_str: String = row.get(3)?;
+            let dest_str: String = row.get(4)?;
+            let source_inode: i64 = row.get(5)?;
+            let status: String = row.get(6)?;
+            let executed_at: Option<String> = row.get(7)?;
+            let operation_type: String = row.get(8).unwrap_or_else(|_| "hardlink".to_string());
+
+            Ok(HardlinkOperation {
+                op_id: Some(op_id),
+                run_id,
+                bundle_id: b_id,
+                source_path: PathBuf::from(source_str),
+                dest_path: PathBuf::from(dest_str),
+                source_inode: source_inode as u64,
+                status,
+                operation_type,
+                executed_at,
+            })
+        })?;
+
+        let mut map: std::collections::HashMap<String, Vec<HardlinkOperation>> =
+            std::collections::HashMap::new();
+        for r in rows {
+            let op = r?;
+            map.entry(op.bundle_id.clone()).or_default().push(op);
+        }
+        Ok(map)
+    }
+
     /// Updates the destination path and status for a hardlink operation by op_id.
     ///
     /// # Errors
@@ -308,19 +367,51 @@ impl ManifestDb {
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
             let config_str: String = row.get(0)?;
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&config_str) {
-                if let Some(mode_str) = val.get("mode").and_then(|m| m.as_str()) {
-                    if mode_str == "in_place" || mode_str == "in-place" {
-                        return Ok(Some(OrganizationMode::InPlace));
-                    } else if mode_str == "in_place_rename" || mode_str == "in-place-rename" {
-                        return Ok(Some(OrganizationMode::InPlaceRename));
-                    } else if mode_str == "hierarchy" {
-                        return Ok(Some(OrganizationMode::HierarchicalHardlinkHierarchy));
-                    }
-                }
-            }
+            return Ok(parse_mode_from_config_json(&config_str));
         }
         Ok(None)
+    }
+
+    /// Lists recorded runs ordered newest-first with bundle and operation counts.
+    ///
+    /// # Returns
+    /// A vector of [`RunSummary`] records ordered descending by `started_at`, then `run_id`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked or queried.
+    pub fn list_runs(&self) -> Result<Vec<RunSummary>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT r.run_id,
+                    r.started_at,
+                    r.completed_at,
+                    r.dry_run,
+                    r.config_json,
+                    (SELECT COUNT(*) FROM bundles b WHERE b.run_id = r.run_id),
+                    (SELECT COUNT(*) FROM hardlink_operations o WHERE o.run_id = r.run_id)
+             FROM runs r
+             ORDER BY r.started_at DESC, r.run_id DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let config_json: String = row.get(4)?;
+            let dry_run_val: i64 = row.get(3)?;
+            let bundle_count: i64 = row.get(5)?;
+            let op_count: i64 = row.get(6)?;
+            Ok(RunSummary {
+                run_id: row.get(0)?,
+                started_at: row.get(1)?,
+                completed_at: row.get(2)?,
+                mode: parse_mode_from_config_json(&config_json),
+                dry_run: dry_run_val != 0,
+                bundle_count: usize::try_from(bundle_count).unwrap_or(0),
+                op_count: usize::try_from(op_count).unwrap_or(0),
+            })
+        })?;
+        let mut runs = Vec::new();
+        for row in rows {
+            runs.push(row?);
+        }
+        Ok(runs)
     }
 
     /// Resolves the `bundle_id` for an in-place rename operation, creating a minimal

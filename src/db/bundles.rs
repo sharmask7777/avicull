@@ -227,43 +227,146 @@ impl ManifestDb {
         let review_state_str = review_state.as_str();
         conn.execute_batch("SAVEPOINT stmt_sp;")?;
         let tx = &*conn;
-        tx.execute(
-            "UPDATE bundles
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1,
-                 review_state = ?6
-             WHERE bundle_id = ?5",
-            params![
-                category,
-                new_species_slug,
-                tier_str,
-                final_conf,
-                bundle_id,
-                review_state_str
-            ],
+        let res = (|| -> Result<()> {
+            tx.execute(
+                "UPDATE bundles
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = 1,
+                     review_state = ?6
+                 WHERE bundle_id = ?5",
+                params![
+                    category,
+                    new_species_slug,
+                    tier_str,
+                    final_conf,
+                    bundle_id,
+                    review_state_str
+                ],
+            )?;
+            tx.execute(
+                "UPDATE bundle_decisions
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = 1,
+                     review_state = ?6
+                 WHERE bundle_id = ?5",
+                params![
+                    category,
+                    new_species_slug,
+                    tier_str,
+                    final_conf,
+                    bundle_id,
+                    review_state_str
+                ],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT stmt_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT stmt_sp;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Restores a bundle's persisted decision fields verbatim in `bundles` and `bundle_decisions`.
+    ///
+    /// # Arguments
+    /// * `bundle_id` - Identifier of the bundle being restored.
+    /// * `category` - Previous singular taxonomic or genre category string.
+    /// * `species_slug` - Previous assigned subject slug.
+    /// * `decision` - Previous [`BundleDecision`] snapshot to restore.
+    ///
+    /// # Errors
+    /// Returns an error if SQLite update statements fail.
+    pub fn restore_bundle_decision_state(
+        &self,
+        bundle_id: &str,
+        category: &str,
+        species_slug: &str,
+        decision: &BundleDecision,
+    ) -> Result<()> {
+        let conn = self.lock_conn()?;
+        let tier_str = super::routing_tier_to_db_str(decision.routing_tier);
+        let review_state_str = decision.review_state.as_str();
+        let is_override_val = i32::from(decision.has_user_override());
+        conn.execute_batch("SAVEPOINT stmt_sp;")?;
+        let tx = &*conn;
+        let res = (|| -> Result<()> {
+            tx.execute(
+                "UPDATE bundles
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = ?5,
+                     review_state = ?6
+                 WHERE bundle_id = ?7",
+                params![
+                    category,
+                    species_slug,
+                    tier_str,
+                    decision.final_confidence,
+                    is_override_val,
+                    review_state_str,
+                    bundle_id,
+                ],
+            )?;
+            tx.execute(
+                "UPDATE bundle_decisions
+                 SET category = ?1,
+                     assigned_species_slug = ?2,
+                     routing_tier = ?3,
+                     final_conf = ?4,
+                     is_user_override = ?5,
+                     review_state = ?6
+                 WHERE bundle_id = ?7",
+                params![
+                    category,
+                    species_slug,
+                    tier_str,
+                    decision.final_confidence,
+                    is_override_val,
+                    review_state_str,
+                    bundle_id,
+                ],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT stmt_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT stmt_sp;");
+                Err(e)
+            }
+        }
+    }
+
+    /// Updates the serialized `bundle_json` payload for an existing bundle row.
+    ///
+    /// # Errors
+    /// Returns an error if JSON serialization or SQLite execution fails.
+    pub fn update_bundle_json(&self, bundle_id: &str, bundle: &AssetBundle) -> Result<()> {
+        let bundle_json = serde_json::to_string(bundle)?;
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "UPDATE bundles SET bundle_json = ?1 WHERE bundle_id = ?2",
+            params![bundle_json, bundle_id],
         )?;
-        tx.execute(
-            "UPDATE bundle_decisions
-             SET category = ?1,
-                 assigned_species_slug = ?2,
-                 routing_tier = ?3,
-                 final_conf = ?4,
-                 is_user_override = 1,
-                 review_state = ?6
-             WHERE bundle_id = ?5",
-            params![
-                category,
-                new_species_slug,
-                tier_str,
-                final_conf,
-                bundle_id,
-                review_state_str
-            ],
-        )?;
-        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
         Ok(())
     }
 
@@ -276,26 +379,38 @@ impl ManifestDb {
         let tier_str = super::routing_tier_to_db_str(routing_tier);
         conn.execute_batch("SAVEPOINT stmt_sp;")?;
         let tx = &*conn;
-        tx.execute(
-            "UPDATE bundles
-             SET routing_tier = ?1,
-                 final_conf = 1.0,
-                 is_user_override = 1,
-                 review_state = 'human_validated'
-             WHERE bundle_id = ?2",
-            params![tier_str, bundle_id],
-        )?;
-        tx.execute(
-            "UPDATE bundle_decisions
-             SET routing_tier = ?1,
-                 final_conf = 1.0,
-                 is_user_override = 1,
-                 review_state = 'human_validated'
-             WHERE bundle_id = ?2",
-            params![tier_str, bundle_id],
-        )?;
-        conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
-        Ok(())
+        let res = (|| -> Result<()> {
+            tx.execute(
+                "UPDATE bundles
+                 SET routing_tier = ?1,
+                     final_conf = 1.0,
+                     is_user_override = 1,
+                     review_state = 'human_validated'
+                 WHERE bundle_id = ?2",
+                params![tier_str, bundle_id],
+            )?;
+            tx.execute(
+                "UPDATE bundle_decisions
+                 SET routing_tier = ?1,
+                     final_conf = 1.0,
+                     is_user_override = 1,
+                     review_state = 'human_validated'
+                 WHERE bundle_id = ?2",
+                params![tier_str, bundle_id],
+            )?;
+            Ok(())
+        })();
+        match res {
+            Ok(()) => {
+                conn.execute_batch("RELEASE SAVEPOINT stmt_sp;")?;
+                Ok(())
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT stmt_sp;");
+                let _ = conn.execute_batch("RELEASE SAVEPOINT stmt_sp;");
+                Err(e)
+            }
+        }
     }
 
     /// Cleanses a bundle's classification when a botanical or bogus fallback is purged, resetting `is_user_override = 0`.
@@ -484,11 +599,49 @@ impl ManifestDb {
         Ok(list)
     }
 
-    /// Looks up the bundle ID for a given file inode from recorded hardlink operations.
+    /// Looks up all stored bundle decisions and metadata, omitting the `visual_embedding` BLOB column.
     ///
     /// # Errors
-    /// Returns an error if the SQLite manifest cannot be locked, queried, or written.
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or deserialized.
     pub fn get_all_bundles(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
+        self.get_all_bundles_lightweight(run_id)
+    }
+
+    /// Looks up a single `(BundleDecision, AssetBundle)` by exact `bundle_id`.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or deserialized.
+    pub fn get_bundle_by_id(
+        &self,
+        bundle_id: &str,
+    ) -> Result<Option<(BundleDecision, AssetBundle)>> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT bundle_id, burst_id, detection_conf, bbox_json, assigned_species_slug, frame_conf, final_conf, routing_tier, top5_predictions_json, bundle_json, is_user_override, relative_path, category, review_state
+             FROM bundles WHERE bundle_id = ?1 LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map(params![bundle_id], map_bundle_row)?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Reads all stored `(BundleDecision, AssetBundle)` rows while explicitly omitting the
+    /// `visual_embedding` BLOB column from the SQL `SELECT`.
+    ///
+    /// # Arguments
+    /// * `run_id` - Optional run identifier filter; `None` returns bundles across all runs.
+    ///
+    /// # Returns
+    /// A vector of `(BundleDecision, AssetBundle)` pairs.
+    ///
+    /// # Errors
+    /// Returns an error if the SQLite manifest cannot be locked, queried, or deserialized.
+    pub fn get_all_bundles_lightweight(
         &self,
         run_id: Option<&str>,
     ) -> Result<Vec<(BundleDecision, AssetBundle)>> {
@@ -502,77 +655,14 @@ impl ManifestDb {
         };
 
         let mut stmt = conn.prepare(query)?;
-        let row_mapper = |row: &rusqlite::Row| {
-            let bundle_id: String = row.get(0)?;
-            let burst_id: Option<String> = row.get(1)?;
-            let detection_confidence: f32 = row.get(2)?;
-            let bbox_json: String = row.get(3)?;
-            let assigned_species_slug: String = row.get(4)?;
-            let frame_confidence: f32 = row.get(5)?;
-            let final_confidence: f32 = row.get(6)?;
-            let routing_tier_str: String = row.get(7)?;
-            let top5_json: String = row.get(8)?;
-            let bundle_json: String = row.get(9)?;
-            let is_user_override_val: i64 = row.get(10).unwrap_or(0);
-            let relative_path_str: Option<String> = row.get(11).unwrap_or(None);
-            let category_str: Option<String> = row.get(12).unwrap_or(None);
-            let review_state_str: Option<String> = row.get(13).unwrap_or(None);
-
-            let bbox_xyxy_norm: Option<[f32; 4]> = serde_json::from_str(&bbox_json).ok();
-            let top_predictions: Vec<SpeciesPrediction> =
-                serde_json::from_str(&top5_json).unwrap_or_default();
-            let mut asset_bundle: AssetBundle =
-                serde_json::from_str(&bundle_json).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        0,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-
-            if asset_bundle.relative_path.is_none() && relative_path_str.is_some() {
-                asset_bundle.relative_path = relative_path_str.map(PathBuf::from);
-            }
-
-            let routing_tier = match routing_tier_str.as_str() {
-                "ConfirmedSpecies" => RoutingTier::ConfirmedSpecies,
-                "NeedsReview" => RoutingTier::NeedsReview,
-                _ => RoutingTier::NoBirdDetected,
-            };
-
-            let category = category_str
-                .and_then(|s| s.parse().ok())
-                .unwrap_or_else(|| AssetCategory::from_slug(&assigned_species_slug));
-            let classification = Classification::from_db_fields(category, &assigned_species_slug);
-
-            let decision = BundleDecision {
-                bundle_id,
-                burst_id,
-                detection_confidence,
-                bbox_xyxy_norm,
-                top_predictions,
-                frame_confidence,
-                final_confidence,
-                classification,
-                routing_tier,
-                is_user_override: is_user_override_val != 0,
-                review_state: resolve_review_state(
-                    review_state_str.as_deref(),
-                    is_user_override_val != 0,
-                ),
-            };
-
-            Ok((decision, asset_bundle))
-        };
-
         let mut results = Vec::new();
         if let Some(id) = run_id {
-            let rows = stmt.query_map(params![id], row_mapper)?;
+            let rows = stmt.query_map(params![id], map_bundle_row)?;
             for r in rows {
                 results.push(r?);
             }
         } else {
-            let rows = stmt.query_map([], row_mapper)?;
+            let rows = stmt.query_map([], map_bundle_row)?;
             for r in rows {
                 results.push(r?);
             }
@@ -631,4 +721,59 @@ impl ManifestDb {
             by_portable_key,
         })
     }
+}
+
+fn map_bundle_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(BundleDecision, AssetBundle)> {
+    let bundle_id: String = row.get(0)?;
+    let burst_id: Option<String> = row.get(1)?;
+    let detection_confidence: f32 = row.get(2)?;
+    let bbox_json: String = row.get(3)?;
+    let assigned_species_slug: String = row.get(4)?;
+    let frame_confidence: f32 = row.get(5)?;
+    let final_confidence: f32 = row.get(6)?;
+    let routing_tier_str: String = row.get(7)?;
+    let top5_json: String = row.get(8)?;
+    let bundle_json: String = row.get(9)?;
+    let is_user_override_val: i64 = row.get(10).unwrap_or(0);
+    let relative_path_str: Option<String> = row.get(11).unwrap_or(None);
+    let category_str: Option<String> = row.get(12).unwrap_or(None);
+    let review_state_str: Option<String> = row.get(13).unwrap_or(None);
+
+    let bbox_xyxy_norm: Option<[f32; 4]> = serde_json::from_str(&bbox_json).ok();
+    let top_predictions: Vec<SpeciesPrediction> =
+        serde_json::from_str(&top5_json).unwrap_or_default();
+    let mut asset_bundle: AssetBundle = serde_json::from_str(&bundle_json).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+
+    if asset_bundle.relative_path.is_none() && relative_path_str.is_some() {
+        asset_bundle.relative_path = relative_path_str.map(PathBuf::from);
+    }
+
+    let routing_tier = match routing_tier_str.as_str() {
+        "ConfirmedSpecies" => RoutingTier::ConfirmedSpecies,
+        "NeedsReview" => RoutingTier::NeedsReview,
+        _ => RoutingTier::NoBirdDetected,
+    };
+
+    let category = category_str
+        .and_then(|s| s.parse().ok())
+        .unwrap_or_else(|| AssetCategory::from_slug(&assigned_species_slug));
+    let classification = Classification::from_db_fields(category, &assigned_species_slug);
+
+    let decision = BundleDecision {
+        bundle_id,
+        burst_id,
+        detection_confidence,
+        bbox_xyxy_norm,
+        top_predictions,
+        frame_confidence,
+        final_confidence,
+        classification,
+        routing_tier,
+        is_user_override: is_user_override_val != 0,
+        review_state: resolve_review_state(review_state_str.as_deref(), is_user_override_val != 0),
+    };
+
+    Ok((decision, asset_bundle))
 }

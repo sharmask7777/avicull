@@ -201,9 +201,37 @@ avicull help [topic]                              # Built-in manual (organize, i
 
 ---
 
+## Desktop App (`Avicull.app` / `avicull_gui`)
+
+Alongside the CLI and offline `catalog.html`, `avicull` includes a native macOS desktop app built with **GPUI** (`avicull_gui/`). It acts as a **pure-UI shell** over the shared `avicull` Rust library — all SQLite, filesystem, EXIF, ML, and CLI workflows execute in the core crate (`avicull_gui` cannot depend on `rusqlite`, `walkdir`, `tokio`, etc., enforced by `scripts/assert_gui_ui_only.py` and `avicull_gui/clippy.toml`).
+
+### Key Capabilities
+- **Hybrid A+C Layout**: Collapsible left sidebar (Archive views + all 14 active descriptor-driven CLI action sheets), virtualized photo grid, right-hand curation inspector with AI candidate chips and fuzzy eBird autocomplete, full-screen Loupe overlay, `⌘K` command palette, searchable Help Guide, Light/Dark themes, and status/progress bar with cancellation.
+- **Instant Implicit Curation**: Edits, validations, and location overrides write directly to `manifest.sqlite` (and propagate child-first to parent rollups with rollback and undo) while keeping `catalog.html` synchronized on a debounced background flush — working seamlessly alongside `catalog.html` rather than replacing it.
+- **Secondary Views**: **Species Tally** (filter/jump), **Review Diff** (non-mutating reclassify preview before Apply), **Locations** (single & bulk overrides), and **Evicted Files** (macOS FileProvider hydration with progress and cancel).
+- **Rapid Curation Shortcuts**: `J`/`K` or arrow keys to navigate, `Space`/`Enter` for Loupe, `V` to validate, `1`/`2`/`3` to apply top AI candidates, `C` to focus species correction, `B` to toggle burst propagation, `L` for Locations, `I` to toggle inspector, `⌘A` to select all, `⌘Z` to undo, `⌘K` for command palette, `⌘B` / `⌘\` to toggle sidebar, and `Escape` to dismiss overlays.
+
+### Scope Notes
+- **`mount` / `unmount` deferred (`#115`)**: Network mount commands remain unavailable in the desktop UI in v1 and link to issue `#115`.
+- **`update` is check-only (`#116`)**: The desktop **Update Check** sheet always passes `--check` and never self-replaces the running binary.
+
+### Build, Run & Bundle
+```bash
+# Run directly from the standalone pure-UI workspace
+(cd avicull_gui && cargo run --release)
+
+# Package a macOS app bundle at target/Avicull.app
+./scripts/bundle_gui_app.sh
+open target/Avicull.app
+```
+See [avicull_gui/README.md](avicull_gui/README.md) for architecture boundaries, static guardrails, and contributor setup.
+
+---
+
 ## Contributing & Documentation
 
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Developer setup, TDD workflow, verification gates, CI checks, and release process
+- **[avicull_gui/README.md](avicull_gui/README.md)** — Pure-UI GPUI desktop app workspace guide, shortcuts, and bundling
 - **[CONCEPTS.md](CONCEPTS.md)** — Shared domain vocabulary and architectural concepts
 - **[AGENTS.md](AGENTS.md)** — Concise operational guide for AI coding agents
 - **[docs/README.md](docs/README.md)** — Index of designs, specs, plans, and engineering solutions
