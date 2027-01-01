@@ -1341,7 +1341,7 @@ pub const avicull::cli_descriptors::DEFERRED_SUBCOMMANDS: &[(&str, &str)]
 pub fn avicull::cli_descriptors::all_command_descriptors() -> alloc::vec::Vec<avicull::cli_descriptors::CommandDescriptor>
 pub fn avicull::cli_descriptors::format_cli_preview(avicull::cli_descriptors::CommandId, &alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> alloc::string::String
 pub mod avicull::cli_runtime
-pub struct avicull::cli_runtime::LocationOutcome
+#[non_exhaustive] pub struct avicull::cli_runtime::LocationOutcome
 pub avicull::cli_runtime::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
 pub avicull::cli_runtime::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
 pub avicull::cli_runtime::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
@@ -1370,6 +1370,7 @@ pub fn avicull::cli_runtime::render_models_status(&std::path::Path) -> alloc::st
 pub fn avicull::cli_runtime::render_report(&[(avicull::BundleDecision, avicull::AssetBundle)], &str) -> anyhow::Result<alloc::string::String>
 pub fn avicull::cli_runtime::resolve_location_override(&str) -> anyhow::Result<avicull::ResolvedLocation>
 pub fn avicull::cli_runtime::resolve_reclassify_paths(&avicull::ReclassifyArgs) -> (std::path::PathBuf, core::option::Option<std::path::PathBuf>)
+pub fn avicull::cli_runtime::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn avicull::cli_runtime::run_command(avicull::Commands) -> anyhow::Result<()>
 pub fn avicull::cli_runtime::run_command_with_progress(avicull::Commands, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
 pub mod avicull::cloud
@@ -2482,7 +2483,7 @@ impl core::clone::Clone for avicull::EditOutcome
 pub fn avicull::EditOutcome::clone(&self) -> Self
 impl core::fmt::Debug for avicull::EditOutcome
 pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct avicull::organizer::rollup_sync::LocationOutcome
+#[non_exhaustive] pub struct avicull::organizer::rollup_sync::LocationOutcome
 pub avicull::organizer::rollup_sync::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
 pub avicull::organizer::rollup_sync::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
 pub avicull::organizer::rollup_sync::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
@@ -2507,6 +2508,7 @@ pub fn avicull::organizer::rollup_sync::apply_bundle_correction_ext(&avicull::Ma
 pub fn avicull::organizer::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::organizer::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::organizer::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::rollup_sync::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub mod avicull::organizer::taxonomy_search
 pub struct avicull::organizer::taxonomy_search::TaxonomyIndex
 impl avicull::taxonomy_search::TaxonomyIndex
@@ -2606,7 +2608,7 @@ pub struct avicull::organizer::LegacyCatalog
 pub avicull::organizer::LegacyCatalog::items: alloc::vec::Vec<avicull::CatalogItem>
 pub avicull::organizer::LegacyCatalog::mode: avicull::OrganizationMode
 pub avicull::organizer::LegacyCatalog::trip_name: alloc::string::String
-pub struct avicull::organizer::LocationOutcome
+#[non_exhaustive] pub struct avicull::organizer::LocationOutcome
 pub avicull::organizer::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
 pub avicull::organizer::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
 pub avicull::organizer::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
@@ -2757,6 +2759,7 @@ pub fn avicull::organizer::resolve_category_for_decision(&avicull::BundleDecisio
 pub fn avicull::organizer::resolve_preview_path(&avicull::AssetBundle, &std::path::Path) -> std::path::PathBuf
 pub fn avicull::organizer::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::organizer::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn avicull::organizer::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
@@ -3072,7 +3075,7 @@ impl core::clone::Clone for avicull::EditOutcome
 pub fn avicull::EditOutcome::clone(&self) -> Self
 impl core::fmt::Debug for avicull::EditOutcome
 pub fn avicull::EditOutcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct avicull::rollup_sync::LocationOutcome
+#[non_exhaustive] pub struct avicull::rollup_sync::LocationOutcome
 pub avicull::rollup_sync::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
 pub avicull::rollup_sync::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
 pub avicull::rollup_sync::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
@@ -3097,6 +3100,7 @@ pub fn avicull::rollup_sync::apply_bundle_correction_ext(&avicull::ManifestDb, &
 pub fn avicull::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::rollup_sync::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub mod avicull::scanner
 pub mod avicull::scanner::probe
 pub enum avicull::scanner::probe::ChangeReason
@@ -5119,7 +5123,7 @@ impl core::clone::Clone for avicull::LocationArgs
 pub fn avicull::LocationArgs::clone(&self) -> Self
 impl core::fmt::Debug for avicull::LocationArgs
 pub fn avicull::LocationArgs::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct avicull::LocationOutcome
+#[non_exhaustive] pub struct avicull::LocationOutcome
 pub avicull::LocationOutcome::catalog_path: core::option::Option<std::path::PathBuf>
 pub avicull::LocationOutcome::dirty_catalog_roots: alloc::vec::Vec<std::path::PathBuf>
 pub avicull::LocationOutcome::location_undo: core::option::Option<avicull::LocationUndoEntry>
@@ -6145,6 +6149,7 @@ pub fn avicull::resolve_trip_locations<R: alloc::io::buf_read::BufRead, W: core:
 pub fn avicull::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::retry_io_twice<T, F>(F) -> core::io::error::Result<T> where F: core::ops::function::FnMut() -> core::io::error::Result<T>
 pub fn avicull::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
 pub fn avicull::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
 pub fn avicull::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>

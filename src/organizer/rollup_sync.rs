@@ -143,6 +143,7 @@ pub struct LocationUndoEntry {
 /// Outcome of [`apply_location_ext`]: confirmation summary, optional written catalog path,
 /// dirty catalog roots, and undo snapshot.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct LocationOutcome {
     /// User-facing confirmation naming the subject, resolved place, and region.
     pub summary: String,
@@ -1075,6 +1076,164 @@ fn restore_directory_location(
     }
 }
 
+fn location_undo_entry_label(entry: &LocationUndoEntry) -> String {
+    if let Some(bundle_id) = &entry.bundle_id {
+        return format!("bundle '{bundle_id}'");
+    }
+    if let Some(directory_key) = &entry.directory_key {
+        return format!("directory '{directory_key}'");
+    }
+    if let Some(child_directory_key) = &entry.child_directory_key {
+        return format!("child directory '{child_directory_key}'");
+    }
+    "unknown target".to_string()
+}
+
+fn restore_location_override_in_manifest(
+    db: &ManifestDb,
+    bundle_id: Option<&str>,
+    directory_key: Option<&str>,
+    previous: Option<&ResolvedLocation>,
+    manifest_label: &str,
+) -> Result<()> {
+    match (bundle_id, directory_key) {
+        (Some(bundle_id), None) => restore_bundle_location(db, bundle_id, previous)
+            .with_context(|| {
+                format!(
+                    "Failed to restore location for bundle '{bundle_id}' in {manifest_label}"
+                )
+            }),
+        (None, Some(directory_key)) => restore_directory_location(db, directory_key, previous)
+            .with_context(|| {
+                format!(
+                    "Failed to restore location for directory '{directory_key}' in {manifest_label}"
+                )
+            }),
+        (Some(bundle_id), Some(directory_key)) => Err(anyhow!(
+            "Ambiguous location undo target for {manifest_label}: bundle '{bundle_id}' and directory '{directory_key}' are both set"
+        )),
+        (None, None) => Err(anyhow!(
+            "Location undo target for {manifest_label} has neither bundle_id nor directory key"
+        )),
+    }
+}
+
+fn open_manifest_for_location_undo(path: &Path, manifest_label: &str) -> Result<ManifestDb> {
+    if !path.exists() {
+        return Err(anyhow!(
+            "Failed to open {manifest_label}: manifest does not exist"
+        ));
+    }
+    ManifestDb::open(path).with_context(|| format!("Failed to open {manifest_label}"))
+}
+
+fn revert_single_location_entry(
+    entry: &LocationUndoEntry,
+    dirty_roots: &mut Vec<PathBuf>,
+) -> Result<()> {
+    let mut errors = Vec::new();
+    if let Some(child_path) = &entry.child_manifest_path {
+        let child_label = format!("child manifest '{}'", child_path.display());
+        match open_manifest_for_location_undo(child_path, &child_label) {
+            Ok(child_db) => {
+                match restore_location_override_in_manifest(
+                    &child_db,
+                    entry.bundle_id.as_deref(),
+                    entry.child_directory_key.as_deref(),
+                    entry.previous_location.as_ref(),
+                    &child_label,
+                ) {
+                    Ok(()) => push_unique_root(dirty_roots, resolve_operating_root(child_path)),
+                    Err(err) => errors.push(format!("{err:#}")),
+                }
+            }
+            Err(err) => errors.push(format!("{err:#}")),
+        }
+        if let Some(parent_path) = &entry.parent_manifest_path {
+            let parent_label = format!("parent manifest '{}'", parent_path.display());
+            match open_manifest_for_location_undo(parent_path, &parent_label) {
+                Ok(parent_db) => {
+                    match restore_location_override_in_manifest(
+                        &parent_db,
+                        entry.bundle_id.as_deref(),
+                        entry.directory_key.as_deref(),
+                        entry.parent_previous_location.as_ref(),
+                        &parent_label,
+                    ) {
+                        Ok(()) => {
+                            push_unique_root(dirty_roots, resolve_operating_root(parent_path));
+                        }
+                        Err(err) => errors.push(format!("{err:#}")),
+                    }
+                }
+                Err(err) => errors.push(format!("{err:#}")),
+            }
+        }
+    } else if let Some(parent_path) = &entry.parent_manifest_path {
+        let parent_label = format!("manifest '{}'", parent_path.display());
+        match open_manifest_for_location_undo(parent_path, &parent_label) {
+            Ok(parent_db) => {
+                let previous = entry
+                    .previous_location
+                    .as_ref()
+                    .or(entry.parent_previous_location.as_ref());
+                match restore_location_override_in_manifest(
+                    &parent_db,
+                    entry.bundle_id.as_deref(),
+                    entry.directory_key.as_deref(),
+                    previous,
+                    &parent_label,
+                ) {
+                    Ok(()) => push_unique_root(dirty_roots, resolve_operating_root(parent_path)),
+                    Err(err) => errors.push(format!("{err:#}")),
+                }
+            }
+            Err(err) => errors.push(format!("{err:#}")),
+        }
+    } else {
+        errors.push("Location undo entry has no manifest path".to_string());
+    }
+
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(anyhow!(errors.join("; ")))
+    }
+}
+
+/// Reverts previously captured [`LocationUndoEntry`] snapshots in reverse order.
+///
+/// Child rollup entries restore the authoritative child manifest and then the mirrored parent
+/// override. Standalone entries restore once on their owning manifest. Every entry is attempted
+/// even when an earlier one fails, and failures are aggregated into the returned error.
+///
+/// # Returns
+/// Deduplicated list of catalog roots affected by the rollback.
+///
+/// # Errors
+/// Returns an error if any manifest cannot be opened or updated, or if an entry lacks a target
+/// or manifest path.
+pub fn revert_location_entries(entries: &[LocationUndoEntry]) -> Result<Vec<PathBuf>> {
+    let mut dirty_roots = Vec::new();
+    let mut errors = Vec::new();
+    for entry in entries.iter().rev() {
+        let mut entry_roots = Vec::new();
+        match revert_single_location_entry(entry, &mut entry_roots) {
+            Ok(()) => {
+                for root in entry_roots {
+                    push_unique_root(&mut dirty_roots, root);
+                }
+            }
+            Err(err) => errors.push(format!("{}: {err:#}", location_undo_entry_label(entry))),
+        }
+    }
+    if errors.is_empty() {
+        Ok(dirty_roots)
+    } else {
+        Err(anyhow!(errors.join("; ")))
+    }
+}
+
 fn infer_bundle_project_root(bundle: &AssetBundle) -> Option<PathBuf> {
     if let Some(rel) = &bundle.relative_path {
         let depth = rel.components().count();
@@ -1090,6 +1249,22 @@ fn infer_bundle_project_root(bundle: &AssetBundle) -> Option<PathBuf> {
             .and_then(Path::parent)
             .map(Path::to_path_buf)
     }
+}
+
+fn regenerate_location_catalog(db: &ManifestDb, operating_root: &Path) -> Result<Option<PathBuf>> {
+    if !operating_root.exists() {
+        return Ok(None);
+    }
+    let trip_name = operating_root.file_name().and_then(|n| n.to_str());
+    let path =
+        crate::organizer::regenerate_catalog_from_manifest(db, operating_root, trip_name, None)
+            .with_context(|| {
+                format!(
+                    "Failed to regenerate catalog for '{}'",
+                    operating_root.display()
+                )
+            })?;
+    Ok(Some(path))
 }
 
 fn write_catalog_for_bundle(db: &ManifestDb, bundle: &AssetBundle) -> Result<Option<PathBuf>> {
@@ -1184,27 +1359,20 @@ fn apply_bundle_location_ext(
         }
 
         if opts.refresh_catalog {
-            if child_root.exists() {
-                let trip_name = child_root.file_name().and_then(|n| n.to_str());
-                let _ = crate::organizer::regenerate_catalog_from_manifest(
-                    &child_db,
-                    &child_root,
-                    trip_name,
-                    None,
-                );
-            }
+            let _child_catalog =
+                regenerate_location_catalog(&child_db, &child_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate child catalog for '{}'",
+                        child_root.display()
+                    )
+                })?;
             if let Some(parent_root) = parent_operating_root {
-                if parent_root.exists() {
-                    let trip_name = parent_root.file_name().and_then(|n| n.to_str());
-                    if let Ok(path) = crate::organizer::regenerate_catalog_from_manifest(
-                        db,
-                        parent_root,
-                        trip_name,
-                        None,
-                    ) {
-                        catalog_path = Some(path);
-                    }
-                }
+                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate parent catalog for '{}'",
+                        parent_root.display()
+                    )
+                })?;
             }
         }
 
@@ -1291,6 +1459,7 @@ pub fn apply_location_ext(
     }
 
     let mut dirty_catalog_roots = Vec::new();
+    let mut catalog_path = None;
     let location_undo = if let Some((child_sync, child_key)) =
         find_owning_child_for_dir_key(db, directory_key)?
     {
@@ -1328,14 +1497,22 @@ pub fn apply_location_ext(
         if let Some(parent_root) = &parent_operating_root {
             push_unique_root(&mut dirty_catalog_roots, parent_root.clone());
         }
-        if opts.refresh_catalog && child_root.exists() {
-            let trip_name = child_root.file_name().and_then(|n| n.to_str());
-            let _ = crate::organizer::regenerate_catalog_from_manifest(
-                &child_db,
-                &child_root,
-                trip_name,
-                None,
-            );
+        if opts.refresh_catalog {
+            let _child_catalog =
+                regenerate_location_catalog(&child_db, &child_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate child catalog for '{}'",
+                        child_root.display()
+                    )
+                })?;
+            if let Some(parent_root) = &parent_operating_root {
+                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate parent catalog for '{}'",
+                        parent_root.display()
+                    )
+                })?;
+            }
         }
 
         Some(LocationUndoEntry {
@@ -1353,6 +1530,16 @@ pub fn apply_location_ext(
         if let Some(parent_root) = &parent_operating_root {
             push_unique_root(&mut dirty_catalog_roots, parent_root.clone());
         }
+        if opts.refresh_catalog {
+            if let Some(parent_root) = &parent_operating_root {
+                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate standalone catalog for '{}'",
+                        parent_root.display()
+                    )
+                })?;
+            }
+        }
         Some(LocationUndoEntry {
             directory_key: Some(directory_key.to_string()),
             bundle_id: None,
@@ -1369,7 +1556,7 @@ pub fn apply_location_ext(
             "✓ Set directory '{directory_key}' location to '{}' (region: '{}')",
             resolved.name, resolved.region_code
         ),
-        catalog_path: None,
+        catalog_path,
         dirty_catalog_roots,
         location_undo,
     })

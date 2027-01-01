@@ -190,6 +190,17 @@ pub fn apply_location_precedence_with_lookup<L: LocationLookup>(
         }
     }
 
+    // Tier 3 fallback: archive-root directory override (".") covers the whole trip/archive.
+    if let Some(root_loc) = lookup.get_directory_location(".")? {
+        bundle.resolved_location_name = Some(root_loc.name);
+        bundle.gps_coords = Some(GpsCoordinate {
+            latitude: root_loc.latitude,
+            longitude: root_loc.longitude,
+            source: LocationSource::TripFolderGazetteer,
+        });
+        return Ok(());
+    }
+
     // Tier 4: Trip folder name fallback if present in directory_locations
     if let Some(trip_loc) = lookup.get_directory_location(&bundle.trip_folder_name)? {
         bundle.resolved_location_name = Some(trip_loc.name);

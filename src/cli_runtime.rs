@@ -707,7 +707,7 @@ pub fn resolve_location_override(
     })
 }
 
-pub use crate::organizer::{LocationOutcome, LocationUndoEntry};
+pub use crate::organizer::{revert_location_entries, LocationOutcome, LocationUndoEntry};
 
 /// Applies the override and builds the confirmation block for the `location` command.
 ///

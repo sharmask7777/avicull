@@ -23,7 +23,8 @@ use avicull::organizer::preview_reclassify;
 use avicull::organizer::reclassify::ReclassifyDiffRow;
 use avicull::organizer::rollup_sync::{
     apply_bundle_correction_ext, apply_bundle_validation_ext, apply_location_ext,
-    revert_edit_undo_entries, BundleUndoEntry, EditOptions, EditOutcome, LocationOutcome,
+    revert_edit_undo_entries, revert_location_entries, BundleUndoEntry, EditOptions, EditOutcome,
+    LocationOutcome, LocationUndoEntry,
 };
 use avicull::organizer::taxonomy_search::TaxonomyIndex;
 use avicull::storage::cloud::{hydrate_dataless_files, HydrationStats};
@@ -220,6 +221,91 @@ pub struct ViewCounts {
 
 type LocationBatchResult = (Vec<(String, LocationOutcome)>, Option<String>);
 
+/// Captured row display location used to restore optimistic state after location undo.
+#[derive(Debug, Clone)]
+struct RowLocationSnapshot {
+    bundle_id: String,
+    location_name: Option<String>,
+    location_source: Option<String>,
+}
+
+/// One undoable batch of curation edits and/or location overrides.
+#[derive(Debug, Clone, Default)]
+pub struct UndoBatch {
+    /// Curation edit undo entries.
+    pub edits: Vec<BundleUndoEntry>,
+    /// Location override undo entries.
+    pub locations: Vec<LocationUndoEntry>,
+    prior_rows: Vec<RowLocationSnapshot>,
+    prior_bundle_locations: Vec<(String, Option<ResolvedLocation>)>,
+    prior_directory_locations: Vec<(String, Option<ResolvedLocation>)>,
+}
+
+impl UndoBatch {
+    /// Total number of curated records touched by this batch.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.edits.len() + self.locations.len()
+    }
+
+    /// Returns `true` when the batch has no curation edits or location overrides.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.edits.is_empty() && self.locations.is_empty()
+    }
+
+    fn from_edits(edits: Vec<BundleUndoEntry>) -> Self {
+        Self {
+            edits,
+            ..Self::default()
+        }
+    }
+
+    fn with_locations(mut self, locations: Vec<LocationUndoEntry>) -> Self {
+        self.locations = locations;
+        self
+    }
+
+    fn push_prior_row(&mut self, row: &avicull::catalog::service::CatalogRow) {
+        if self
+            .prior_rows
+            .iter()
+            .any(|captured| captured.bundle_id == row.bundle_id)
+        {
+            return;
+        }
+        self.prior_rows.push(RowLocationSnapshot {
+            bundle_id: row.bundle_id.clone(),
+            location_name: row.location_name.clone(),
+            location_source: row.location_source.clone(),
+        });
+    }
+}
+
+fn directory_matches_row(row: &avicull::catalog::service::CatalogRow, directory_key: &str) -> bool {
+    directory_key == "."
+        || row
+            .subdirectory
+            .as_deref()
+            .is_some_and(|s| s == directory_key || s.starts_with(&format!("{directory_key}/")))
+        || row.trip_folder_name == directory_key
+}
+
+fn is_exif_gps_row(row: &avicull::catalog::service::CatalogRow) -> bool {
+    row.location_source.as_deref() == Some("ExifGps")
+}
+
+fn whole_trip_target_keys(snap: &CatalogSnapshot) -> Vec<String> {
+    let mut keys = Vec::new();
+    for row in &snap.rows {
+        let key = row.trip_folder_name.trim();
+        if !key.is_empty() && !keys.iter().any(|existing| existing == key) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
 enum DbWriteJob {
     Validate {
         manifest_path: PathBuf,
@@ -259,6 +345,10 @@ enum DbWriteJob {
         entries: Vec<BundleUndoEntry>,
         reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
     },
+    UndoLocation {
+        entries: Vec<LocationUndoEntry>,
+        reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
+    },
     SetLocation {
         manifest_path: PathBuf,
         directory_key: String,
@@ -269,6 +359,12 @@ enum DbWriteJob {
     SetLocationBatch {
         manifest_path: PathBuf,
         targets: Vec<(String, String)>,
+        resolved: ResolvedLocation,
+        reply: mpsc::Sender<LocationBatchResult>,
+    },
+    SetDirectoryBatch {
+        manifest_path: PathBuf,
+        directory_keys: Vec<String>,
         resolved: ResolvedLocation,
         reply: mpsc::Sender<LocationBatchResult>,
     },
@@ -456,6 +552,13 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                         }
                         let _ = reply.send(res);
                     }
+                    DbWriteJob::UndoLocation { entries, reply } => {
+                        let res = revert_location_entries(&entries).map_err(|e| format!("{e:#}"));
+                        if let Ok(ref roots) = res {
+                            record_dirty_roots(&pending_dirty_roots, roots);
+                        }
+                        let _ = reply.send(res);
+                    }
                     DbWriteJob::SetLocation {
                         manifest_path,
                         directory_key,
@@ -513,6 +616,47 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                                                 &outcome.dirty_catalog_roots,
                                             );
                                             outcomes.push((bundle_id, outcome));
+                                        }
+                                        Err(e) => {
+                                            err_out = Some(e.to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => err_out = Some(e.to_string()),
+                        }
+                        let _ = reply.send((outcomes, err_out));
+                    }
+                    DbWriteJob::SetDirectoryBatch {
+                        manifest_path,
+                        directory_keys,
+                        resolved,
+                        reply,
+                    } => {
+                        let mut outcomes = Vec::with_capacity(directory_keys.len());
+                        let mut err_out = None;
+                        match ManifestDb::open(&manifest_path) {
+                            Ok(db) => {
+                                for directory_key in directory_keys {
+                                    match apply_location_ext(
+                                        &db,
+                                        &manifest_path,
+                                        &directory_key,
+                                        None,
+                                        &resolved,
+                                        EditOptions {
+                                            no_prompt: true,
+                                            refresh_catalog: false,
+                                            propagate_burst: false,
+                                        },
+                                    ) {
+                                        Ok(outcome) => {
+                                            record_dirty_roots(
+                                                &pending_dirty_roots,
+                                                &outcome.dirty_catalog_roots,
+                                            );
+                                            outcomes.push((directory_key, outcome));
                                         }
                                         Err(e) => {
                                             err_out = Some(e.to_string());
@@ -626,8 +770,8 @@ pub struct AvicullApp {
     pub error_banner: Option<String>,
     /// Active background operation progress & cancel handle.
     pub active_job: Option<ActiveJob>,
-    /// In-session undo stack populated by instant curation edits (Tasks 8–9).
-    pub undo_stack: Vec<Vec<BundleUndoEntry>>,
+    /// In-session undo stack populated by instant curation and location edits.
+    pub undo_stack: Vec<UndoBatch>,
     /// Debounced HTML regeneration coordinator shared across edits.
     pub html_sync: HtmlSyncCoordinator,
     /// Bounded LRU cache for grid thumbnail textures.
@@ -1042,16 +1186,16 @@ impl AvicullApp {
                         .iter()
                         .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
                         .collect();
-                    let mut undo_batch = Vec::new();
+                    let mut undo_edits = Vec::new();
                     for outcome in outcomes {
                         app.apply_updated_pairs(&outcome.updated);
-                        undo_batch.extend(outcome.undo_entries);
+                        undo_edits.extend(outcome.undo_entries);
                         for root in outcome.dirty_catalog_roots {
                             app.html_sync.mark_dirty(root);
                         }
                     }
-                    if !undo_batch.is_empty() {
-                        app.undo_stack.push(undo_batch);
+                    if !undo_edits.is_empty() {
+                        app.undo_stack.push(UndoBatch::from_edits(undo_edits));
                     }
                     for row in &mut app.review_diff.rows {
                         if applied_ids.contains(&row.bundle_id) {
@@ -1096,15 +1240,20 @@ impl AvicullApp {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
-        let trip_key = snap
-            .archive_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
         match self.locations.target_scope {
             LocationTargetScope::WholeTrip => {
-                self.apply_location_override(trip_key, None, query, cx);
+                let trip_keys = whole_trip_target_keys(&snap);
+                if trip_keys.is_empty() {
+                    self.locations.error =
+                        Some("No trip folders found in this archive.".to_string());
+                    cx.notify();
+                    return;
+                }
+                if trip_keys.len() == 1 {
+                    self.apply_location_override(trip_keys[0].clone(), None, query, cx);
+                } else {
+                    self.apply_location_override_directories(trip_keys, query, cx);
+                }
             }
             LocationTargetScope::SelectedBundle => {
                 let Some(row) = self.grid.active_row(&snap) else {
@@ -1155,6 +1304,8 @@ impl AvicullApp {
             return;
         }
         if targets.is_empty() {
+            self.locations.error = Some("No photos selected.".to_string());
+            cx.notify();
             return;
         }
         self.locations.is_applying = true;
@@ -1207,10 +1358,142 @@ impl AvicullApp {
                 resolved: resolved.clone(),
                 reply: reply_tx,
             });
-            let _ = this.update(cx, |app, _cx| {
-                if app.archive_load_gen == req_gen {
-                    app.html_sync.mark_dirty(snap.archive_root.clone());
+
+            let write_recv = cx
+                .background_executor()
+                .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                let (outcomes, maybe_err) = match write_recv {
+                    Ok(pair) => pair,
+                    Err(err) => (Vec::new(), Some(err)),
+                };
+                if app.archive_load_gen != req_gen {
+                    for (_, outcome) in outcomes {
+                        for root in outcome.dirty_catalog_roots {
+                            app.html_sync.mark_dirty(root);
+                        }
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    return;
                 }
+                app.gazetteer = Some(gaz);
+                app.locations.is_applying = false;
+                if !outcomes.is_empty() {
+                    let bundle_ids: Vec<String> =
+                        outcomes.iter().map(|(bid, _)| bid.clone()).collect();
+                    let captured = app.capture_location_undo_for_bundles(&bundle_ids);
+                    let count = outcomes.len();
+                    let mut locations = Vec::new();
+                    let mut dirty_roots = Vec::new();
+                    for (bid, outcome) in outcomes {
+                        locations.extend(outcome.location_undo);
+                        dirty_roots.extend(outcome.dirty_catalog_roots);
+                        app.apply_bundle_locations_to_snapshot(
+                            std::slice::from_ref(&bid),
+                            &resolved,
+                        );
+                    }
+                    let summary = format!(
+                        "Updated location to '{}' for {count} photo(s)",
+                        resolved.name
+                    );
+                    app.locations.resolved_preview = Some(resolved.clone());
+                    app.locations.status_message = Some(summary.clone());
+                    if !locations.is_empty() {
+                        app.undo_stack.push(captured.with_locations(locations));
+                    }
+                    for root in dirty_roots {
+                        app.html_sync.mark_dirty(root);
+                    }
+                    app.schedule_debounced_html_sync(cx);
+                    if maybe_err.is_none() {
+                        app.locations.error = None;
+                        app.push_toast(ToastLevel::Success, summary, None, cx);
+                    }
+                }
+                if let Some(err) = maybe_err {
+                    app.locations.error = Some(err.clone());
+                    app.push_toast(ToastLevel::Error, "Failed to save locations", Some(err), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Resolves `query` once and applies directory overrides for each trip-scope key in one job.
+    pub fn apply_location_override_directories(
+        &mut self,
+        directory_keys: Vec<String>,
+        query: String,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let trimmed = query.trim().to_string();
+        if trimmed.is_empty() {
+            self.locations.error =
+                Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
+            cx.notify();
+            return;
+        }
+        if directory_keys.is_empty() {
+            self.locations.error = Some("No trip folders found in this archive.".to_string());
+            cx.notify();
+            return;
+        }
+        self.locations.is_applying = true;
+        self.locations.error = None;
+        self.locations.status_message = None;
+        cx.notify();
+
+        let cached_gaz = self.gazetteer.clone();
+        let resolve_task = cx.background_executor().spawn(async move {
+            let gaz = match cached_gaz {
+                Some(g) => g,
+                None => Arc::new(GazetteerEngine::load_embedded().map_err(|e| e.to_string())?),
+            };
+            let resolved = resolve_from_override(&trimmed, &gaz)
+                .ok_or_else(|| format!("Could not resolve location '{trimmed}'."))?;
+            Ok::<_, String>((gaz, resolved))
+        });
+
+        let manifest_path = snap.manifest_path.clone();
+        let db_tx = self.db_writer.clone();
+        let req_gen = self.archive_load_gen;
+
+        cx.spawn(async move |this, cx| {
+            let (gaz, resolved) = match resolve_task.await {
+                Ok(pair) => pair,
+                Err(err) => {
+                    let _ = this.update(cx, |app, cx| {
+                        if app.archive_load_gen != req_gen {
+                            return;
+                        }
+                        app.locations.is_applying = false;
+                        app.locations.error = Some(err.clone());
+                        app.push_toast(
+                            ToastLevel::Error,
+                            "Location resolution failed",
+                            Some(err),
+                            cx,
+                        );
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
+
+            let batch_keys = directory_keys.clone();
+            let (reply_tx, reply_rx) = mpsc::channel();
+            let _ = db_tx.send(DbWriteJob::SetDirectoryBatch {
+                manifest_path,
+                directory_keys: batch_keys,
+                resolved: resolved.clone(),
+                reply: reply_tx,
             });
 
             let write_recv = cx
@@ -1235,39 +1518,30 @@ impl AvicullApp {
                 app.gazetteer = Some(gaz);
                 app.locations.is_applying = false;
                 if !outcomes.is_empty() {
+                    let keys: Vec<String> = outcomes.iter().map(|(key, _)| key.clone()).collect();
+                    let captured = app.capture_location_undo_for_directories(&keys);
                     let count = outcomes.len();
+                    let mut locations = Vec::new();
+                    let mut dirty_roots = Vec::new();
+                    for (key, outcome) in outcomes {
+                        locations.extend(outcome.location_undo);
+                        dirty_roots.extend(outcome.dirty_catalog_roots);
+                        app.apply_directory_locations_to_snapshot(std::slice::from_ref(&(
+                            key,
+                            resolved.clone(),
+                        )));
+                    }
                     let summary = format!(
-                        "Updated location to '{}' for {count} photo(s)",
+                        "Updated location to '{}' for {count} trip folder(s)",
                         resolved.name
                     );
                     app.locations.resolved_preview = Some(resolved.clone());
                     app.locations.status_message = Some(summary.clone());
-                    if let Some(arc_snap) = app.snapshot.as_mut() {
-                        let snap = Arc::make_mut(arc_snap);
-                        let index_map = (outcomes.len() > 1).then(|| {
-                            snap.rows
-                                .iter()
-                                .enumerate()
-                                .map(|(i, r)| (r.bundle_id.clone(), i))
-                                .collect::<std::collections::HashMap<String, usize>>()
-                        });
-                        for (bid, _) in &outcomes {
-                            snap.bundle_locations.insert(bid.clone(), resolved.clone());
-                            let row_idx = if let Some(ref map) = index_map {
-                                map.get(bid.as_str()).copied()
-                            } else {
-                                snap.rows.iter().position(|r| r.bundle_id == *bid)
-                            };
-                            if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
-                                row.location_name = Some(resolved.name.clone());
-                                row.location_source = Some(resolved.source.clone());
-                            }
-                        }
+                    if !locations.is_empty() {
+                        app.undo_stack.push(captured.with_locations(locations));
                     }
-                    for (_, outcome) in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
+                    for root in dirty_roots {
+                        app.html_sync.mark_dirty(root);
                     }
                     app.schedule_debounced_html_sync(cx);
                     if maybe_err.is_none() {
@@ -1301,6 +1575,12 @@ impl AvicullApp {
         if trimmed.is_empty() {
             self.locations.error =
                 Some("Enter a place name, coordinates, DMS, or Google Maps URL.".to_string());
+            cx.notify();
+            return;
+        }
+        if file_target.is_none() && directory_key.trim().is_empty() {
+            self.locations.error =
+                Some("No trip folder selected for location override.".to_string());
             cx.notify();
             return;
         }
@@ -1354,11 +1634,6 @@ impl AvicullApp {
                 resolved: resolved.clone(),
                 reply: reply_tx,
             });
-            let _ = this.update(cx, |app, _cx| {
-                if app.archive_load_gen == req_gen {
-                    app.html_sync.mark_dirty(snap.archive_root.clone());
-                }
-            });
 
             let write_res = cx
                 .background_executor()
@@ -1380,37 +1655,31 @@ impl AvicullApp {
                 app.locations.is_applying = false;
                 match write_res {
                     Ok(outcome) => {
+                        let captured = if let Some(ref bid) = file_target {
+                            app.capture_location_undo_for_bundles(std::slice::from_ref(bid))
+                        } else {
+                            app.capture_location_undo_for_directories(std::slice::from_ref(
+                                &directory_key,
+                            ))
+                        };
                         app.locations.resolved_preview = Some(resolved.clone());
                         app.locations.status_message = Some(outcome.summary.clone());
                         app.locations.error = None;
-                        if let Some(arc_snap) = app.snapshot.as_mut() {
-                            let snap = Arc::make_mut(arc_snap);
-                            if let Some(ref bid) = file_target {
-                                snap.bundle_locations.insert(bid.clone(), resolved.clone());
-                                if let Some(row) =
-                                    snap.rows.iter_mut().find(|r| r.bundle_id == *bid)
-                                {
-                                    row.location_name = Some(resolved.name.clone());
-                                    row.location_source = Some(resolved.source.clone());
-                                }
-                            } else {
-                                snap.directory_locations
-                                    .insert(directory_key.clone(), resolved.clone());
-                                for row in &mut snap.rows {
-                                    let matches_dir = directory_key == "."
-                                        || row.subdirectory.as_deref().is_some_and(|s| {
-                                            s == directory_key
-                                                || s.starts_with(&format!("{directory_key}/"))
-                                        })
-                                        || row.trip_folder_name == directory_key;
-                                    if matches_dir
-                                        && !snap.bundle_locations.contains_key(&row.bundle_id)
-                                    {
-                                        row.location_name = Some(resolved.name.clone());
-                                        row.location_source = Some(resolved.source.clone());
-                                    }
-                                }
-                            }
+                        if let Some(ref bid) = file_target {
+                            app.apply_bundle_locations_to_snapshot(
+                                std::slice::from_ref(bid),
+                                &resolved,
+                            );
+                        } else {
+                            app.apply_directory_locations_to_snapshot(std::slice::from_ref(&(
+                                directory_key.clone(),
+                                resolved.clone(),
+                            )));
+                        }
+                        let locations: Vec<LocationUndoEntry> =
+                            outcome.location_undo.into_iter().collect();
+                        if !locations.is_empty() {
+                            app.undo_stack.push(captured.with_locations(locations));
                         }
                         for root in outcome.dirty_catalog_roots {
                             app.html_sync.mark_dirty(root);
@@ -2691,60 +2960,230 @@ impl AvicullApp {
         .detach();
     }
 
-    /// Reverts the most recent edit batch on the serialized DB worker (`⌘Z`).
+    /// Reverts the most recent edit or location batch on the serialized DB worker (`⌘Z`).
     pub fn undo_last_edit(&mut self, cx: &mut Context<Self>) {
-        let Some(entries) = self.undo_stack.pop() else {
+        let Some(batch) = self.undo_stack.pop() else {
             return;
         };
+        if batch.is_empty() {
+            return;
+        }
         let req_gen = self.archive_load_gen;
-        for entry in &entries {
-            if let Some(root) = &entry.parent_operating_root {
-                self.html_sync.mark_dirty(root.clone());
-            }
-            if let Some(root) = &entry.child_operating_root {
-                self.html_sync.mark_dirty(root.clone());
+        if !batch.edits.is_empty() {
+            for entry in &batch.edits {
+                if let Some(root) = &entry.parent_operating_root {
+                    self.html_sync.mark_dirty(root.clone());
+                }
+                if let Some(root) = &entry.child_operating_root {
+                    self.html_sync.mark_dirty(root.clone());
+                }
             }
         }
-        let (reply_tx, reply_rx) = mpsc::channel();
-        let entries_bg = entries.clone();
-        let _ = self.db_writer.send(DbWriteJob::Undo {
-            entries: entries_bg,
-            reply: reply_tx,
+
+        let edits_bg = batch.edits.clone();
+        let locations_bg = batch.locations.clone();
+        let db_tx = self.db_writer.clone();
+        let wait_task = cx.background_executor().spawn(async move {
+            let mut dirty_roots = Vec::new();
+            if !edits_bg.is_empty() {
+                let (reply_tx, reply_rx) = mpsc::channel();
+                if db_tx
+                    .send(DbWriteJob::Undo {
+                        entries: edits_bg,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return (dirty_roots, Some("DB writer stopped".to_string()), true);
+                }
+                match reply_rx.recv() {
+                    Ok(Ok(roots)) => dirty_roots.extend(roots),
+                    Ok(Err(err)) => return (dirty_roots, Some(err), true),
+                    Err(_) => return (dirty_roots, Some("DB writer stopped".to_string()), true),
+                }
+            }
+            if !locations_bg.is_empty() {
+                let (reply_tx, reply_rx) = mpsc::channel();
+                if db_tx
+                    .send(DbWriteJob::UndoLocation {
+                        entries: locations_bg,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    return (dirty_roots, Some("DB writer stopped".to_string()), false);
+                }
+                match reply_rx.recv() {
+                    Ok(Ok(roots)) => dirty_roots.extend(roots),
+                    Ok(Err(err)) => return (dirty_roots, Some(err), false),
+                    Err(_) => return (dirty_roots, Some("DB writer stopped".to_string()), false),
+                }
+            }
+            (dirty_roots, None, false)
         });
 
-        let wait_task = cx
-            .background_executor()
-            .spawn(async move { reply_rx.recv().map_err(|_| "DB writer stopped".to_string()) });
         cx.spawn(async move |this, cx| {
-            let result = wait_task.await.and_then(|inner| inner);
+            let (dirty_roots, error, edit_retry_safe) = wait_task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
-                    if let Ok(dirty_roots) = result {
-                        for root in dirty_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
+                    for root in dirty_roots {
+                        app.html_sync.mark_dirty(root);
+                    }
+                    if error.is_none() {
                         app.schedule_debounced_html_sync(cx);
                     }
                     return;
                 }
-                match result {
-                    Ok(dirty_roots) => {
-                        app.apply_undo_to_snapshot(&entries);
-                        for root in dirty_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                        app.schedule_debounced_html_sync(cx);
-                        app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
-                        cx.notify();
+                if let Some(err) = error {
+                    if edit_retry_safe {
+                        app.undo_stack.push(batch.clone());
                     }
-                    Err(err) => {
-                        app.undo_stack.push(entries);
-                        app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
+                    if !batch.locations.is_empty() || batch.edits.is_empty() {
+                        app.locations.error = Some(format!("Undo failed: {err}"));
                     }
+                    for root in dirty_roots {
+                        app.html_sync.mark_dirty(root);
+                    }
+                    app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
+                    cx.notify();
+                    return;
                 }
+                if !batch.edits.is_empty() {
+                    app.apply_undo_to_snapshot(&batch.edits);
+                }
+                if !batch.locations.is_empty() {
+                    app.restore_location_undo_snapshot(&batch);
+                }
+                for root in dirty_roots {
+                    app.html_sync.mark_dirty(root);
+                }
+                app.schedule_debounced_html_sync(cx);
+                app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    fn capture_location_undo_for_bundles(&self, bundle_ids: &[String]) -> UndoBatch {
+        let mut batch = UndoBatch::default();
+        let Some(snap) = self.snapshot.as_ref() else {
+            return batch;
+        };
+        for bid in bundle_ids {
+            batch
+                .prior_bundle_locations
+                .push((bid.clone(), snap.bundle_locations.get(bid).cloned()));
+            if let Some(row) = snap.rows.iter().find(|r| r.bundle_id == *bid) {
+                batch.push_prior_row(row);
+            }
+        }
+        batch
+    }
+
+    fn capture_location_undo_for_directories(&self, directory_keys: &[String]) -> UndoBatch {
+        let mut batch = UndoBatch::default();
+        let Some(snap) = self.snapshot.as_ref() else {
+            return batch;
+        };
+        for key in directory_keys {
+            batch
+                .prior_directory_locations
+                .push((key.clone(), snap.directory_locations.get(key).cloned()));
+            for row in &snap.rows {
+                if directory_matches_row(row, key)
+                    && !snap.bundle_locations.contains_key(&row.bundle_id)
+                {
+                    batch.push_prior_row(row);
+                }
+            }
+        }
+        batch
+    }
+
+    fn apply_bundle_locations_to_snapshot(
+        &mut self,
+        bundle_ids: &[String],
+        resolved: &ResolvedLocation,
+    ) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for bid in bundle_ids {
+            snap.bundle_locations.insert(bid.clone(), resolved.clone());
+            if let Some(row) = snap.rows.iter_mut().find(|r| r.bundle_id == *bid) {
+                if !is_exif_gps_row(row) {
+                    row.location_name = Some(resolved.name.clone());
+                    row.location_source = Some(resolved.source.clone());
+                }
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
+    fn apply_directory_locations_to_snapshot(&mut self, updates: &[(String, ResolvedLocation)]) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for (key, resolved) in updates {
+            snap.directory_locations
+                .insert(key.clone(), resolved.clone());
+            for row in &mut snap.rows {
+                if is_exif_gps_row(row) {
+                    continue;
+                }
+                if directory_matches_row(row, key)
+                    && !snap.bundle_locations.contains_key(&row.bundle_id)
+                {
+                    row.location_name = Some(resolved.name.clone());
+                    row.location_source = Some(resolved.source.clone());
+                }
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
+    }
+
+    fn restore_location_undo_snapshot(&mut self, batch: &UndoBatch) {
+        let Some(arc_snap) = self.snapshot.as_mut() else {
+            return;
+        };
+        let snap = Arc::make_mut(arc_snap);
+        for (bid, prior) in &batch.prior_bundle_locations {
+            match prior {
+                Some(loc) => {
+                    snap.bundle_locations.insert(bid.clone(), loc.clone());
+                }
+                None => {
+                    snap.bundle_locations.remove(bid);
+                }
+            }
+        }
+        for (key, prior) in &batch.prior_directory_locations {
+            match prior {
+                Some(loc) => {
+                    snap.directory_locations.insert(key.clone(), loc.clone());
+                }
+                None => {
+                    snap.directory_locations.remove(key);
+                }
+            }
+        }
+        for captured in &batch.prior_rows {
+            if let Some(row) = snap
+                .rows
+                .iter_mut()
+                .find(|row| row.bundle_id == captured.bundle_id)
+            {
+                row.location_name = captured.location_name.clone();
+                row.location_source = captured.location_source.clone();
+            }
+        }
+        let cloned = Arc::clone(arc_snap);
+        self.grid.recompute(&cloned);
     }
 
     fn push_batch_outcomes(
@@ -2758,18 +3197,18 @@ impl AvicullApp {
             return;
         }
         let mut all_updated = Vec::new();
-        let mut all_undo = Vec::new();
+        let mut all_edits = Vec::new();
         for outcome in outcomes {
             all_updated.extend(outcome.updated);
-            all_undo.extend(outcome.undo_entries);
+            all_edits.extend(outcome.undo_entries);
             for root in outcome.dirty_catalog_roots {
                 self.html_sync.mark_dirty(root);
             }
         }
         let count = all_updated.len();
         self.apply_updated_pairs(&all_updated);
-        if !all_undo.is_empty() {
-            self.undo_stack.push(all_undo);
+        if !all_edits.is_empty() {
+            self.undo_stack.push(UndoBatch::from_edits(all_edits));
         }
         self.schedule_debounced_html_sync(cx);
         if emit_success_toast {
@@ -2785,12 +3224,13 @@ impl AvicullApp {
 
     fn finish_edit_outcome(&mut self, outcome: EditOutcome, label: &str, cx: &mut Context<Self>) {
         self.apply_updated_pairs(&outcome.updated);
-        if !outcome.undo_entries.is_empty() {
-            self.undo_stack.push(outcome.undo_entries);
-        }
         let count = outcome.updated.len();
         for root in outcome.dirty_catalog_roots {
             self.html_sync.mark_dirty(root);
+        }
+        if !outcome.undo_entries.is_empty() {
+            self.undo_stack
+                .push(UndoBatch::from_edits(outcome.undo_entries));
         }
         self.schedule_debounced_html_sync(cx);
         let msg = if count > 1 {

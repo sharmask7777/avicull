@@ -18,7 +18,8 @@ use avicull::db::ManifestDb;
 use avicull::location::resolver::ResolvedLocation;
 use avicull::organizer::{
     apply_bundle_correction_ext, apply_bundle_validation_ext, apply_location_ext,
-    revert_edit_undo_entries, run_organize, run_parent_rollup, EditOptions,
+    revert_edit_undo_entries, revert_location_entries, run_organize, run_parent_rollup,
+    EditOptions, LocationUndoEntry,
 };
 use avicull::types::{AssetCategory, OrganizationMode, ReviewState, RoutingTier};
 use std::fs;
@@ -2040,4 +2041,395 @@ fn test_revert_edit_undo_entries_continues_after_entry_failure() {
     let (restored_first, _) = db.get_bundle_by_id("b-continue-a").unwrap().unwrap();
     assert_eq!(restored_first.assigned_species_slug(), "Mallard");
     assert!(!restored_first.has_user_override());
+}
+
+#[test]
+fn test_directory_location_refresh_catalog_regenerates_child_and_parent() {
+    let (_temp, _root, trip, parent_op_root, child_op_root, parent_db_path, _child_db_path) =
+        setup_single_child_rollup(OrganizationMode::InPlace, "Trip_Refresh", "IMG_3201.JPG");
+    let db = ManifestDb::open(&parent_db_path).expect("open parent db");
+    let resolved = ResolvedLocation {
+        name: "Keoladeo".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override".to_string(),
+    };
+    let outcome = apply_location_ext(
+        &db,
+        &parent_db_path,
+        "Trip_Refresh",
+        None,
+        &resolved,
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: true,
+            propagate_burst: false,
+        },
+    )
+    .expect("directory location refresh must succeed");
+
+    let parent_catalog = parent_op_root.join(DEFAULT_CATALOG_FILENAME);
+    let child_catalog = child_op_root.join(DEFAULT_CATALOG_FILENAME);
+    assert_eq!(
+        outcome.catalog_path.as_deref(),
+        Some(parent_catalog.as_path()),
+        "directory refresh must return the parent/standalone catalog path"
+    );
+    let parent_html = fs::read_to_string(&parent_catalog).expect("parent catalog exists");
+    let child_html = fs::read_to_string(&child_catalog).expect("child catalog exists");
+    assert!(
+        parent_html.contains("Keoladeo"),
+        "parent catalog must reflect the directory override"
+    );
+    assert!(
+        child_html.contains("Keoladeo"),
+        "child catalog must reflect the directory override"
+    );
+    assert!(outcome.dirty_catalog_roots.contains(&trip));
+    assert!(outcome.dirty_catalog_roots.contains(&parent_op_root));
+}
+
+#[test]
+fn test_directory_location_refresh_catalog_false_writes_no_catalogs() {
+    let (_temp, _root, trip, parent_op_root, child_op_root, parent_db_path, _child_db_path) =
+        setup_single_child_rollup(OrganizationMode::InPlace, "Trip_Deferred", "IMG_3202.JPG");
+    let parent_catalog = parent_op_root.join(DEFAULT_CATALOG_FILENAME);
+    let child_catalog = child_op_root.join(DEFAULT_CATALOG_FILENAME);
+    if parent_catalog.exists() {
+        fs::remove_file(&parent_catalog).expect("remove parent catalog");
+    }
+    if child_catalog.exists() {
+        fs::remove_file(&child_catalog).expect("remove child catalog");
+    }
+    fs::write(&parent_catalog, b"sentinel-parent").expect("write parent sentinel");
+    fs::write(&child_catalog, b"sentinel-child").expect("write child sentinel");
+
+    let db = ManifestDb::open(&parent_db_path).expect("open parent db");
+    let resolved = ResolvedLocation {
+        name: "Keoladeo".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override".to_string(),
+    };
+    let outcome = apply_location_ext(
+        &db,
+        &parent_db_path,
+        "Trip_Deferred",
+        None,
+        &resolved,
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: false,
+            propagate_burst: false,
+        },
+    )
+    .expect("deferred directory location update must succeed");
+
+    assert_eq!(outcome.catalog_path, None);
+    assert_eq!(
+        fs::read(&parent_catalog).expect("parent catalog readable"),
+        b"sentinel-parent",
+        "parent catalog must not be modified when refresh is disabled"
+    );
+    assert_eq!(
+        fs::read(&child_catalog).expect("child catalog readable"),
+        b"sentinel-child",
+        "child catalog must not be modified when refresh is disabled"
+    );
+    assert!(outcome.dirty_catalog_roots.contains(&trip));
+    assert!(outcome.dirty_catalog_roots.contains(&parent_op_root));
+}
+
+#[test]
+fn test_directory_location_refresh_catalog_propagates_child_failure() {
+    let (_temp, _root, _trip, _parent_op_root, child_op_root, parent_db_path, _child_db_path) =
+        setup_single_child_rollup(OrganizationMode::InPlace, "Trip_RefreshErr", "IMG_3203.JPG");
+    let child_catalog = child_op_root.join(DEFAULT_CATALOG_FILENAME);
+    if child_catalog.exists() {
+        fs::remove_file(&child_catalog).expect("remove existing child catalog");
+    }
+    fs::create_dir(&child_catalog).expect("block child catalog path with directory");
+
+    let db = ManifestDb::open(&parent_db_path).expect("open parent db");
+    let resolved = ResolvedLocation {
+        name: "Keoladeo".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override".to_string(),
+    };
+    let err = apply_location_ext(
+        &db,
+        &parent_db_path,
+        "Trip_RefreshErr",
+        None,
+        &resolved,
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: true,
+            propagate_burst: false,
+        },
+    )
+    .expect_err("child catalog failure must propagate instead of being swallowed");
+    let chain = format!("{err:#}");
+    assert!(
+        chain.to_lowercase().contains("catalog"),
+        "unexpected error chain: {chain}"
+    );
+}
+
+fn location_record_bundle(
+    db: &ManifestDb,
+    root: &std::path::Path,
+    trip: &str,
+    filename: &str,
+    bundle_id: &str,
+) {
+    use avicull::types::{AssetBundle, BundleDecision, Classification};
+
+    let img = root.join(trip).join(filename);
+    fs::create_dir_all(img.parent().unwrap()).unwrap();
+    fs::write(&img, b"payload").unwrap();
+    let bundle = AssetBundle {
+        bundle_id: bundle_id.to_string(),
+        source_inode: fs::metadata(&img).unwrap().ino(),
+        trip_folder_name: trip.to_string(),
+        original_stem: filename.split('.').next().unwrap_or(filename).to_string(),
+        primary_image: img,
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from(format!("{trip}/{filename}"))),
+    };
+    let decision = BundleDecision {
+        bundle_id: bundle_id.to_string(),
+        burst_id: None,
+        detection_confidence: 0.9,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.9,
+        final_confidence: 0.9,
+        classification: Classification::granular(AssetCategory::Bird, "Mallard"),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    db.record_bundle("r-loc-undo", &bundle, &decision).unwrap();
+}
+
+#[test]
+fn test_revert_location_entries_standalone_bundle_and_directory() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run("r-loc-undo", &root, &root, false, r#"{"mode":"in_place"}"#)
+        .unwrap();
+    location_record_bundle(&db, &root, "Trip_Undo", "IMG_9001.JPG", "b-loc-undo");
+
+    let opts = EditOptions {
+        no_prompt: true,
+        refresh_catalog: false,
+        propagate_burst: false,
+    };
+    let loc_a = ResolvedLocation {
+        name: "First Place".to_string(),
+        region_code: "IN-KA".to_string(),
+        latitude: 12.9,
+        longitude: 77.5,
+        source: "override".to_string(),
+    };
+    let loc_b = ResolvedLocation {
+        name: "Second Place".to_string(),
+        region_code: "IN-KA".to_string(),
+        latitude: 13.0,
+        longitude: 77.6,
+        source: "override".to_string(),
+    };
+
+    let dir_a = apply_location_ext(&db, &db_path, "Trip_Undo", None, &loc_a, opts)
+        .expect("first directory override");
+    let dir_b = apply_location_ext(&db, &db_path, "Trip_Undo", None, &loc_b, opts)
+        .expect("second directory override");
+    assert_eq!(
+        db.get_directory_location("Trip_Undo").unwrap(),
+        Some(loc_b.clone())
+    );
+    let undo_b = dir_b.location_undo.clone().expect("undo B");
+    let dirty = revert_location_entries(&[undo_b]).expect("directory undo B");
+    assert!(dirty.iter().any(|p| p == &root), "dirty roots: {dirty:?}");
+    assert_eq!(
+        db.get_directory_location("Trip_Undo").unwrap(),
+        Some(loc_a.clone())
+    );
+    let undo_a = dir_a.location_undo.clone().expect("undo A");
+    revert_location_entries(&[undo_a]).expect("directory undo A");
+    assert_eq!(db.get_directory_location("Trip_Undo").unwrap(), None);
+
+    let bundle_a = apply_location_ext(
+        &db,
+        &db_path,
+        "Trip_Undo",
+        Some("Trip_Undo/IMG_9001.JPG"),
+        &loc_a,
+        opts,
+    )
+    .expect("first bundle override");
+    let bundle_b = apply_location_ext(
+        &db,
+        &db_path,
+        "Trip_Undo",
+        Some("Trip_Undo/IMG_9001.JPG"),
+        &loc_b,
+        opts,
+    )
+    .expect("second bundle override");
+    assert_eq!(db.get_bundle_location("b-loc-undo").unwrap(), Some(loc_b));
+    revert_location_entries(&[bundle_b.location_undo.clone().expect("bundle undo B")])
+        .expect("bundle undo B");
+    assert_eq!(db.get_bundle_location("b-loc-undo").unwrap(), Some(loc_a));
+    revert_location_entries(&[bundle_a.location_undo.clone().expect("bundle undo A")])
+        .expect("bundle undo A");
+    assert_eq!(db.get_bundle_location("b-loc-undo").unwrap(), None);
+}
+
+#[test]
+fn test_revert_location_entries_rollup_directory_restores_child_and_parent() {
+    let (_temp, _root, trip, parent_op_root, _child_op_root, parent_db_path, child_db_path) =
+        setup_single_child_rollup(OrganizationMode::InPlace, "Trip_LocUndo", "IMG_3101.JPG");
+    let parent_db = ManifestDb::open(&parent_db_path).expect("open parent db");
+    let opts = EditOptions {
+        no_prompt: true,
+        refresh_catalog: false,
+        propagate_burst: false,
+    };
+    let loc_a = ResolvedLocation {
+        name: "First Place".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override".to_string(),
+    };
+    let loc_b = ResolvedLocation {
+        name: "Second Place".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.2,
+        longitude: 77.6,
+        source: "override".to_string(),
+    };
+
+    let first = apply_location_ext(
+        &parent_db,
+        &parent_db_path,
+        "Trip_LocUndo",
+        None,
+        &loc_a,
+        opts,
+    )
+    .expect("first rollup directory override");
+    let second = apply_location_ext(
+        &parent_db,
+        &parent_db_path,
+        "Trip_LocUndo",
+        None,
+        &loc_b,
+        opts,
+    )
+    .expect("second rollup directory override");
+
+    let dirty =
+        revert_location_entries(&[second.location_undo.clone().expect("second undo entry")])
+            .expect("rollup directory undo second");
+    assert!(dirty.iter().any(|p| p == &trip), "dirty roots: {dirty:?}");
+    assert!(
+        dirty.iter().any(|p| p == &parent_op_root),
+        "dirty roots: {dirty:?}"
+    );
+    let child_db = ManifestDb::open(&child_db_path).expect("open child db");
+    assert_eq!(
+        child_db.get_directory_location(".").unwrap(),
+        Some(loc_a.clone())
+    );
+    assert_eq!(
+        parent_db.get_directory_location("Trip_LocUndo").unwrap(),
+        Some(loc_a)
+    );
+    drop(child_db);
+
+    revert_location_entries(&[first.location_undo.clone().expect("first undo entry")])
+        .expect("rollup directory undo first");
+    let child_db = ManifestDb::open(&child_db_path).expect("reopen child db");
+    assert_eq!(child_db.get_directory_location(".").unwrap(), None);
+    assert_eq!(
+        parent_db.get_directory_location("Trip_LocUndo").unwrap(),
+        None
+    );
+}
+
+#[test]
+fn test_revert_location_entries_attempts_all_and_aggregates_errors() {
+    let temp = tempdir().expect("tempdir");
+    let root = temp.path().to_path_buf();
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    let loc = ResolvedLocation {
+        name: "Existing".to_string(),
+        region_code: "IN-KA".to_string(),
+        latitude: 12.9,
+        longitude: 77.5,
+        source: "override".to_string(),
+    };
+    db.set_bundle_location("b-valid", &loc).unwrap();
+    db.set_bundle_location("b-one", &loc).unwrap();
+
+    let valid = LocationUndoEntry {
+        directory_key: None,
+        bundle_id: Some("b-valid".to_string()),
+        previous_location: None,
+        parent_previous_location: None,
+        child_manifest_path: None,
+        child_directory_key: None,
+        parent_manifest_path: Some(db_path.clone()),
+    };
+    let missing_child = root.join("missing-child").join("manifest.sqlite");
+    let fail_one = LocationUndoEntry {
+        directory_key: None,
+        bundle_id: Some("b-one".to_string()),
+        previous_location: None,
+        parent_previous_location: None,
+        child_manifest_path: Some(missing_child.clone()),
+        child_directory_key: None,
+        parent_manifest_path: Some(db_path.clone()),
+    };
+    let missing_parent = root.join("missing-parent").join("manifest.sqlite");
+    let fail_two = LocationUndoEntry {
+        directory_key: None,
+        bundle_id: Some("b-two".to_string()),
+        previous_location: None,
+        parent_previous_location: None,
+        child_manifest_path: None,
+        child_directory_key: None,
+        parent_manifest_path: Some(missing_parent.clone()),
+    };
+
+    let err = revert_location_entries(&[valid, fail_one, fail_two])
+        .expect_err("missing manifests must surface an error");
+    let message = format!("{err:#}");
+    assert!(
+        message.contains(&missing_child.display().to_string()),
+        "error must name missing child: {message}"
+    );
+    assert!(
+        message.contains(&missing_parent.display().to_string()),
+        "error must name missing parent: {message}"
+    );
+    assert_eq!(
+        db.get_bundle_location("b-valid").unwrap(),
+        None,
+        "earlier valid entries must still be reverted after later failures"
+    );
 }
