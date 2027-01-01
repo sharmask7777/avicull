@@ -15,12 +15,14 @@ fn main() {
         let app_slot_quit = std::rc::Rc::clone(&app_slot);
 
         cx.on_app_quit(move |cx: &mut App| {
-            if let Some(entity) = app_slot_quit.borrow().clone() {
-                entity.update(cx, |app, _cx| {
-                    let _ = app.flush_html_now();
-                });
+            let entity = app_slot_quit.borrow().clone();
+            let shutdown =
+                entity.map(|entity| entity.update(cx, |app, cx| app.prepare_for_quit(cx)));
+            async move {
+                if let Some(task) = shutdown {
+                    task.await;
+                }
             }
-            async {}
         })
         .detach();
 

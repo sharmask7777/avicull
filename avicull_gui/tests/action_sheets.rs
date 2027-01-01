@@ -1,3 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,6 +21,7 @@ use avicull_gui::action_sheet::{
     build_cli_command, safety_badge_label, ActionSheetState, ReportSortColumn,
 };
 use avicull_gui::app::{ActiveView, AvicullApp};
+use avicull_gui::palette::PaletteItem;
 use avicull_gui::prefs::GuiPrefs;
 use gpui::{px, size, TestAppContext, VisualTestContext, WindowHandle};
 
@@ -470,7 +479,7 @@ fn test_open_action_sheet_blocked_while_running(cx: &mut TestAppContext) {
             assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
             app.action_sheet.as_mut().unwrap().running = true;
 
-            // Attempting to open another non-Help sheet while running must be blocked.
+            // Attempting to open another sheet while running must be blocked.
             app.open_action_sheet(CommandId::Organize, cx);
             assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
             assert!(app
@@ -478,11 +487,89 @@ fn test_open_action_sheet_blocked_while_running(cx: &mut TestAppContext) {
                 .back()
                 .is_some_and(|t| t.message.contains("Cancel the active job")));
 
-            // Help guide route remains allowed.
+            // Help must not bypass the running-job guard and drop worker cancellation tracking.
+            app.toasts.clear();
             app.open_action_sheet(CommandId::Help, cx);
-            assert_eq!(app.active_action_sheet, None);
+            assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
+            assert_eq!(app.active_view, ActiveView::CatalogGrid);
+            assert!(app
+                .toasts
+                .back()
+                .is_some_and(|t| t.message.contains("Cancel the active job")));
         })
         .expect("verify open_action_sheet guard");
+}
+
+#[gpui::test]
+fn test_palette_help_while_action_running_preserves_tracked_worker(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let trip = tmp.path().join("trip");
+    std::fs::create_dir_all(&trip).expect("mkdir trip");
+    let (window, mut vcx) = build_test_app(cx);
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", trip.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+
+            let token = app
+                .action_sheet
+                .as_ref()
+                .and_then(|s| s.cancel.clone())
+                .expect("running scan token");
+            assert!(
+                app.action_worker_done.is_some(),
+                "running scan must be tracked before Help"
+            );
+            app.toasts.clear();
+
+            let help_item = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Help)
+                .map(PaletteItem::action)
+                .expect("help palette item");
+            app.execute_palette_item(&help_item, cx);
+
+            assert_eq!(
+                app.active_action_sheet,
+                Some(CommandId::Scan),
+                "Help via palette must not clear a running action sheet"
+            );
+            assert_eq!(app.active_view, ActiveView::CatalogGrid);
+            let sheet = app.action_sheet.as_ref().expect("scan sheet retained");
+            assert!(sheet.running, "running sheet must remain tracked");
+            assert!(
+                !token.is_cancelled(),
+                "blocked Help must not cancel the running action token"
+            );
+            assert!(sheet.cancel.is_some());
+            assert!(
+                app.action_worker_done.is_some(),
+                "blocked Help must preserve quit-time worker tracking"
+            );
+            assert!(
+                app.toasts
+                    .iter()
+                    .any(|toast| { toast.message.contains("Cancel the active job") }),
+                "blocked Help should surface the existing warning: {:?}",
+                app.toasts
+            );
+
+            app.close_action_sheet(cx);
+        })
+        .expect("invoke Help while action running");
+    assert!(window
+        .read_with(&vcx, |app, _| app.action_sheet.is_none())
+        .expect("read app"));
 }
 
 #[test]
@@ -506,6 +593,277 @@ fn test_dry_run_command_skips_archive_reload() {
         CommandId::Organize,
         &values
     ));
+}
+
+#[test]
+fn test_gui_generated_commands_force_no_prompt() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("input".to_string(), "/tmp/trip".to_string());
+    values.insert("no_prompt".to_string(), "false".to_string());
+
+    match build_cli_command(CommandId::Organize, &values).expect("organize builds") {
+        avicull::cli::Commands::Organize(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI organize invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+    match build_cli_command(CommandId::OrganizeAll, &values).expect("organize-all builds") {
+        avicull::cli::Commands::OrganizeAll(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI organize-all invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+    match build_cli_command(CommandId::Reclassify, &values).expect("reclassify builds") {
+        avicull::cli::Commands::Reclassify(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI reclassify invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+
+    let desc = all_command_descriptors()
+        .into_iter()
+        .find(|d| d.id == CommandId::Organize)
+        .expect("organize descriptor");
+    let state = ActionSheetState::new(&desc, None, None);
+    assert_eq!(
+        state.values.get("no_prompt").map(String::as_str),
+        Some("true"),
+        "action sheet values must default no_prompt to true"
+    );
+}
+
+#[test]
+fn test_gui_correct_command_forces_no_prompt() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("input".to_string(), "/tmp/trip".to_string());
+    values.insert("file".to_string(), "DSC_0001".to_string());
+    values.insert("species".to_string(), "Painted Stork".to_string());
+    values.insert("no_prompt".to_string(), "false".to_string());
+    match build_cli_command(CommandId::Correct, &values).expect("correct builds") {
+        avicull::cli::Commands::Correct(args) => {
+            assert!(
+                args.no_prompt,
+                "GUI correct invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+}
+
+#[test]
+fn test_non_cancellable_command_hides_cancel_and_reports_cannot_cancel() {
+    let desc = all_command_descriptors()
+        .into_iter()
+        .find(|d| d.id == CommandId::CreateMockDataset)
+        .expect("create-mock-dataset descriptor");
+    let mut state = ActionSheetState::new(&desc, None, None);
+    assert!(!state.cancellable);
+    state.running = true;
+    state.request_cancel();
+    assert!(state.cancel.is_none());
+    assert!(
+        state
+            .log_lines
+            .iter()
+            .any(|line| line.contains("Cannot cancel")),
+        "non-cancellable command must honestly report Cannot cancel: {:?}",
+        state.log_lines
+    );
+    assert!(
+        !state
+            .log_lines
+            .iter()
+            .any(|line| line.contains("Cancellation requested")),
+        "non-cancellable command must not claim cancellation was requested"
+    );
+}
+
+#[gpui::test]
+fn test_cancel_during_scan_stops_and_resets_sheet_state(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let input = tmp.path().join("trip");
+    std::fs::create_dir_all(&input).expect("mkdir input");
+    // Many files keep the scan stage busy long enough for cancellation to be observed after it.
+    for idx in 0..4000 {
+        std::fs::write(input.join(format!("IMG_{idx:05}.JPG")), b"x").expect("write scan file");
+    }
+    let (window, mut vcx) = build_test_app(cx);
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", input.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+            let sheet = app.action_sheet.as_mut().expect("scan sheet running");
+            assert!(sheet.running);
+            assert!(sheet.cancel.is_some());
+            assert!(sheet.cancellable);
+            sheet.request_cancel();
+        })
+        .expect("start and cancel scan");
+
+    wait_until(&mut vcx, window, |app| {
+        app.action_sheet
+            .as_ref()
+            .is_some_and(|s| !s.running && s.last_result.is_some())
+    });
+    window
+        .read_with(&vcx, |app, _cx| {
+            let sheet = app.action_sheet.as_ref().expect("scan sheet");
+            assert!(
+                sheet.cancel.is_none(),
+                "cancel token must clear when cancelled job completes"
+            );
+            assert!(
+                matches!(&sheet.last_result, Some(Err(msg)) if msg.to_lowercase().contains("cancel")),
+                "cancelled scan must surface a cancellation error: {:?}",
+                sheet.last_result
+            );
+            assert!(
+                !sheet.running,
+                "running flag must clear after cancellation"
+            );
+        })
+        .expect("verify cancelled scan state");
+}
+
+#[gpui::test]
+fn test_close_action_sheet_refuses_non_cancellable_running_job(cx: &mut TestAppContext) {
+    let (window, mut vcx) = build_test_app(cx);
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::CreateMockDataset, cx);
+            app.toasts.clear();
+            let (_done_tx, done_rx) = std::sync::mpsc::channel();
+            app.action_worker_done = Some(done_rx);
+            let sheet = app.action_sheet.as_mut().expect("create mock sheet");
+            sheet.running = true;
+            sheet.cancel = None;
+            app.close_action_sheet(cx);
+        })
+        .expect("try closing running non-cancellable sheet");
+    window
+        .read_with(&vcx, |app, _| {
+            assert_eq!(
+                app.active_action_sheet,
+                Some(CommandId::CreateMockDataset),
+                "must keep sheet open while a non-cancellable worker is live"
+            );
+            let sheet = app.action_sheet.as_ref().expect("sheet retained");
+            assert!(sheet.running, "running flag must stay set");
+            assert!(sheet.cancel.is_none());
+            assert!(
+                app.action_worker_done.is_some(),
+                "live worker tracking must be preserved across refused close"
+            );
+            assert!(
+                !sheet
+                    .log_lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("cancelled")),
+                "refusal must not claim cancellation: {:?}",
+                sheet.log_lines
+            );
+            assert!(
+                app.toasts.iter().any(|toast| {
+                    toast.level == avicull_gui::app::ToastLevel::Warning
+                        && toast.message.to_lowercase().contains("non-cancellable")
+                }),
+                "refusal should explain the non-cancellable job: {:?}",
+                app.toasts
+            );
+        })
+        .expect("verify non-cancellable close refusal");
+}
+
+#[gpui::test]
+fn test_close_action_sheet_cancels_running_job(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let input = tmp.path().join("trip");
+    std::fs::create_dir_all(&input).expect("mkdir input");
+    for idx in 0..2000 {
+        std::fs::write(input.join(format!("IMG_{idx:05}.JPG")), b"x").expect("write scan file");
+    }
+    let (window, mut vcx) = build_test_app(cx);
+
+    let token = window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", input.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+            let token = app
+                .action_sheet
+                .as_ref()
+                .and_then(|s| s.cancel.clone())
+                .expect("running scan token");
+            app.close_action_sheet(cx);
+            token
+        })
+        .expect("start and close scan");
+    assert!(
+        token.is_cancelled(),
+        "closing a running action sheet must cancel the worker token"
+    );
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(app.action_sheet.is_none());
+            assert!(app.active_action_sheet.is_none());
+            assert!(
+                app.action_worker_done.is_some(),
+                "cancelled worker must stay tracked until completion/quit"
+            );
+        })
+        .expect("sheet closed");
+    // Let the cancelled worker finish without resurrecting sheet state.
+    vcx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(app.action_sheet.is_none());
+        })
+        .expect("stale completion ignored");
+}
+
+#[gpui::test]
+fn test_open_external_url_reports_invalid_scheme_asynchronously(cx: &mut TestAppContext) {
+    let (window, mut vcx) = build_test_app(cx);
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Update, cx);
+            app.open_external_url("file:///etc/passwd".to_string(), cx);
+        })
+        .expect("open invalid url");
+    wait_until(&mut vcx, window, |app| {
+        app.action_sheet.as_ref().is_some_and(|s| {
+            s.log_lines
+                .iter()
+                .any(|line| line.contains("Failed to open browser"))
+        })
+    });
 }
 
 #[test]

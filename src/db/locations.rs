@@ -72,6 +72,14 @@ impl ManifestDb {
         loc: &crate::location::resolver::ResolvedLocation,
     ) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::set_directory_location_on_conn(&conn, path_key, loc)
+    }
+
+    pub(super) fn set_directory_location_on_conn(
+        conn: &rusqlite::Connection,
+        path_key: &str,
+        loc: &crate::location::resolver::ResolvedLocation,
+    ) -> Result<()> {
         let updated_at = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT OR REPLACE INTO directory_locations (
@@ -187,6 +195,13 @@ impl ManifestDb {
     /// Returns error if SQLite execution fails.
     pub fn mark_directory_location_skipped(&self, path_key: &str) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::mark_directory_location_skipped_on_conn(&conn, path_key)
+    }
+
+    pub(super) fn mark_directory_location_skipped_on_conn(
+        conn: &rusqlite::Connection,
+        path_key: &str,
+    ) -> Result<()> {
         let updated_at = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT OR REPLACE INTO skipped_directory_locations (path_key, updated_at) VALUES (?1, ?2)",
@@ -388,6 +403,14 @@ impl ManifestDb {
         loc: &crate::location::resolver::ResolvedLocation,
     ) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::set_bundle_location_on_conn(&conn, bundle_id, loc)
+    }
+
+    pub(super) fn set_bundle_location_on_conn(
+        conn: &rusqlite::Connection,
+        bundle_id: &str,
+        loc: &crate::location::resolver::ResolvedLocation,
+    ) -> Result<()> {
         let updated_at = Utc::now().timestamp_millis();
         conn.execute(
             "INSERT OR REPLACE INTO bundle_locations (
@@ -476,11 +499,20 @@ impl ManifestDb {
             return Ok(());
         }
         let conn = self.lock_conn()?;
+        Self::store_thumbnails_bulk_on_conn(&conn, items)
+    }
+
+    pub(super) fn store_thumbnails_bulk_on_conn(
+        conn: &rusqlite::Connection,
+        items: &[(&str, &str)],
+    ) -> Result<()> {
+        if items.is_empty() {
+            return Ok(());
+        }
         conn.execute_batch("SAVEPOINT stmt_sp;")?;
-        let tx = &*conn;
         let updated_at = Utc::now().timestamp_millis();
         {
-            let mut stmt = tx.prepare(
+            let mut stmt = conn.prepare(
                 "INSERT OR REPLACE INTO bundle_thumbnails (bundle_id, data_uri, updated_at) VALUES (?1, ?2, ?3)",
             )?;
             for (bundle_id, data_uri) in items {

@@ -531,3 +531,157 @@ fn test_fast_reclassify_syncs_hierarchy_hardlinks_on_tier_change() {
         "new _Needs_Review hardlink must exist on disk after fast reclassify"
     );
 }
+
+#[test]
+fn test_fast_reclassify_cancel_during_sync_returns_err_with_partial_run_contract() {
+    use avicull::organizer::{materialize_bundle_hardlinks, run_organize_with_options};
+    use avicull::types::{
+        CancelToken, OrganizeConfig, ProgressEvent, ProgressSink, ReclassifyMode,
+    };
+    use avicull::{
+        AssetBundle, BundleDecision, Classification, ManifestDb, OrganizationMode, ReviewState,
+        RoutingTier, SpeciesPrediction,
+    };
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::{Arc, Mutex};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("input");
+    let output = tmp.path().join("output");
+    std::fs::create_dir_all(&input).unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+
+    let cat_dir = output.join("avicull_catalog_files");
+    std::fs::create_dir_all(&cat_dir).unwrap();
+    let db = ManifestDb::open(&cat_dir.join("manifest.sqlite")).unwrap();
+    db.record_run("run_init", &input, &output, false, "{}")
+        .unwrap();
+
+    let stems = ["DSC_2001", "DSC_2002"];
+    let mut decisions = Vec::new();
+    let mut bundles = Vec::new();
+    for (idx, stem) in stems.iter().enumerate() {
+        let img = input.join(format!("{stem}.JPG"));
+        std::fs::write(&img, b"fake-jpg").unwrap();
+        let bundle = AssetBundle {
+            bundle_id: format!("b_sync_{idx}"),
+            source_inode: std::fs::metadata(&img).unwrap().ino(),
+            trip_folder_name: "input".to_string(),
+            original_stem: (*stem).to_string(),
+            primary_image: img,
+            companion_images: vec![],
+            sidecar_files: vec![],
+            capture_timestamp_ms: Some(1_000_000 * (idx as i64 + 1)),
+            gps_coords: None,
+            resolved_location_name: None,
+            relative_path: None,
+        };
+        let dec = BundleDecision {
+            bundle_id: bundle.bundle_id.clone(),
+            burst_id: None,
+            detection_confidence: 1.0,
+            bbox_xyxy_norm: None,
+            frame_confidence: 0.85,
+            final_confidence: 0.85,
+            routing_tier: RoutingTier::ConfirmedSpecies,
+            classification: Classification::granular(avicull::AssetCategory::Bird, "Mallard"),
+            top_predictions: vec![SpeciesPrediction {
+                taxon_id: "bird_mallard".to_string(),
+                folder_slug: "Mallard".to_string(),
+                common_name: "Mallard".to_string(),
+                scientific_name: "Anas platyrhynchos".to_string(),
+                visual_prob: 0.85,
+                geo_prior: 1.0,
+                combined_score: 0.85,
+            }],
+            review_state: ReviewState::None,
+            is_user_override: false,
+        };
+        decisions.push(dec);
+        bundles.push(bundle);
+    }
+    db.record_bundles("run_init", &decisions, &bundles).unwrap();
+    for (bundle, dec) in bundles.iter().zip(decisions.iter()) {
+        let ops = materialize_bundle_hardlinks(bundle, dec, &output, "run_init", false).unwrap();
+        db.record_hardlink_operations(&ops).unwrap();
+    }
+    for dec in &decisions {
+        let dummy_embedding = vec![0.1_f32; 512];
+        db.insert_bundle_decision(dec, &avicull::AssetCategory::Bird, Some(&dummy_embedding))
+            .unwrap();
+    }
+    drop(db);
+
+    let cfg = OrganizeConfig {
+        input: input.clone(),
+        output: Some(output.clone()),
+        mode: OrganizationMode::HierarchicalHardlinkHierarchy,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.99,
+        ..Default::default()
+    };
+    let cancel = CancelToken::new();
+    let cancel_for_sink = cancel.clone();
+    let events = Arc::new(Mutex::new(Vec::<ProgressEvent>::new()));
+    let sink_events = Arc::clone(&events);
+    let sink: ProgressSink = Arc::new(move |evt| {
+        sink_events.lock().unwrap().push(evt.clone());
+        if evt.stage == "reclassify-sync" && evt.current >= 1 {
+            cancel_for_sink.cancel();
+        }
+    });
+
+    let err = run_organize_with_options(&cfg, None, Some(&sink), Some(&cancel))
+        .expect_err("cancellation during reclassify-sync must return an error");
+    assert!(
+        err.to_string().to_lowercase().contains("cancel"),
+        "unexpected error: {err}"
+    );
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.stage == "reclassify-sync" && e.current >= 1),
+        "expected first bundle sync before cancellation"
+    );
+
+    let db = ManifestDb::open(&cat_dir.join("manifest.sqlite")).unwrap();
+    let bundles = db.get_all_bundles(None).unwrap();
+    assert_eq!(bundles.len(), 2);
+    for (decision, _bundle) in &bundles {
+        assert_eq!(
+            decision.routing_tier,
+            RoutingTier::NeedsReview,
+            "committed decisions must be persisted before disk sync begins"
+        );
+    }
+
+    let dir_has_stem = |dir: &std::path::Path, stem: &str| {
+        std::fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .any(|entry| entry.file_name().to_string_lossy().contains(stem))
+        })
+    };
+    let new_synced = stems
+        .iter()
+        .filter(|stem| {
+            dir_has_stem(&output.join("_Needs_Review/Bird/Mallard"), stem)
+                || dir_has_stem(&output.join("_Needs_Review/Mallard"), stem)
+        })
+        .count();
+    let old_remaining = stems
+        .iter()
+        .filter(|stem| dir_has_stem(&output.join("Bird/Mallard"), stem))
+        .count();
+    assert_eq!(
+        new_synced, 1,
+        "partial-run contract: cancellation after first sync leaves one bundle synced"
+    );
+    assert_eq!(
+        old_remaining, 1,
+        "partial-run contract: cancellation leaves one bundle unsynced on disk"
+    );
+}

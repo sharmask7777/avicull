@@ -17,6 +17,7 @@ use crate::catalog::{resolve_manifest_db_path, resolve_operating_root};
 use crate::cli::{
     CleanArgs, Commands, CompactPreviewsArgs, CorrectArgs, CreateMockDatasetArgs, HelpArgs,
     LocationArgs, ModelsArgs, ReclassifyArgs, RelinkArgs, RenderCatalogArgs, ReportArgs, ScanArgs,
+    UpdateArgs,
 };
 use crate::db::ManifestDb;
 use crate::geo::resolve_locations;
@@ -24,8 +25,8 @@ use crate::location::gazetteer::GazetteerEngine;
 use crate::organizer::{clean_run_hardlinks, clean_run_operations, materialize_bundle_hardlinks};
 use crate::scanner::{scan_input_tree_with_skip, validate_volume_and_disjointness};
 use crate::types::{
-    emit_progress, AssetBundle, BundleDecision, CancelToken, OrganizationMode, ProgressSink,
-    RoutingTier, DEFAULT_OUTPUT_DIR,
+    check_cancelled, emit_progress, AssetBundle, BundleDecision, CancelToken, OrganizationMode,
+    ProgressSink, RoutingTier, DEFAULT_OUTPUT_DIR,
 };
 use anyhow::{anyhow, Result};
 use std::borrow::Cow;
@@ -59,14 +60,6 @@ pub fn resolve_reclassify_paths(args: &ReclassifyArgs) -> (PathBuf, Option<PathB
         args.input.clone()
     };
     (operating_root, None)
-}
-
-/// Checks whether cooperative cancellation has been requested for `stage`.
-fn check_cancelled(cancel: Option<&CancelToken>, stage: &str) -> Result<()> {
-    if cancel.is_some_and(CancelToken::is_cancelled) {
-        return Err(anyhow!("{stage} cancelled"));
-    }
-    Ok(())
 }
 
 /// Executes a parsed subcommand that does not require owning the process lifetime.
@@ -114,16 +107,20 @@ pub fn run_command_with_progress(
             crate::organizer::run_organize_with_options(&args, None, progress, cancel)
         }
         Commands::Relink(args) => run_relink(&args, progress, cancel),
-        Commands::Clean(args) => run_clean(&args),
-        Commands::Report(args) => run_report(&args),
+        Commands::Clean(args) => run_clean(&args, progress, cancel),
+        Commands::Report(args) => run_report(&args, progress, cancel),
         Commands::Models(args) => run_models(&args, progress, cancel),
-        Commands::Update(args) => crate::update::perform_self_update(args.check),
-        Commands::Correct(args) => run_correct(&args),
-        Commands::Location(args) => run_location(args),
+        Commands::Update(args) => run_update(&args, progress, cancel),
+        Commands::Correct(args) => run_correct(&args, progress, cancel),
+        Commands::Location(args) => run_location(args, progress, cancel),
         Commands::Help(args) => run_help(&args),
         Commands::CreateMockDataset(args) => run_create_mock_dataset(args),
-        Commands::OrganizeAll(all_args) => crate::organizer::run_organize_all(&all_args),
-        Commands::RenderCatalog(args) => run_render_catalog(&args),
+        Commands::OrganizeAll(all_args) => {
+            crate::organizer::batch::run_organize_all_with_progress(
+                &all_args, progress, cancel,
+            )
+        }
+        Commands::RenderCatalog(args) => run_render_catalog(&args, progress, cancel),
         Commands::CompactPreviews(args) => run_compact_previews(&args, progress, cancel),
         Commands::Reclassify(args) => {
             println!("== avicull reclassify ==");
@@ -362,8 +359,15 @@ fn run_relink(
 ///
 /// Only rename-mode runs write inside `--input`; hierarchy and in-place runs only unlink links
 /// this tool created, and destination inodes are re-verified before unlinking.
-fn run_clean(args: &CleanArgs) -> Result<()> {
+fn run_clean(
+    args: &CleanArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Clean")?;
     println!("== avicull clean ==");
+    emit_progress(progress, "clean", 0, Some(1), "Opening manifest", false);
+    check_cancelled(cancel, "Clean")?;
     let (db_path, db) = open_manifest(
         args.io.db.as_deref(),
         args.io.output.as_deref(),
@@ -371,16 +375,40 @@ fn run_clean(args: &CleanArgs) -> Result<()> {
         None,
     )?;
     let run_id = resolve_run_id(&db, &db_path, args.run_id.as_deref())?;
+    check_cancelled(cancel, "Clean")?;
 
     println!("Cleaning operations for run '{run_id}'...");
     let count = clean_run_operations(&db, &run_id)?;
+    emit_progress(
+        progress,
+        "clean",
+        1,
+        Some(1),
+        "Cleaned recorded operations",
+        false,
+    );
+    check_cancelled(cancel, "Clean")?;
     println!("✓ Cleaned {count} operations for run '{run_id}'.");
     Ok(())
 }
 
 /// Prints stored predictions to stdout as JSON (default), CSV, or an aggregated species table;
 /// unrecognised formats fall back to JSON.
-fn run_report(args: &ReportArgs) -> Result<()> {
+fn run_report(
+    args: &ReportArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Report")?;
+    emit_progress(
+        progress,
+        "report",
+        0,
+        None,
+        "Loading manifest for report",
+        false,
+    );
+    check_cancelled(cancel, "Report")?;
     let (_, db) = open_manifest(
         args.io.db.as_deref(),
         args.io.output.as_deref(),
@@ -391,7 +419,10 @@ fn run_report(args: &ReportArgs) -> Result<()> {
         Some(id) => Some(id.clone()),
         None => db.get_latest_run_id()?,
     };
+    check_cancelled(cancel, "Report")?;
     let cached = db.get_all_bundles(run_id.as_deref())?;
+    emit_progress(progress, "report", 1, Some(1), "Report ready", false);
+    check_cancelled(cancel, "Report")?;
     print!("{}", render_report(&cached, &args.format)?);
     Ok(())
 }
@@ -560,6 +591,35 @@ fn run_models(
     Ok(())
 }
 
+/// Checks for or performs a self-update with progress events and cooperative cancellation.
+fn run_update(
+    args: &UpdateArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Update")?;
+    emit_progress(
+        progress,
+        "update",
+        0,
+        Some(1),
+        "Checking for updates",
+        false,
+    );
+    check_cancelled(cancel, "Update")?;
+    crate::update::perform_self_update(args.check)?;
+    emit_progress(
+        progress,
+        "update",
+        1,
+        Some(1),
+        "Update check complete",
+        false,
+    );
+    check_cancelled(cancel, "Update")?;
+    Ok(())
+}
+
 /// Prints a built-in help topic, or the topic index when none is given.
 ///
 /// # Errors
@@ -574,9 +634,32 @@ fn run_help(args: &HelpArgs) -> Result<()> {
 }
 
 /// Regenerates the standalone HTML catalog from the manifest.
-fn run_render_catalog(args: &RenderCatalogArgs) -> Result<()> {
+fn run_render_catalog(
+    args: &RenderCatalogArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Render catalog")?;
     println!("== avicull render-catalog ==");
+    emit_progress(
+        progress,
+        "render-catalog",
+        0,
+        Some(1),
+        "Rendering HTML catalog",
+        false,
+    );
+    check_cancelled(cancel, "Render catalog")?;
     let catalog_path = crate::organizer::render_catalog_standalone(args)?;
+    emit_progress(
+        progress,
+        "render-catalog",
+        1,
+        Some(1),
+        "Rendered HTML catalog",
+        false,
+    );
+    check_cancelled(cancel, "Render catalog")?;
     println!(
         "✓ Successfully rendered HTML catalog at '{}'",
         catalog_path.display()
@@ -586,8 +669,22 @@ fn run_render_catalog(args: &RenderCatalogArgs) -> Result<()> {
 
 /// Applies a user-specified species/category override, updates the manifest, renames files in
 /// `in-place-rename` mode, and regenerates the catalog.
-fn run_correct(args: &CorrectArgs) -> Result<()> {
+fn run_correct(
+    args: &CorrectArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Correct")?;
     println!("== avicull correct ==");
+    emit_progress(
+        progress,
+        "correct",
+        0,
+        Some(1),
+        "Applying correction",
+        false,
+    );
+    check_cancelled(cancel, "Correct")?;
 
     let (db_path, db) = open_existing_manifest(
         args.io.db.as_deref(),
@@ -620,17 +717,24 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             .unwrap_or_else(|| resolve_operating_root(&db_path)),
     };
 
+    check_cancelled(cancel, "Correct")?;
+    let edit_options = crate::organizer::EditOptions {
+        no_prompt: args.no_prompt,
+        refresh_catalog: true,
+        propagate_burst: args.propagate_burst,
+    };
     let results = if args.validate {
-        crate::organizer::apply_bundle_validation(
+        crate::organizer::apply_bundle_validation_ext(
             &db,
             &operating_root,
             mode,
             &args.file,
             args.io.input.as_deref(),
-            args.propagate_burst,
+            edit_options,
         )?
+        .updated
     } else {
-        crate::organizer::apply_bundle_correction_with_category(
+        crate::organizer::apply_bundle_correction_ext(
             &db,
             &operating_root,
             mode,
@@ -638,9 +742,12 @@ fn run_correct(args: &CorrectArgs) -> Result<()> {
             &args.category,
             &args.species,
             args.io.input.as_deref(),
-            args.propagate_burst,
+            edit_options,
         )?
+        .updated
     };
+    emit_progress(progress, "correct", 1, Some(1), "Applied correction", false);
+    check_cancelled(cancel, "Correct")?;
 
     print!("{}", render_correction_summary(&results));
     Ok(())
@@ -664,8 +771,22 @@ pub fn render_correction_summary(corrections: &[(BundleDecision, AssetBundle)]) 
 
 /// Assigns or overrides the geographic location of a directory or individual bundle and
 /// regenerates the catalog when the operating root exists.
-fn run_location(args: LocationArgs) -> Result<()> {
+fn run_location(
+    args: LocationArgs,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Location")?;
     println!("== avicull location ==");
+    emit_progress(
+        progress,
+        "location",
+        0,
+        Some(1),
+        "Applying location override",
+        false,
+    );
+    check_cancelled(cancel, "Location")?;
 
     let reclassify = args.reclassify;
     let io = args.io.clone();
@@ -675,7 +796,10 @@ fn run_location(args: LocationArgs) -> Result<()> {
         args.io.input.as_deref(),
         None,
     )?;
+    check_cancelled(cancel, "Location")?;
     let _ = confirm_location(&db, &db_path, args)?;
+    emit_progress(progress, "location", 1, Some(1), "Location updated", false);
+    check_cancelled(cancel, "Location")?;
     println!("✓ Location updated");
 
     if reclassify {
@@ -686,7 +810,7 @@ fn run_location(args: LocationArgs) -> Result<()> {
             reclassify: true,
             ..Default::default()
         };
-        crate::organizer::run_organize(&organize_args)?;
+        crate::organizer::run_organize_with_options(&organize_args, None, progress, cancel)?;
     }
 
     Ok(())
@@ -707,7 +831,7 @@ pub fn resolve_location_override(
     })
 }
 
-pub use crate::organizer::{LocationOutcome, LocationUndoEntry};
+pub use crate::organizer::{revert_location_entries, LocationOutcome, LocationUndoEntry};
 
 /// Applies the override and builds the confirmation block for the `location` command.
 ///
@@ -794,7 +918,7 @@ pub fn apply_location(
         file_target.as_deref(),
         resolved,
         crate::organizer::EditOptions {
-            no_prompt: false,
+            no_prompt: true,
             refresh_catalog: true,
             propagate_burst: false,
         },

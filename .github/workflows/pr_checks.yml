@@ -215,7 +215,15 @@ jobs:
       - name: Format, Clippy, and test avicull_gui
         env:
           AVICULL_NO_UPDATE_CHECK: "1"
-        run: (cd avicull_gui && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+        run: (cd avicull_gui && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
+
+      - name: Package and validate macOS app bundle
+        env:
+          AVICULL_NO_UPDATE_CHECK: "1"
+        run: |
+          ./scripts/bundle_gui_app.sh --debug --output target/Avicull.app
+          plutil -lint target/Avicull.app/Contents/Info.plist
+          codesign --verify --deep --strict --verbose=2 target/Avicull.app
 
       - name: Generate deterministic fixture archive and validate HTML parity
         env:
@@ -224,3 +232,11 @@ jobs:
           cargo run --quiet --example generate_fixture_catalog
           cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored
           python3 scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive
+
+      - name: GUI-edited HTML parity
+        env:
+          AVICULL_NO_UPDATE_CHECK: "1"
+          AVICULL_GUI_PARITY_OUTPUT: target/e2e-fixtures/gui_parity_archive
+        run: |
+          (cd avicull_gui && cargo test --locked --test html_parity)
+          python3 scripts/validate_archive_parity.py --input target/e2e-fixtures/gui_parity_archive

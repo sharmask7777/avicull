@@ -146,6 +146,7 @@ pub struct ReviewDiffState {
     pub is_applying: bool,
     pub error: Option<String>,
     pub only_changed: bool,
+    pub stale: bool,
 }
 
 impl ReviewDiffState {
@@ -737,6 +738,7 @@ pub fn render_review_diff_view(
 
     let summary = app.review_diff.summary_counts();
     let visible = app.review_diff.visible_rows();
+    let stale = app.review_diff.stale;
 
     let mut table = div().flex().flex_col().gap_1();
     if app.review_diff.is_loading {
@@ -757,7 +759,7 @@ pub fn render_review_diff_view(
         );
     } else {
         for (idx, row) in visible.iter().enumerate() {
-            let selectable = ReviewDiffState::is_row_selectable(row);
+            let selectable = !stale && ReviewDiffState::is_row_selectable(row);
             let is_taken = app.review_diff.selected_to_apply.contains(&row.bundle_id);
             let bid = row.bundle_id.clone();
 
@@ -939,7 +941,7 @@ pub fn render_review_diff_view(
                             "diff-take-all",
                             "Take All",
                             false,
-                            !app.review_diff.rows.is_empty(),
+                            !app.review_diff.rows.is_empty() && !stale,
                             palette,
                             cx.listener(|this, _ev, _window, cx| {
                                 this.review_diff.take_all();
@@ -969,6 +971,20 @@ pub fn render_review_diff_view(
                         )),
                 ),
         )
+        .when(stale, |el| {
+            el.child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .bg(palette.review_bg)
+                    .text_xs()
+                    .text_color(palette.review)
+                    .child(
+                        "Preview is stale after newer edits — click Run Preview to refresh before taking changes.",
+                    ),
+            )
+        })
         .when_some(app.review_diff.error.clone(), |el, err| {
             el.child(
                 div()

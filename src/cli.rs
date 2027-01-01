@@ -727,6 +727,10 @@ pub struct CorrectArgs {
     /// Validate the current AI classification as human-approved without changing species
     #[arg(long, default_value_t = false)]
     pub validate: bool,
+
+    /// Run non-interactively without prompting for ambiguous queries or spellings
+    #[arg(long, default_value_t = false)]
+    pub no_prompt: bool,
 }
 
 /// Arguments for the `compact-previews` subcommand.

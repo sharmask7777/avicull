@@ -7,7 +7,7 @@ use crate::types::{CATALOG_FILES_DIR, LEGACY_CATALOG_FILES_DIR};
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Maximum long-edge dimension in pixels for disk previews in `avicull_catalog_files/previews/`.
@@ -764,21 +764,58 @@ fn validate_encoded_image(bytes: &[u8]) -> Option<&'static str> {
     Some(mime_for_image_format(format))
 }
 
-fn try_read_validated_image(
-    path: &Path,
-    source_label: &'static str,
-    seen_evicted: &mut bool,
-) -> Option<PreviewBytesResult> {
-    // Check Darwin SF_DATALESS before any open() call to avoid FileProvider hydration faults.
-    if crate::types::is_dataless_file(path) {
-        *seen_evicted = true;
-        return None;
+type DatalessPredicate<'a> = &'a dyn Fn(&Path) -> bool;
+
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn is_safe_rooted_candidate(candidate: &Path, canonical_root: &Path) -> bool {
+    if !is_regular_non_symlink(candidate) {
+        return false;
     }
-    let meta = fs::metadata(path).ok()?;
+    fs::canonicalize(candidate).is_ok_and(|resolved| resolved.starts_with(canonical_root))
+}
+
+fn read_regular_file_no_follow(path: &Path) -> Option<Vec<u8>> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() == 0 {
         return None;
     }
-    let bytes = fs::read(path).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some(bytes)
+}
+
+fn try_read_validated_image(
+    path: &Path,
+    canonical_root: &Path,
+    source_label: &'static str,
+    seen_evicted: &mut bool,
+    is_dataless: DatalessPredicate<'_>,
+) -> Option<PreviewBytesResult> {
+    // Check Darwin SF_DATALESS before any open() call to avoid FileProvider hydration faults.
+    // This runs before symlink rejection so a symlink to a dataless placeholder still
+    // surfaces CloudEvicted rather than silently degrading to Missing.
+    if is_dataless(path) {
+        *seen_evicted = true;
+        return None;
+    }
+    if !is_safe_rooted_candidate(path, canonical_root) {
+        return None;
+    }
+    let bytes = read_regular_file_no_follow(path)?;
     let mime = validate_encoded_image(&bytes)?;
     Some(PreviewBytesResult::Bytes {
         data: bytes,
@@ -871,12 +908,16 @@ fn preview_cache_candidates(
 fn try_read_cached_preview(
     row: &super::service::CatalogRow,
     output_root: &Path,
+    canonical_root: &Path,
     seen_evicted: &mut bool,
+    is_dataless: DatalessPredicate<'_>,
 ) -> Option<PreviewBytesResult> {
     for (candidate, label) in
         preview_cache_candidates(output_root, &row.original_stem, row.subdirectory.as_deref())
     {
-        if let Some(res) = try_read_validated_image(&candidate, label, seen_evicted) {
+        if let Some(res) =
+            try_read_validated_image(&candidate, canonical_root, label, seen_evicted, is_dataless)
+        {
             return Some(res);
         }
     }
@@ -885,11 +926,19 @@ fn try_read_cached_preview(
 
 fn try_read_local_source_image(
     row: &super::service::CatalogRow,
+    canonical_root: &Path,
     seen_evicted: &mut bool,
+    is_dataless: DatalessPredicate<'_>,
 ) -> Option<PreviewBytesResult> {
     // Try local companion image first (e.g. paired JPEG alongside RAW).
     for companion in &row.companion_images {
-        if let Some(res) = try_read_validated_image(companion, "companion_image", seen_evicted) {
+        if let Some(res) = try_read_validated_image(
+            companion,
+            canonical_root,
+            "companion_image",
+            seen_evicted,
+            is_dataless,
+        ) {
             return Some(res);
         }
     }
@@ -900,21 +949,26 @@ fn try_read_local_source_image(
     }
 
     let active_primary = row.active_primary_path();
-    if crate::types::is_dataless_file(active_primary) {
+    if is_dataless(active_primary) {
         *seen_evicted = true;
         return None;
     }
 
     if is_web_renderable_path(active_primary) {
-        return try_read_validated_image(active_primary, "primary_image", seen_evicted);
+        return try_read_validated_image(
+            active_primary,
+            canonical_root,
+            "primary_image",
+            seen_evicted,
+            is_dataless,
+        );
     }
 
     // On-demand embedded JPEG preview extraction from local camera RAW files.
-    let meta = fs::metadata(active_primary).ok()?;
-    if !meta.is_file() || meta.len() == 0 {
+    if !is_safe_rooted_candidate(active_primary, canonical_root) {
         return None;
     }
-    let raw_bytes = fs::read(active_primary).ok()?;
+    let raw_bytes = read_regular_file_no_follow(active_primary)?;
     let embedded = extract_embedded_jpeg_preview(&raw_bytes)?;
     let mime = validate_encoded_image(&embedded)?;
     Some(PreviewBytesResult::Bytes {
@@ -933,21 +987,37 @@ fn try_read_local_source_image(
 /// 4. On-demand embedded JPEG extracted from a local camera RAW file
 ///
 /// When `high_res == true`, checks local companion/source images before cached WebP previews.
-/// Corrupt or truncated preview files fall through gracefully without panicking.
+/// Cache and source candidates that are symlinks or resolve outside the canonical `output_root`
+/// are rejected; corrupt or truncated preview files fall through gracefully without panicking.
 #[must_use]
 pub fn resolve_preview_bytes(
     row: &super::service::CatalogRow,
     output_root: &Path,
     high_res: bool,
 ) -> PreviewBytesResult {
-    let mut seen_evicted = row.is_evicted;
+    resolve_preview_bytes_with_dataless(row, output_root, high_res, &crate::types::is_dataless_file)
+}
 
-    let result = if high_res {
-        try_read_local_source_image(row, &mut seen_evicted)
-            .or_else(|| try_read_cached_preview(row, output_root, &mut seen_evicted))
+fn resolve_preview_bytes_with_dataless(
+    row: &super::service::CatalogRow,
+    output_root: &Path,
+    high_res: bool,
+    is_dataless: DatalessPredicate<'_>,
+) -> PreviewBytesResult {
+    let mut seen_evicted = row.is_evicted;
+    let canonical_root = fs::canonicalize(output_root).ok();
+
+    let result = if let Some(root) = canonical_root.as_deref() {
+        if high_res {
+            try_read_local_source_image(row, root, &mut seen_evicted, is_dataless).or_else(|| {
+                try_read_cached_preview(row, output_root, root, &mut seen_evicted, is_dataless)
+            })
+        } else {
+            try_read_cached_preview(row, output_root, root, &mut seen_evicted, is_dataless)
+                .or_else(|| try_read_local_source_image(row, root, &mut seen_evicted, is_dataless))
+        }
     } else {
-        try_read_cached_preview(row, output_root, &mut seen_evicted)
-            .or_else(|| try_read_local_source_image(row, &mut seen_evicted))
+        None
     };
 
     if let Some(bytes) = result {
@@ -956,5 +1026,100 @@ pub fn resolve_preview_bytes(
         PreviewBytesResult::CloudEvicted
     } else {
         PreviewBytesResult::Missing
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::service::CatalogRow;
+    use crate::types::{AssetCategory, ReviewState, RoutingTier};
+    use image::{ImageBuffer, Rgb};
+    use std::fs;
+    use tempfile::TempDir;
+
+    fn sample_image_bytes(format: image::ImageFormat) -> Vec<u8> {
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_fn(8, 6, |x, y| Rgb([(x * 20) as u8, (y * 30) as u8, 96]));
+        let dyn_img = image::DynamicImage::ImageRgb8(img);
+        if format == image::ImageFormat::WebP {
+            webp::Encoder::from_image(&dyn_img)
+                .unwrap()
+                .encode(75.0)
+                .to_vec()
+        } else {
+            let mut cursor = std::io::Cursor::new(Vec::new());
+            dyn_img.write_to(&mut cursor, format).unwrap();
+            cursor.into_inner()
+        }
+    }
+
+    fn test_row(root: &Path, stem: &str) -> CatalogRow {
+        CatalogRow {
+            bundle_id: format!("b-{stem}"),
+            original_stem: stem.to_string(),
+            primary_image: root.join(format!("{stem}.ARW")),
+            current_path: root.join(format!("{stem}.ARW")),
+            companion_images: vec![],
+            sidecar_files: vec![],
+            relative_path: Some(PathBuf::from(format!("{stem}.ARW"))),
+            trip_folder_name: "Trip".to_string(),
+            subdirectory: None,
+            capture_timestamp_ms: None,
+            capture_date: None,
+            location_name: None,
+            location_source: None,
+            burst_id: None,
+            assigned_species: "Painted Stork".to_string(),
+            assigned_species_slug: "Painted_Stork".to_string(),
+            scientific_name: None,
+            category: AssetCategory::Bird,
+            routing_tier: RoutingTier::ConfirmedSpecies,
+            frame_confidence: 0.9,
+            confidence: 0.9,
+            detection_confidence: 0.9,
+            is_user_override: false,
+            review_state: ReviewState::None,
+            top_predictions: vec![],
+            is_local: false,
+            is_evicted: false,
+        }
+    }
+
+    #[test]
+    fn test_preview_checks_symlink_target_dataless_before_rejecting_symlink() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("archive");
+        let previews_dir = root.join(CATALOG_FILES_DIR).join("previews");
+        fs::create_dir_all(&previews_dir).unwrap();
+
+        let target = temp.path().join("evicted.webp");
+        fs::write(&target, sample_image_bytes(image::ImageFormat::WebP)).unwrap();
+        let link = previews_dir.join("IMG_DATALESS.webp");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let target_canon = fs::canonicalize(&target).unwrap();
+        let predicate =
+            |path: &Path| fs::canonicalize(path).is_ok_and(|resolved| resolved == target_canon);
+
+        let row = test_row(&root, "IMG_DATALESS");
+        assert_eq!(
+            resolve_preview_bytes_with_dataless(&row, &root, false, &predicate),
+            PreviewBytesResult::CloudEvicted
+        );
+
+        let target_jpg = temp.path().join("evicted_source.jpg");
+        fs::write(&target_jpg, sample_image_bytes(image::ImageFormat::Jpeg)).unwrap();
+        let companion = root.join("IMG_SOURCE.JPG");
+        std::os::unix::fs::symlink(&target_jpg, &companion).unwrap();
+        let target_jpg_canon = fs::canonicalize(&target_jpg).unwrap();
+        let source_predicate =
+            |path: &Path| fs::canonicalize(path).is_ok_and(|resolved| resolved == target_jpg_canon);
+
+        let mut source_row = test_row(&root, "IMG_SOURCE");
+        source_row.companion_images = vec![companion];
+        assert_eq!(
+            resolve_preview_bytes_with_dataless(&source_row, &root, false, &source_predicate),
+            PreviewBytesResult::CloudEvicted
+        );
     }
 }

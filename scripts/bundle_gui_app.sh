@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 # Package the pure-UI GPUI desktop shell as a macOS app bundle at target/Avicull.app.
-# Usage: ./scripts/bundle_gui_app.sh [--icon /path/to/AppIcon.icns] [--output /path/to/Avicull.app] [--debug]
+# Usage: ./scripts/bundle_gui_app.sh [--icon /path/to/AppIcon.icns] [--output /path/to/Avicull.app] [--debug] [--target <triple>]
+# Env: AVICULL_CODESIGN_IDENTITY (default: "-" ad-hoc), AVICULL_NOTARIZATION_PROFILE (optional notarytool keychain profile)
+# Target: explicit --target <triple> or CARGO_BUILD_TARGET (build.target in .cargo/config.toml is not read)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GUI_DIR="${ROOT_DIR}/avicull_gui"
@@ -10,6 +11,7 @@ PROFILE="release"
 CARGO_FLAG="--release"
 OUTPUT_APP="${ROOT_DIR}/target/Avicull.app"
 ICON_PATH=""
+TARGET_TRIPLE=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -34,8 +36,16 @@ while [[ $# -gt 0 ]]; do
       CARGO_FLAG=""
       shift
       ;;
+    --target)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "error: --target requires a target triple argument" >&2
+        exit 2
+      fi
+      TARGET_TRIPLE="$2"
+      shift 2
+      ;;
     -h|--help)
-      sed -n '3,5p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -67,14 +77,27 @@ if [[ -z "${APP_VERSION}" ]]; then
   exit 1
 fi
 
-echo "Building avicull_gui (${PROFILE})..."
+echo "Building avicull_gui (${PROFILE}${TARGET_TRIPLE:+, target ${TARGET_TRIPLE}})..."
+BUILD_ARGS=(build --locked)
 if [[ -n "${CARGO_FLAG}" ]]; then
-  (cd "${GUI_DIR}" && cargo build "${CARGO_FLAG}")
-else
-  (cd "${GUI_DIR}" && cargo build)
+  BUILD_ARGS+=("${CARGO_FLAG}")
 fi
+if [[ -n "${TARGET_TRIPLE}" ]]; then
+  BUILD_ARGS+=(--target "${TARGET_TRIPLE}")
+fi
+(cd "${GUI_DIR}" && cargo "${BUILD_ARGS[@]}")
 
-BIN_SRC="${GUI_DIR}/target/${PROFILE}/avicull_gui"
+TARGET_DIR="$(cd "${GUI_DIR}" && cargo metadata --format-version 1 --no-deps --locked | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
+if [[ -z "${TARGET_DIR}" || ! -d "${TARGET_DIR}" ]]; then
+  echo "error: failed to resolve cargo target directory from avicull_gui metadata" >&2
+  exit 1
+fi
+EFFECTIVE_TARGET="${TARGET_TRIPLE:-${CARGO_BUILD_TARGET:-}}"
+BIN_DIR="${TARGET_DIR}"
+if [[ -n "${EFFECTIVE_TARGET}" ]]; then
+  BIN_DIR="${BIN_DIR}/${EFFECTIVE_TARGET}"
+fi
+BIN_SRC="${BIN_DIR}/${PROFILE}/avicull_gui"
 if [[ ! -f "${BIN_SRC}" ]]; then
   echo "error: built binary not found at ${BIN_SRC}" >&2
   exit 1
@@ -131,8 +154,42 @@ ${ICON_PLIST_ENTRY}</dict>
 </plist>
 EOF
 
-if command -v plutil >/dev/null 2>&1; then
-  plutil -lint "${CONTENTS_DIR}/Info.plist"
+if ! command -v plutil >/dev/null 2>&1; then
+  echo "error: plutil is required to validate ${CONTENTS_DIR}/Info.plist" >&2
+  exit 1
+fi
+plutil -lint "${CONTENTS_DIR}/Info.plist"
+
+if ! command -v codesign >/dev/null 2>&1; then
+  echo "error: codesign is required to sign ${OUTPUT_APP}" >&2
+  exit 1
+fi
+SIGN_IDENTITY="${AVICULL_CODESIGN_IDENTITY:--}"
+SIGN_ARGS=(--force --deep --sign "${SIGN_IDENTITY}")
+if [[ "${SIGN_IDENTITY}" != "-" ]]; then
+  SIGN_ARGS+=(--options runtime --timestamp)
+fi
+echo "Signing ${OUTPUT_APP} with identity '${SIGN_IDENTITY}'..."
+codesign "${SIGN_ARGS[@]}" "${OUTPUT_APP}"
+codesign --verify --deep --strict --verbose=2 "${OUTPUT_APP}"
+
+if [[ -n "${AVICULL_NOTARIZATION_PROFILE:-}" ]]; then
+  if [[ "${SIGN_IDENTITY}" == "-" ]]; then
+    echo "error: AVICULL_NOTARIZATION_PROFILE requires a Developer ID identity via AVICULL_CODESIGN_IDENTITY" >&2
+    exit 1
+  fi
+  if ! command -v xcrun >/dev/null 2>&1; then
+    echo "error: xcrun is required for notarization" >&2
+    exit 1
+  fi
+  NOTARIZE_DIR="$(mktemp -d)"
+  trap 'rm -rf "${NOTARIZE_DIR}"' EXIT
+  ZIP_PATH="${NOTARIZE_DIR}/Avicull.zip"
+  ditto -c -k --keepParent "${OUTPUT_APP}" "${ZIP_PATH}"
+  echo "Submitting ${OUTPUT_APP} for notarization (profile: ${AVICULL_NOTARIZATION_PROFILE})..."
+  xcrun notarytool submit "${ZIP_PATH}" --keychain-profile "${AVICULL_NOTARIZATION_PROFILE}" --wait
+  xcrun stapler staple "${OUTPUT_APP}"
+  codesign --verify --deep --strict --verbose=2 "${OUTPUT_APP}"
 fi
 
 echo "Bundled ${OUTPUT_APP} (version ${APP_VERSION}, profile ${PROFILE})"

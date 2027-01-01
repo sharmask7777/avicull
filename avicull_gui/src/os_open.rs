@@ -1,8 +1,5 @@
 //! Thin macOS OS-integration helpers using `/usr/bin/open`.
 
-// Narrowly scoped exception: macOS Finder/default-app/URL opening via `/usr/bin/open`.
-#![allow(clippy::disallowed_methods)]
-
 use std::path::Path;
 use std::process::Command;
 
@@ -10,6 +7,8 @@ use anyhow::{bail, Context, Result};
 
 const OPEN_BIN: &str = "/usr/bin/open";
 
+// Narrowly scoped exception: macOS Finder/default-app/URL opening via `/usr/bin/open`.
+#[allow(clippy::disallowed_methods)]
 fn run_open(args: &[&std::ffi::OsStr], action: &str) -> Result<()> {
     let output = Command::new(OPEN_BIN)
         .args(args)

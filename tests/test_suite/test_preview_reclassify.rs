@@ -22,7 +22,8 @@ use avicull::types::{
 };
 use std::fs;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 use tempfile::tempdir;
 
 type TableSnapshot = (Vec<String>, Vec<String>);
@@ -510,6 +511,205 @@ fn test_reclassify_apply_preserves_missing_and_zero_embeddings_like_preview() {
         zero_blob_len,
         Some(2048),
         "apply must preserve existing all-zero embedding blob rather than clearing it to NULL"
+    );
+}
+
+fn seed_single_bundle_reclassify_db(root: &Path) -> (ManifestDb, PathBuf) {
+    let trip_dir = root.join("Ranthambore");
+    fs::create_dir_all(&trip_dir).expect("create trip dir");
+    let db_path = trip_dir
+        .join(avicull::catalog::CATALOG_FILES_DIR)
+        .join("manifest.sqlite");
+    fs::create_dir_all(db_path.parent().expect("parent")).expect("create catalog dir");
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+    db.record_run("run_init", &trip_dir, &trip_dir, false, "{}")
+        .expect("record run");
+
+    let bundle = make_bundle(&trip_dir, "b_models_1", "DSC_0040", Some("DSC_0040.JPG"));
+    let dec = make_saiga_vs_chinkara_decision("b_models_1", ReviewState::None, false);
+    db.record_bundles(
+        "run_init",
+        std::slice::from_ref(&dec),
+        std::slice::from_ref(&bundle),
+    )
+    .expect("record bundle");
+    let emb = valid_embedding();
+    db.insert_bundle_decision(&dec, &AssetCategory::Mammalia, Some(&emb))
+        .expect("insert decision");
+    (db, trip_dir)
+}
+
+fn dir_immutability_snapshot(dir: &Path) -> Vec<(String, u64, Option<SystemTime>)> {
+    let mut rows: Vec<(String, u64, Option<SystemTime>)> = fs::read_dir(dir)
+        .expect("read dir")
+        .flatten()
+        .map(|entry| {
+            let meta = entry.metadata().expect("metadata");
+            (
+                entry.file_name().to_string_lossy().to_string(),
+                meta.len(),
+                meta.modified().ok(),
+            )
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    rows
+}
+
+fn write_sentinel(models_dir: &Path) -> PathBuf {
+    let sentinel = models_dir.join("sentinel.bin");
+    fs::write(&sentinel, b"sentinel-content").expect("write sentinel");
+    let old_time = SystemTime::now() - Duration::from_secs(30);
+    let _ = fs::File::open(&sentinel)
+        .expect("open sentinel")
+        .set_modified(old_time);
+    sentinel
+}
+
+#[test]
+fn test_preview_reclassify_does_not_mutate_models_directory() {
+    let temp = tempdir().expect("create tempdir");
+    let (db, trip_dir) = seed_single_bundle_reclassify_db(temp.path());
+    let models_dir = temp.path().join("models_readonly");
+    fs::create_dir_all(&models_dir).expect("create models dir");
+    let sentinel = write_sentinel(&models_dir);
+
+    let entries_before = dir_immutability_snapshot(&models_dir);
+    let sentinel_mtime_before = fs::metadata(&sentinel)
+        .expect("stat sentinel")
+        .modified()
+        .expect("sentinel mtime");
+    let db_before = snapshot_db(&db);
+
+    let cfg = OrganizeConfig {
+        input: trip_dir.clone(),
+        dry_run: true,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.65,
+        models_dir: Some(models_dir.clone()),
+        no_prompt: true,
+        ..Default::default()
+    };
+    preview_reclassify(&db, &trip_dir, &cfg).expect("preview must succeed");
+
+    assert!(
+        !models_dir.join("regional_checklists.json").exists(),
+        "preview_reclassify must not extract regional_checklists.json"
+    );
+    assert_eq!(
+        dir_immutability_snapshot(&models_dir),
+        entries_before,
+        "preview_reclassify must leave models directory contents and mtimes unchanged"
+    );
+    assert_eq!(
+        fs::metadata(&sentinel)
+            .expect("stat sentinel")
+            .modified()
+            .expect("sentinel mtime"),
+        sentinel_mtime_before,
+        "preview_reclassify must not touch sentinel mtime"
+    );
+    assert_eq!(
+        snapshot_db(&db),
+        db_before,
+        "preview_reclassify must not mutate SQLite"
+    );
+}
+
+#[test]
+fn test_reclassify_dry_run_does_not_mutate_models_directory_and_apply_refreshes_checklist() {
+    let temp = tempdir().expect("create tempdir");
+    let (db, trip_dir) = seed_single_bundle_reclassify_db(temp.path());
+    let models_dir = temp.path().join("models_dry");
+    fs::create_dir_all(&models_dir).expect("create models dir");
+    let sentinel = write_sentinel(&models_dir);
+
+    let entries_before = dir_immutability_snapshot(&models_dir);
+    let sentinel_mtime_before = fs::metadata(&sentinel)
+        .expect("stat sentinel")
+        .modified()
+        .expect("sentinel mtime");
+    let db_before = snapshot_db(&db);
+
+    let mut cfg = OrganizeConfig {
+        input: trip_dir.clone(),
+        dry_run: true,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.65,
+        models_dir: Some(models_dir.clone()),
+        no_prompt: true,
+        ..Default::default()
+    };
+    reclassify_from_cached_embeddings(&db, &trip_dir, &cfg).expect("dry run must succeed");
+
+    assert!(
+        !models_dir.join("regional_checklists.json").exists(),
+        "dry-run reclassify must not extract regional_checklists.json"
+    );
+    assert_eq!(
+        dir_immutability_snapshot(&models_dir),
+        entries_before,
+        "dry-run reclassify must leave models directory contents and mtimes unchanged"
+    );
+    assert_eq!(
+        fs::metadata(&sentinel)
+            .expect("stat sentinel")
+            .modified()
+            .expect("sentinel mtime"),
+        sentinel_mtime_before,
+        "dry-run reclassify must not touch sentinel mtime"
+    );
+    assert_eq!(
+        snapshot_db(&db),
+        db_before,
+        "dry-run reclassify must not mutate SQLite"
+    );
+
+    cfg.dry_run = false;
+    reclassify_from_cached_embeddings(&db, &trip_dir, &cfg)
+        .expect("non-dry-run reclassify must succeed");
+    let checklist = models_dir.join("regional_checklists.json");
+    assert!(
+        checklist.exists(),
+        "normal non-dry-run reclassify must still refresh regional_checklists.json"
+    );
+    assert_eq!(
+        fs::read(&checklist).expect("read checklist"),
+        avicull::classifier::EMBEDDED_REGIONAL_CHECKLISTS_JSON.as_bytes(),
+        "refreshed checklist must match embedded asset"
+    );
+}
+
+#[test]
+fn test_preview_and_dry_run_do_not_create_missing_models_directory() {
+    let temp = tempdir().expect("create tempdir");
+    let (db, trip_dir) = seed_single_bundle_reclassify_db(temp.path());
+    let missing_models_dir = temp.path().join("does_not_exist").join("models");
+
+    let cfg = OrganizeConfig {
+        input: trip_dir.clone(),
+        dry_run: true,
+        reclassify: true,
+        reclassify_mode: ReclassifyMode::Fast,
+        min_confidence: 0.65,
+        models_dir: Some(missing_models_dir.clone()),
+        no_prompt: true,
+        ..Default::default()
+    };
+
+    preview_reclassify(&db, &trip_dir, &cfg).expect("preview must succeed with missing models dir");
+    assert!(
+        !missing_models_dir.exists(),
+        "preview_reclassify must not create a nonexistent requested models directory"
+    );
+
+    reclassify_from_cached_embeddings(&db, &trip_dir, &cfg)
+        .expect("dry run must succeed with missing models dir");
+    assert!(
+        !missing_models_dir.exists(),
+        "dry-run reclassify must not create a nonexistent requested models directory"
     );
 }
 

@@ -14,8 +14,20 @@ use crate::types::{
 use anyhow::{bail, Result};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// Computes `(is_local, is_evicted)` for an active primary path without opening file contents.
+///
+/// Dataless inspection follows symlink targets through `is_dataless_file`; existing local files
+/// must resolve (via non-opening metadata) to a regular file rather than a directory or special
+/// entry. Evicted paths short-circuit locality so no further metadata traversal is attempted.
+pub fn active_primary_locality(active_path: &Path) -> (bool, bool) {
+    let is_evicted = is_dataless_file(active_path);
+    let is_local = !is_evicted && fs::metadata(active_path).is_ok_and(|meta| meta.is_file());
+    (is_local, is_evicted)
+}
 
 /// Lightweight, embedding-free projection of a single catalog bundle for UI and query consumers.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,13 +89,15 @@ pub struct CatalogRow {
 }
 
 impl CatalogRow {
-    /// Returns the active primary path, preferring `current_path` when it exists on disk.
+    /// Returns the active primary path (`current_path` when set, else `primary_image`).
+    ///
+    /// This is a pure path accessor and never performs filesystem metadata checks.
     #[must_use]
     pub fn active_primary_path(&self) -> &Path {
-        if self.current_path.exists() {
-            &self.current_path
-        } else {
+        if self.current_path.as_os_str().is_empty() {
             &self.primary_image
+        } else {
+            &self.current_path
         }
     }
 
@@ -263,8 +277,7 @@ impl CatalogSnapshot {
             }
 
             let active_path = item.active_primary_path();
-            let is_evicted = is_dataless_file(active_path);
-            let is_local = !is_evicted && active_path.exists();
+            let (is_local, is_evicted) = active_primary_locality(active_path);
 
             let row_idx = rows.len();
             if let Some(ref bid) = decision.burst_id {

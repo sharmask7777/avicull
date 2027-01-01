@@ -169,6 +169,7 @@ impl CatalogGridState {
             .and_then(|pos| self.filtered_indices.get(pos))
             .and_then(|&row_idx| snap.rows.get(row_idx))
             .map(|r| r.bundle_id.clone());
+        let prev_active_pos = self.active_index;
 
         let filter = CatalogFilter {
             category: self.category_filter.clone(),
@@ -207,6 +208,10 @@ impl CatalogGridState {
             self.filtered_indices
                 .iter()
                 .position(|&ri| snap.rows.get(ri).is_some_and(|r| r.bundle_id == prev_id))
+                .or_else(|| {
+                    let max_index = self.filtered_indices.len() - 1;
+                    prev_active_pos.map(|pos| pos.min(max_index))
+                })
                 .or(Some(0))
         } else {
             Some(0)
@@ -393,7 +398,11 @@ impl CatalogGridState {
             return false;
         }
         self.last_visible_range = Some(visible_rows);
-        self.viewport_generation = self.viewport_generation.wrapping_add(1);
+        let baseline = self
+            .viewport_generation
+            .max(cache.current_generation())
+            .saturating_add(1);
+        self.viewport_generation = baseline;
         cache.set_viewport_generation(self.viewport_generation);
         true
     }

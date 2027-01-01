@@ -15,21 +15,31 @@ echo -e "\n${BOLD}${BLUE}==============================================${NC}"
 echo -e "${BOLD}${BLUE}  avicull Verification Pipeline               ${NC}"
 echo -e "${BOLD}${BLUE}==============================================${NC}\n"
 
-# Dynamically set CARGO_BUILD_JOBS and TEST_THREADS to physical performance cores if on Apple Silicon,
-# capped to prevent memory pressure on 16GB machines while preserving UI responsiveness.
-if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
-    PERF_CORES=$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || true)
-    if [ -n "$PERF_CORES" ] && [ "$PERF_CORES" -gt 0 ]; then
-        if [ "$PERF_CORES" -gt 4 ]; then
-            export CARGO_BUILD_JOBS=4
-        else
-            export CARGO_BUILD_JOBS="$PERF_CORES"
-        fi
-    fi
-fi
+# Keep local verification resource-bounded by default (safe on 16GB machines and
+# keeps the desktop responsive). Every value below preserves an explicit override.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 
-# Limit test threads to 4 to prevent RAM saturation during concurrent integration tests
-RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+# Cap child ML/BLAS/tokenizer thread fan-out when unset. Integration tests spawn
+# parallel Python Torch inference subprocesses (~0.8-1.3GB each); without these
+# caps every subprocess would try to use all CPU cores.
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-1}"
+export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-1}"
+export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
+
+# Run heavy child commands at reduced CPU priority when `nice` is available.
+run_low_priority() {
+    if command -v nice >/dev/null 2>&1; then
+        nice -n 10 "$@"
+    else
+        "$@"
+    fi
+}
+
+echo -e "${BOLD}Resource limits:${NC} CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} RUST_TEST_THREADS=${RUST_TEST_THREADS} OMP_NUM_THREADS=${OMP_NUM_THREADS} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS} TOKENIZERS_PARALLELISM=${TOKENIZERS_PARALLELISM}"
 
 # Preflight Tooling Checks
 command -v cargo >/dev/null 2>&1 || {
@@ -52,7 +62,7 @@ fi
 
 # 2. Rust Compiler Check
 echo -e "${BOLD}[2/9] Running compiler check on all targets (cargo check --all-targets)...${NC}"
-if cargo check --all-targets; then
+if run_low_priority cargo check --all-targets; then
     echo -e "${GREEN}✓ cargo check passed.${NC}\n"
 else
     echo -e "${RED}✗ cargo check failed.${NC}\n"
@@ -61,8 +71,8 @@ fi
 
 # 3. Rust Linter (Clippy)
 echo -e "${BOLD}[3/9] Running strict Rust linter (cargo clippy --all-targets --all-features -- -D warnings)...${NC}"
-if cargo clippy --all-targets --all-features -- -D warnings; then
-    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && cargo clippy --workspace -- -D warnings); then
+if run_low_priority cargo clippy --all-targets --all-features -- -D warnings; then
+    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && run_low_priority cargo clippy --workspace -- -D warnings); then
         echo -e "${RED}✗ cargo clippy reported warnings or errors in avicull_lints/.${NC}\n"
         exit 1
     fi
@@ -131,7 +141,7 @@ fi
 # 4. Unit & Integration Tests
 export AVICULL_NO_UPDATE_CHECK=1
 echo -e "${BOLD}[4/9] Running unit and integration tests (cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads=${RUST_TEST_THREADS})...${NC}"
-if cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
+if run_low_priority cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
     echo -e "${GREEN}✓ cargo test passed.${NC}\n"
 else
     echo -e "${RED}✗ cargo test failed.${NC}\n"
@@ -141,7 +151,7 @@ fi
 # 5. Python Verification Suite (ruff, mypy, pytest with >= 95% coverage)
 echo -e "${BOLD}[5/9] Running Python verification suite (scripts/verify_python.sh)...${NC}"
 if [ -x "./scripts/verify_python.sh" ]; then
-    if ./scripts/verify_python.sh; then
+    if run_low_priority ./scripts/verify_python.sh; then
         echo -e "${GREEN}✓ Python verification suite passed.${NC}\n"
     else
         echo -e "${RED}✗ Python verification suite failed.${NC}\n"
@@ -155,7 +165,7 @@ fi
 # 6. Cargo Deny Check (Supply-Chain Security, Bans & Licenses)
 echo -e "${BOLD}[6/9] Checking dependency supply-chain security and licenses (cargo deny check)...${NC}"
 if command -v cargo-deny >/dev/null 2>&1 || cargo deny --version >/dev/null 2>&1; then
-    if cargo deny check; then
+    if run_low_priority cargo deny check; then
         echo -e "${GREEN}✓ cargo deny check passed.${NC}\n"
     else
         echo -e "${RED}✗ cargo deny check reported security advisory, license, or ban violations.${NC}\n"
@@ -186,8 +196,8 @@ fi
 # 7b. Deterministic fixtures + catalog ↔ manifest parity
 echo -e "${BOLD}[7b/9] Generating fixtures and checking catalog/manifest parity...${NC}"
 # Deterministic fixtures (target/e2e-fixtures) seeded from real manifests.
-cargo run --quiet --example generate_fixture_catalog >/dev/null
-cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
+run_low_priority cargo run --quiet --example generate_fixture_catalog >/dev/null
+run_low_priority cargo test --quiet --test test_suite -- test_e2e_fixture_generation --include-ignored >/dev/null
 if command -v uv >/dev/null 2>&1; then
     if uv run python scripts/validate_archive_parity.py --input target/e2e-fixtures/parity_archive; then
         echo -e "${GREEN}✓ Catalog/manifest parity passed.${NC}\n"
@@ -203,7 +213,7 @@ fi
 echo -e "${BOLD}[7/9] Running Playwright E2E UI smoke test (all specs)...${NC}"
 if command -v npm >/dev/null 2>&1 && [ -d "tests/e2e/node_modules" ]; then
     # shellcheck disable=SC2086
-    if AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
+    if run_low_priority env AVICULL_NO_UPDATE_CHECK=1 npm --prefix tests/e2e test -- --project=chromium; then
         echo -e "${GREEN}✓ Playwright E2E UI smoke test passed.${NC}\n"
     else
         echo -e "${RED}✗ Playwright E2E UI smoke test failed.${NC}\n"
@@ -215,7 +225,7 @@ fi
 
 # 8. Rust Documentation Verification
 echo -e "${BOLD}[8/9] Checking Rust documentation (RUSTDOCFLAGS=\"-D warnings\" cargo doc --no-deps)...${NC}"
-if RUSTDOCFLAGS="-D warnings" cargo doc --no-deps; then
+if run_low_priority env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps; then
     echo -e "${GREEN}✓ Rust documentation check passed (zero warnings).${NC}\n"
 else
     echo -e "${RED}✗ Rust documentation check reported warnings or errors.${NC}\n"

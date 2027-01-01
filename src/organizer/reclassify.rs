@@ -36,6 +36,21 @@ pub struct ReclassifyDiffRow {
     pub changed: bool,
 }
 
+impl ReclassifyDiffRow {
+    /// Returns `true` when `live` matches this row's captured preview state and is still
+    /// unreviewed, meaning the preview proposal can safely be applied to the live manifest.
+    #[must_use]
+    pub fn matches_live(&self, live: &BundleDecision) -> bool {
+        if live.is_human_reviewed() {
+            return false;
+        }
+        super::resolve_category_for_decision(live) == self.current_category
+            && live.assigned_species_slug() == self.current_species_slug
+            && live.routing_tier == self.current_tier
+            && (live.final_confidence - self.current_confidence).abs() <= 1e-4
+    }
+}
+
 /// Returns `true` if `embedding` is a valid non-zero 512-dimensional vector.
 #[must_use]
 pub(crate) fn has_valid_embedding(embedding: &[f32]) -> bool {

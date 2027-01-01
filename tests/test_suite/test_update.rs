@@ -22,6 +22,18 @@ fn test_parse_semver() {
     assert_eq!(parse_semver("0.0.0"), Some((0, 0, 0)));
     // Edge: large version numbers
     assert_eq!(parse_semver("100.200.300"), Some((100, 200, 300)));
+    // SemVer 2.0 forbids leading zeroes in numeric core and prerelease identifiers.
+    assert_eq!(parse_semver("01.2.3"), None);
+    assert_eq!(parse_semver("1.02.3"), None);
+    assert_eq!(parse_semver("1.2.03"), None);
+    assert_eq!(parse_semver("1.2.3-01"), None);
+    assert_eq!(parse_semver("1.2.3-rc.01"), None);
+    // Build metadata may contain leading zeroes and is ignored for precedence.
+    assert_eq!(parse_semver("1.2.3+001"), Some((1, 2, 3)));
+    assert_eq!(parse_semver("1.2.3-rc.1+001"), Some((1, 2, 3)));
+    // Zero itself is a valid numeric identifier.
+    assert_eq!(parse_semver("0.0.0"), Some((0, 0, 0)));
+    assert_eq!(parse_semver("1.2.3-0"), Some((1, 2, 3)));
 }
 
 #[test]
@@ -51,6 +63,54 @@ fn test_is_newer_version() {
     // Unparseable versions never report as newer
     assert!(!is_newer_version("not-a-version", "also-not"));
     assert!(!is_newer_version("0.2.1", "invalid"));
+}
+
+#[test]
+fn test_is_newer_version_semver_precedence() {
+    // Release outranks prerelease of the same core version.
+    assert!(is_newer_version("0.3.0-rc1", "v0.3.0"));
+    assert!(is_newer_version("0.3.0-rc1", "0.3.0"));
+    assert!(!is_newer_version("0.3.0", "0.3.0-rc1"));
+
+    // Prerelease candidates still compare core versions first.
+    assert!(is_newer_version("0.2.82", "0.3.0-beta.1"));
+    assert!(is_newer_version("0.2.82", "0.3.0-rc.1"));
+    assert!(!is_newer_version("0.3.0-rc.1", "0.2.82"));
+
+    // Build metadata is ignored for precedence.
+    assert!(is_newer_version("0.2.82", "v0.3.0+build.5"));
+    assert!(!is_newer_version("0.3.0", "0.3.0+build.5"));
+    assert!(!is_newer_version("0.3.0+build.5", "0.3.0"));
+    assert!(!is_newer_version("0.3.0+alpha", "0.3.0+beta"));
+    assert!(!is_newer_version("0.3.0-rc1+alpha", "0.3.0-rc1+beta"));
+
+    // SemVer 2.0 prerelease identifier ordering.
+    assert!(is_newer_version("0.3.0-alpha", "0.3.0-alpha.1"));
+    assert!(is_newer_version("0.3.0-alpha.1", "0.3.0-alpha.beta"));
+    assert!(is_newer_version("0.3.0-alpha.beta", "0.3.0-beta"));
+    assert!(is_newer_version("0.3.0-beta", "0.3.0-beta.2"));
+    assert!(is_newer_version("0.3.0-beta.2", "0.3.0-beta.11"));
+    assert!(is_newer_version("0.3.0-beta.11", "0.3.0-rc.1"));
+
+    // Malformed versions never report as newer.
+    assert!(!is_newer_version("0.2.1", "1.2.3-"));
+    assert!(!is_newer_version("0.2.1", "1.2.3+"));
+    assert!(!is_newer_version("0.2.1", "1.2.3-.."));
+    assert!(!is_newer_version("0.2.1", "1.2.3-rc..1"));
+    assert!(!is_newer_version("0.2.1", "1.2.3.4"));
+    assert!(!is_newer_version("v", "0.3.0"));
+}
+
+#[test]
+fn test_is_newer_version_rejects_malformed_leading_zero_identifiers() {
+    // Leading zeroes in numeric identifiers are malformed under SemVer 2.0.
+    assert!(!is_newer_version("0.2.1", "1.2.3-01"));
+    assert!(!is_newer_version("0.2.1", "01.2.3"));
+    assert!(!is_newer_version("0.2.1", "1.02.3"));
+    assert!(!is_newer_version("0.2.1", "1.2.03"));
+    assert!(!is_newer_version("0.2.1", "1.2.3-rc.01"));
+    assert!(!is_newer_version("01.2.3", "0.2.4"));
+    assert!(!is_newer_version("1.2.3-01", "1.2.3-02"));
 }
 
 #[test]

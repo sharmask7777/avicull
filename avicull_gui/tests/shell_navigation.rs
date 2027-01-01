@@ -1,13 +1,21 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+
 use std::path::PathBuf;
 
 use avicull::cli_descriptors::CommandId;
 use avicull::db::{ChildSyncRecord, ManifestDb};
 use avicull::help::{list_topics, HelpTopic};
 use avicull::types::{
-    AssetBundle, AssetCategory, BundleDecision, Classification, ReviewState, RoutingTier,
-    SpeciesPrediction, CATALOG_FILES_DIR,
+    AssetBundle, AssetCategory, BundleDecision, CancelToken, Classification, ReviewState,
+    RoutingTier, SpeciesPrediction, CATALOG_FILES_DIR,
 };
-use avicull_gui::app::{sanitize_window_size, ActiveView, AvicullApp, ToastLevel};
+use avicull_gui::app::{sanitize_window_size, ActiveJob, ActiveView, AvicullApp, ToastLevel};
 use avicull_gui::palette::PaletteItemKind;
 use avicull_gui::prefs::GuiPrefs;
 use gpui::{size, TestAppContext, VisualTestContext};
@@ -416,6 +424,143 @@ fn test_render_and_keystroke_dispatch_cmd_k_type_escape_and_cmd_b(cx: &mut TestA
         window.refresh();
     });
     vcx.run_until_parked();
+}
+
+fn wait_until_shell<F>(
+    cx: &mut TestAppContext,
+    window: gpui::WindowHandle<AvicullApp>,
+    mut predicate: F,
+) where
+    F: FnMut(&AvicullApp) -> bool,
+{
+    for _ in 0..150 {
+        cx.run_until_parked();
+        let done = window
+            .read_with(cx, |app, _| predicate(app))
+            .expect("read app");
+        if done {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    cx.run_until_parked();
+    let done = window
+        .read_with(cx, |app, _| predicate(app))
+        .expect("read app");
+    assert!(done, "timed out waiting for async condition");
+}
+
+fn seed_stale_operation_flags(app: &mut AvicullApp) {
+    app.review_diff.is_loading = true;
+    app.review_diff.is_applying = true;
+    app.locations.is_applying = true;
+    app.evicted.is_hydrating = true;
+    app.active_job = Some(ActiveJob {
+        label: "Slow stale job".to_string(),
+        stage: "stale".to_string(),
+        current: 0,
+        total: Some(1),
+        message: String::new(),
+        cancel: CancelToken::default(),
+    });
+}
+
+#[gpui::test]
+fn test_failed_archive_load_resets_operation_flags_and_keeps_previous_archive_usable(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_valid_archive(tmp.path(), false);
+    let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
+    window
+        .update(cx, |app, _window, cx| {
+            app.open_archive(tmp.path().to_path_buf(), cx);
+        })
+        .expect("open valid archive");
+    wait_until_shell(cx, window, |app| app.snapshot.is_some());
+
+    window
+        .update(cx, |app, _window, cx| {
+            seed_stale_operation_flags(app);
+            app.open_archive(tmp.path().join("does-not-exist"), cx);
+        })
+        .expect("open missing archive");
+
+    wait_until_shell(cx, window, |app| {
+        !app.is_loading_archive && app.error_banner.is_some()
+    });
+    window
+        .read_with(cx, |app, _| {
+            assert_eq!(
+                app.active_archive.as_deref(),
+                Some(tmp.path()),
+                "failed load must keep previous archive snapshot usable"
+            );
+            assert!(!app.review_diff.is_loading);
+            assert!(!app.review_diff.is_applying);
+            assert!(!app.locations.is_applying);
+            assert!(!app.evicted.is_hydrating);
+            assert!(app.active_job.is_none());
+        })
+        .expect("verify failed load flags");
+
+    // Controls must remain runnable on the previous archive after the failed load.
+    window
+        .update(cx, |app, _window, cx| {
+            app.load_review_diff_preview(cx);
+        })
+        .expect("load preview after failed archive open");
+    wait_until_shell(cx, window, |app| {
+        !app.review_diff.is_loading && app.review_diff.error.is_none()
+    });
+}
+
+#[gpui::test]
+fn test_archive_switch_resets_sticky_flags_and_superseded_completions_do_not_wedge(
+    cx: &mut TestAppContext,
+) {
+    let tmp_a = tempfile::tempdir().expect("tempdir a");
+    let tmp_b = tempfile::tempdir().expect("tempdir b");
+    seed_valid_archive(tmp_a.path(), false);
+    seed_valid_archive(tmp_b.path(), false);
+    let window = cx.add_window(|_, cx| AvicullApp::with_prefs(GuiPrefs::default(), false, cx));
+    window
+        .update(cx, |app, _window, cx| {
+            app.open_archive(tmp_a.path().to_path_buf(), cx);
+        })
+        .expect("open A");
+    wait_until_shell(cx, window, |app| app.snapshot.is_some());
+
+    window
+        .update(cx, |app, _window, cx| {
+            seed_stale_operation_flags(app);
+            // Start a real slow operation on A, then immediately supersede with archive B.
+            app.load_review_diff_preview(cx);
+            app.open_archive(tmp_b.path().to_path_buf(), cx);
+        })
+        .expect("switch archive with in-flight operation");
+    wait_until_shell(cx, window, |app| {
+        app.active_archive.as_deref() == Some(tmp_b.path()) && !app.is_loading_archive
+    });
+    window
+        .read_with(cx, |app, _| {
+            assert!(!app.review_diff.is_loading);
+            assert!(!app.review_diff.is_applying);
+            assert!(!app.locations.is_applying);
+            assert!(!app.evicted.is_hydrating);
+            assert!(app.active_job.is_none());
+        })
+        .expect("verify flags reset on new archive");
+
+    window
+        .update(cx, |app, _window, cx| {
+            app.set_active_view(ActiveView::ReviewDiff, cx);
+            app.load_review_diff_preview(cx);
+        })
+        .expect("start preview on B");
+    wait_until_shell(cx, window, |app| {
+        !app.review_diff.is_loading && app.review_diff.error.is_none()
+    });
 }
 
 #[gpui::test]

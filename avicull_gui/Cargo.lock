@@ -474,7 +474,7 @@ dependencies = [
 
 [[package]]
 name = "avicull"
-version = "0.2.82"
+version = "0.2.85"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2811,7 +2811,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.57.0",
 ]
 
 [[package]]

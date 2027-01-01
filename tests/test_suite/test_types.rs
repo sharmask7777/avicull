@@ -355,6 +355,38 @@ fn test_write_file_atomically_and_dataless_primitives() {
     assert!(!is_dataless_file(&dir.path().join("missing_file.jpg")));
 }
 
+#[cfg(unix)]
+#[test]
+fn test_is_dataless_file_preserves_symlinks_without_following_or_reading() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let target = dir.path().join("target.jpg");
+    std::fs::write(&target, b"not-dataless-target-bytes").expect("write target");
+    let link = dir.path().join("link.jpg");
+    std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+    assert!(!is_dataless_file(&target));
+    assert!(!is_dataless_file(&link));
+
+    let link_meta = std::fs::symlink_metadata(&link).expect("lstat link");
+    assert!(
+        link_meta.file_type().is_symlink(),
+        "is_dataless_file must not replace or modify the symlink"
+    );
+    assert_eq!(std::fs::read_link(&link).expect("read link target"), target);
+    assert_eq!(
+        std::fs::read(&link).expect("read target through link"),
+        b"not-dataless-target-bytes"
+    );
+
+    let dangling = dir.path().join("dangling.jpg");
+    std::os::unix::fs::symlink(dir.path().join("missing.jpg"), &dangling)
+        .expect("create dangling symlink");
+    assert!(
+        !is_dataless_file(&dangling),
+        "dangling symlink must not report dataless"
+    );
+}
+
 #[test]
 fn test_has_user_override_tracks_the_raw_field() {
     let mut decision = BundleDecision {

@@ -31,20 +31,14 @@ impl ManifestDb {
             );
             return Ok(0);
         }
-        let child_mode = child_db.get_latest_run_mode().ok().flatten();
+        let child_mode = child_db.get_latest_run_mode()?;
         let state_fp = child_db.child_state_fingerprint(&latest_run_id)?;
 
-        // Cleanse prior child records if re-importing (only after child_db is verified & read)
-        {
-            let conn = self.lock_conn()?;
-            conn.execute_batch("BEGIN IMMEDIATE;")?;
-        }
+        let conn = self.lock_conn()?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
 
         let res = (|| -> Result<usize> {
-            {
-                let conn = self.lock_conn()?;
-                Self::prune_child_records_on_conn(&conn, &child_key)?;
-            }
+            Self::prune_child_records_on_conn(&conn, &child_key)?;
 
             if child_bundles.is_empty() {
                 let sync_record = ChildSyncRecord {
@@ -56,7 +50,7 @@ impl ManifestDb {
                     // Legacy column stores the deterministic child_state_fingerprint digest.
                     deep_mtime_secs: state_fp,
                 };
-                self.record_child_sync(&sync_record)?;
+                Self::record_child_sync_on_conn(&conn, &sync_record)?;
                 return Ok(0);
             }
 
@@ -73,7 +67,8 @@ impl ManifestDb {
                 }
                 None => r#"{"source":"child_manifest_import"}"#,
             };
-            self.record_run(
+            Self::record_run_on_conn(
+                &conn,
                 &import_run_id,
                 rel_subdir,
                 rel_subdir,
@@ -98,14 +93,21 @@ impl ManifestDb {
                 bundles.push(bundle);
             }
 
-            self.record_bundles(&import_run_id, &decisions, &bundles)?;
-            self.complete_run(&import_run_id)?;
+            let was_dataless_flags = vec![false; decisions.len()];
+            Self::record_bundles_with_locality_on_conn(
+                &conn,
+                &import_run_id,
+                &decisions,
+                &bundles,
+                &was_dataless_flags,
+            )?;
+            Self::complete_run_on_conn(&conn, &import_run_id)?;
 
             // Import child directory locations
             {
                 let dir_locs = {
-                    let conn = child_db.lock_conn()?;
-                    let mut stmt = conn.prepare(
+                    let child_conn = child_db.lock_conn()?;
+                    let mut stmt = child_conn.prepare(
                     "SELECT path_key, resolved_name, region_code, latitude, longitude, source, updated_at FROM directory_locations",
                 )?;
                     let mut rows = stmt.query([])?;
@@ -137,53 +139,48 @@ impl ManifestDb {
                         longitude: lon,
                         source: src,
                     };
-                    let _ = self.set_directory_location(&k, &loc);
+                    Self::set_directory_location_on_conn(&conn, &k, &loc)?;
                 }
             }
 
             // Import child bundle location overrides
-            if let Ok(child_bundle_locs) = child_db.list_bundle_location_entries() {
-                for (bundle_id, loc) in child_bundle_locs {
-                    let _ = self.set_bundle_location(&bundle_id, &loc);
-                }
+            let child_bundle_locs = child_db.list_bundle_location_entries()?;
+            for (bundle_id, loc) in child_bundle_locs {
+                Self::set_bundle_location_on_conn(&conn, &bundle_id, &loc)?;
             }
 
             // Import child skipped directory locations
-            if let Ok(child_skipped) = child_db.get_all_skipped_directory_locations() {
-                for key in child_skipped {
-                    let full_key = if key == "." || key.is_empty() {
-                        rel_subdir.to_string_lossy().to_string()
-                    } else if !Path::new(&key).starts_with(rel_subdir) {
-                        rel_subdir.join(&key).to_string_lossy().to_string()
-                    } else {
-                        key
-                    };
-                    let _ = self.mark_directory_location_skipped(&full_key);
-                }
+            let child_skipped = child_db.get_all_skipped_directory_locations()?;
+            for key in child_skipped {
+                let full_key = if key == "." || key.is_empty() {
+                    rel_subdir.to_string_lossy().to_string()
+                } else if !Path::new(&key).starts_with(rel_subdir) {
+                    rel_subdir.join(&key).to_string_lossy().to_string()
+                } else {
+                    key
+                };
+                Self::mark_directory_location_skipped_on_conn(&conn, &full_key)?;
             }
 
             // Import child thumbnails
-            if let Ok(child_thumbs) = child_db.get_all_thumbnails() {
-                if !child_thumbs.is_empty() {
-                    let thumb_slice: Vec<(&str, &str)> = child_thumbs
-                        .iter()
-                        .map(|(b, u)| (b.as_str(), u.as_str()))
-                        .collect();
-                    self.store_thumbnails_bulk(&thumb_slice)?;
-                }
+            let child_thumbs = child_db.get_all_thumbnails()?;
+            if !child_thumbs.is_empty() {
+                let thumb_slice: Vec<(&str, &str)> = child_thumbs
+                    .iter()
+                    .map(|(b, u)| (b.as_str(), u.as_str()))
+                    .collect();
+                Self::store_thumbnails_bulk_on_conn(&conn, &thumb_slice)?;
             }
 
             // Import child bundle decisions and visual embeddings
-            if let Ok(child_decisions) = child_db.query_decisions() {
-                let conn = self.lock_conn()?;
-                for (dec, cat, emb) in child_decisions {
-                    insert_bundle_decision(&conn, &dec, &cat, emb.as_deref())?;
-                }
+            let child_decisions = child_db.query_decisions()?;
+            for (dec, cat, emb) in child_decisions {
+                insert_bundle_decision(&conn, &dec, &cat, emb.as_deref())?;
             }
 
             // Record child sync entry in parent_child_sync
             let sync_record = ChildSyncRecord {
-                child_rel_path: child_key,
+                child_rel_path: child_key.clone(),
                 manifest_path: child_db_path.to_string_lossy().to_string(),
                 child_last_run_id: latest_run_id,
                 imported_at: Utc::now().to_rfc3339(),
@@ -191,23 +188,31 @@ impl ManifestDb {
                 // Legacy column stores the deterministic child_state_fingerprint digest.
                 deep_mtime_secs: state_fp,
             };
-            self.record_child_sync(&sync_record)?;
+            Self::record_child_sync_on_conn(&conn, &sync_record)?;
 
             Ok(bundles.len())
         })();
 
         match res {
             Ok(n) => {
-                let conn = self.lock_conn()?;
-                conn.execute_batch("COMMIT;")?;
+                if let Err(commit_err) = conn.execute_batch("COMMIT;") {
+                    return match conn.execute_batch("ROLLBACK;") {
+                        Ok(()) => Err(anyhow::anyhow!(
+                            "Failed to commit child manifest import for '{child_key}': {commit_err}"
+                        )),
+                        Err(rollback_err) => Err(anyhow::anyhow!(
+                            "Failed to commit child manifest import for '{child_key}' ({commit_err}) and failed to roll back ({rollback_err})"
+                        )),
+                    };
+                }
                 Ok(n)
             }
-            Err(e) => {
-                if let Ok(conn) = self.lock_conn() {
-                    let _ = conn.execute_batch("ROLLBACK;");
-                }
-                Err(e)
-            }
+            Err(err) => match conn.execute_batch("ROLLBACK;") {
+                Ok(()) => Err(err),
+                Err(rollback_err) => Err(anyhow::anyhow!(
+                    "Child manifest import failed ({err:#}) and failed to roll back: {rollback_err}"
+                )),
+            },
         }
     }
 
@@ -408,6 +413,13 @@ impl ManifestDb {
     /// Returns error if SQLite execution fails.
     pub fn record_child_sync(&self, sync: &ChildSyncRecord) -> Result<()> {
         let conn = self.lock_conn()?;
+        Self::record_child_sync_on_conn(&conn, sync)
+    }
+
+    pub(super) fn record_child_sync_on_conn(
+        conn: &rusqlite::Connection,
+        sync: &ChildSyncRecord,
+    ) -> Result<()> {
         conn.execute(
             r#"
             INSERT INTO parent_child_sync (

@@ -4,7 +4,7 @@
 //! - Discovers immediate subdirectories under `--input`.
 //! - Filters out hidden directories (`.*`), `birds_hierarchy`, `@eaDir`, and `.photoslibrary` bundles.
 //! - Sorts candidate subdirectories alphabetically for deterministic execution.
-//! - Executes [`run_organize`] sequentially on each child directory, creating independent child
+//! - Executes [`crate::organizer::run_organize_with_options`] sequentially on each child directory, creating independent child
 //!   manifests (`avicull_catalog_files/manifest.sqlite`) and standalone catalogs (`catalog.html`).
 //! - If `no_parent_catalog` is false, runs a final root pass to discover and roll up all child
 //!   manifests into an aggregated root catalog and manifest.
@@ -14,10 +14,11 @@ use crate::catalog::{
     CATALOG_FILES_DIR, DEFAULT_CATALOG_FILENAME,
 };
 use crate::db::ManifestDb;
-use crate::organizer::run_organize;
-use crate::types::OrganizationMode;
-use crate::types::{OrganizeAllConfig, OrganizeConfig, DEFAULT_OUTPUT_DIR};
-use anyhow::{bail, Context, Result};
+use crate::types::{
+    check_cancelled, emit_progress, CancelToken, OrganizationMode, OrganizeAllConfig,
+    OrganizeConfig, ProgressSink, DEFAULT_OUTPUT_DIR,
+};
+use anyhow::{anyhow, bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -157,6 +158,14 @@ pub fn build_parent_organize_args<'a>(
     }
 }
 
+/// Returns whether a child organize error represents cooperative cancellation.
+///
+/// Child pipelines only emit cancellation errors when the shared token is cancelled, so the
+/// shared token state is authoritative rather than substring matching on error text.
+fn child_error_is_cancellation(cancel: Option<&CancelToken>, _err: &anyhow::Error) -> bool {
+    cancel.is_some_and(CancelToken::is_cancelled)
+}
+
 /// Executes sequential organization across all immediate subdirectories in `args.input`.
 ///
 /// Discovers subdirectories, filters ignored folders, sorts them alphabetically,
@@ -177,6 +186,21 @@ pub fn build_parent_organize_args<'a>(
 pub fn run_organize_all<'a>(
     args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
 ) -> Result<()> {
+    run_organize_all_with_progress(args, None, None)
+}
+
+/// Executes sequential organization across all immediate subdirectories with progress events
+/// and cooperative cancellation checked between child trips and before the parent rollup.
+///
+/// # Errors
+/// Returns an error if directory traversal fails, all child directories fail to organize,
+/// cancellation is requested, or the parent rollup fails.
+pub(crate) fn run_organize_all_with_progress<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Organize-all")?;
     let args = args.into();
     let args = args.as_ref();
     println!("== avicull organize-all ==");
@@ -199,10 +223,20 @@ pub fn run_organize_all<'a>(
     );
 
     let total_count = child_dirs.len();
+    emit_progress(
+        progress,
+        "organize-all",
+        0,
+        Some(total_count),
+        "Starting batch organization",
+        false,
+    );
+    check_cancelled(cancel, "Organize-all")?;
     let mut successful_count = 0;
     let mut failed_subdirs: Vec<(PathBuf, anyhow::Error)> = Vec::new();
 
     for (idx, child_dir) in child_dirs.iter().enumerate() {
+        check_cancelled(cancel, "Organize-all")?;
         if args.view_only {
             println!(
                 "\n[{}/{}] Re-rendering catalog for subdirectory '{}'...",
@@ -232,6 +266,15 @@ pub fn run_organize_all<'a>(
                         child_dir.display()
                     );
                     successful_count += 1;
+                    emit_progress(
+                        progress,
+                        "organize-all",
+                        idx + 1,
+                        Some(total_count),
+                        "Skipped up-to-date subdirectory",
+                        false,
+                    );
+                    check_cancelled(cancel, "Organize-all")?;
                     continue;
                 }
                 Ok(crate::scanner::probe::DirectoryProbeResult::RequiresProcessing(ref reason)) => {
@@ -254,11 +297,14 @@ pub fn run_organize_all<'a>(
         }
 
         let child_args = build_child_organize_args(child_dir, args);
-        match run_organize(&child_args) {
+        match crate::organizer::run_organize_with_options(&child_args, None, progress, cancel) {
             Ok(()) => {
                 successful_count += 1;
             }
             Err(e) => {
+                if child_error_is_cancellation(cancel, &e) {
+                    return Err(anyhow!("Organize-all cancelled: {e}"));
+                }
                 eprintln!(
                     "Warning: Failed to organize child subdirectory '{}': {e}",
                     child_dir.display()
@@ -266,6 +312,15 @@ pub fn run_organize_all<'a>(
                 failed_subdirs.push((child_dir.clone(), e));
             }
         }
+        emit_progress(
+            progress,
+            "organize-all",
+            idx + 1,
+            Some(total_count),
+            "Processed subdirectory",
+            false,
+        );
+        check_cancelled(cancel, "Organize-all")?;
     }
 
     println!("\nOrganized {successful_count}/{total_count} subdirectories successfully.");
@@ -281,18 +336,29 @@ pub fn run_organize_all<'a>(
         bail!("All {total_count} child subdirectories failed to organize.");
     }
 
+    check_cancelled(cancel, "Organize-all")?;
     if !args.no_parent_catalog && successful_count > 0 {
         println!(
             "\n[Rollup] Generating aggregated parent catalog for '{}'...",
             args.input.display()
         );
-        run_parent_rollup(args, &child_dirs).with_context(|| {
+        run_parent_rollup_with_control(args, &child_dirs, progress, cancel).with_context(|| {
             format!(
                 "Failed to generate parent rollup catalog for '{}'",
                 args.input.display()
             )
         })?;
     }
+    check_cancelled(cancel, "Organize-all")?;
+    emit_progress(
+        progress,
+        "organize-all",
+        total_count,
+        Some(total_count),
+        "Batch organization complete",
+        false,
+    );
+    check_cancelled(cancel, "Organize-all")?;
 
     println!("\n✓ organize-all completed successfully.");
     Ok(())
@@ -323,6 +389,20 @@ pub fn run_parent_rollup<'a>(
     args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
     child_dirs: &[PathBuf],
 ) -> Result<()> {
+    run_parent_rollup_with_control(args, child_dirs, None, None)
+}
+
+/// Executes aggregated parent rollup with progress reporting and cooperative cancellation.
+///
+/// # Errors
+/// Returns an error if cancelled, filesystem operations fail, or database queries fail.
+pub(crate) fn run_parent_rollup_with_control<'a>(
+    args: impl Into<std::borrow::Cow<'a, OrganizeAllConfig>>,
+    child_dirs: &[PathBuf],
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    check_cancelled(cancel, "Parent rollup")?;
     let args = args.into();
     let args = args.as_ref();
     let operating_root = if args.mode == OrganizationMode::HierarchicalHardlinkHierarchy {
@@ -366,7 +446,16 @@ pub fn run_parent_rollup<'a>(
     let mut valid_child_rel_paths = Vec::with_capacity(child_dirs.len());
     let mut child_contexts: std::collections::HashMap<String, (ManifestDb, PathBuf)> =
         std::collections::HashMap::with_capacity(child_dirs.len());
-    for child_dir in child_dirs {
+    for (idx, child_dir) in child_dirs.iter().enumerate() {
+        check_cancelled(cancel, "Parent rollup")?;
+        emit_progress(
+            progress,
+            "rollup",
+            idx,
+            Some(child_dirs.len()),
+            "Synchronizing child manifest",
+            false,
+        );
         let child_name = child_dir
             .file_name()
             .unwrap_or_default()
@@ -465,6 +554,17 @@ pub fn run_parent_rollup<'a>(
         child_contexts.insert(child_name, (child_db, child_op_root));
     }
 
+    check_cancelled(cancel, "Parent rollup")?;
+    emit_progress(
+        progress,
+        "rollup",
+        child_dirs.len(),
+        Some(child_dirs.len()),
+        "Parent manifest synchronized",
+        false,
+    );
+    check_cancelled(cancel, "Parent rollup")?;
+
     // Prune child records whose directory no longer exists on disk
     let pruned = staging_db.prune_missing_children(&valid_child_rel_paths)?;
     if pruned > 0 && args.verbose {
@@ -522,6 +622,7 @@ pub fn run_parent_rollup<'a>(
     drop(staging_db);
 
     // Atomically commit staged database to target parent manifest path
+    check_cancelled(cancel, "Parent rollup")?;
     if let Some(parent) = parent_manifest_path.parent() {
         fs::create_dir_all(parent).with_context(|| {
             format!(
@@ -554,6 +655,7 @@ pub fn run_parent_rollup<'a>(
     }
 
     // Generate root catalog.html with ThumbnailEmbeddingPolicy::Suppressed
+    check_cancelled(cancel, "Catalog generation")?;
     println!(
         "Generating aggregated parent offline HTML photo catalog at '{}'...",
         catalog_path.display()
@@ -565,6 +667,7 @@ pub fn run_parent_rollup<'a>(
         &catalog_path,
         ThumbnailEmbeddingPolicy::Suppressed,
     )?;
+    check_cancelled(cancel, "Catalog generation")?;
 
     println!(
         "✓ Aggregated parent rollup complete ({} photos across {} trips).",
@@ -573,4 +676,28 @@ pub fn run_parent_rollup<'a>(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_child_error_containing_cancel_without_token_is_not_cancellation() {
+        let err = anyhow!("preflight cancelled by configuration");
+        assert!(
+            !child_error_is_cancellation(None, &err),
+            "no token must never be treated as cancellation"
+        );
+        let token = CancelToken::new();
+        assert!(
+            !child_error_is_cancellation(Some(&token), &err),
+            "error text mentioning cancel must not be treated as cancellation without a cancelled token"
+        );
+        token.cancel();
+        assert!(
+            child_error_is_cancellation(Some(&token), &err),
+            "cancelled shared token must be treated as cancellation"
+        );
+    }
 }
