@@ -645,11 +645,91 @@ fn test_confirm_location_reports_the_applied_override() {
     assert_eq!(lines.len(), 2);
     assert!(lines[0].starts_with("✓ Set directory 'Trip_A' location to 'Keoladeo"));
     assert!(lines[0].contains("(region: 'IN-RJ')"));
-    assert!(lines[1].starts_with("✓ Regenerated photo catalog"));
+    assert!(lines[1].starts_with("✓ Wrote catalog with updated locations to"));
+}
+
+const LEGACY_APPLY_LOCATION_CHILD_ENV: &str = "AVICULL_LEGACY_APPLY_LOCATION_CHILD";
+
+#[test]
+fn test_legacy_apply_location_ambiguous_query_child() {
+    if std::env::var(LEGACY_APPLY_LOCATION_CHILD_ENV)
+        .ok()
+        .as_deref()
+        != Some("1")
+    {
+        return;
+    }
+    let dir = tempdir().expect("create tempdir");
+    let root = dir.path();
+    let db = ManifestDb::open_or_create(&root.join("manifest.sqlite")).expect("open db");
+    db.record_run("run-legacy", root, root, false, "{}")
+        .expect("record run");
+
+    for (id, trip) in [("bundle-a", "Trip_A"), ("bundle-b", "Trip_B")] {
+        let trip_dir = root.join(trip);
+        fs::create_dir_all(&trip_dir).expect("create trip dir");
+        let img = trip_dir.join("DSC_0001.JPG");
+        fs::write(&img, b"payload").expect("write image");
+        let mut bundle = synthetic_pair().1;
+        bundle.bundle_id = id.to_string();
+        bundle.trip_folder_name = trip.to_string();
+        bundle.original_stem = "DSC_0001".to_string();
+        bundle.source_inode = fs::metadata(&img).expect("stat image").ino();
+        bundle.primary_image = img;
+        bundle.relative_path = Some(std::path::PathBuf::from(format!("{trip}/DSC_0001.JPG")));
+        db.record_bundle("run-legacy", &bundle, &decision_for(id))
+            .expect("record bundle");
+    }
+
+    let resolved = avicull::location::resolver::ResolvedLocation {
+        name: "Keoladeo".to_string(),
+        region_code: "IN-RJ".to_string(),
+        latitude: 27.16,
+        longitude: 77.52,
+        source: "override_coord".to_string(),
+    };
+    let err =
+        avicull::cli_runtime::apply_location(&db, ".", &Some("DSC_0001".to_string()), &resolved)
+            .expect_err("ambiguous query must fail without stdin");
+    let msg = err.to_string();
+    assert!(
+        msg.contains("Multiple photo bundles matched query 'DSC_0001'"),
+        "ambiguous query must report non-interactive disambiguation, got: {msg}"
+    );
+    assert!(
+        msg.contains("Trip_A/DSC_0001.JPG") && msg.contains("Trip_B/DSC_0001.JPG"),
+        "error must list disambiguation paths, got: {msg}"
+    );
 }
 
 #[test]
-fn test_apply_location_to_directory_writes_no_catalog() {
+fn test_legacy_apply_location_ambiguous_query_returns_error_without_stdin() {
+    let exe = std::env::current_exe().expect("resolve current test executable");
+    let output = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "test_cli_runtime::test_legacy_apply_location_ambiguous_query_child",
+            "--nocapture",
+        ])
+        .env("AVICULL_FORCE_INTERACTIVE", "1")
+        .env(LEGACY_APPLY_LOCATION_CHILD_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "child test failed: stdout={stdout} stderr={stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "child test filter did not execute the target test: stdout={stdout} stderr={stderr}"
+    );
+}
+
+#[test]
+fn test_apply_location_to_directory_writes_catalog() {
     // The project root is the manifest's own directory, which exists, so the refresh path runs.
     let dir = tempdir().unwrap();
     let project_root = seed_project_input(&dir.path().join("Project/Trip_A"));
@@ -671,9 +751,17 @@ fn test_apply_location_to_directory_writes_no_catalog() {
         outcome.summary,
         "✓ Set directory 'Trip_A' location to 'Keoladeo' (region: 'IN-RJ')"
     );
+    let catalog = outcome
+        .catalog_path
+        .expect("directory override with refresh_catalog must write the project catalog");
     assert_eq!(
-        outcome.catalog_path, None,
-        "directory overrides do not rewrite a bundle catalog"
+        catalog.parent().and_then(|p| p.canonicalize().ok()),
+        project_root.canonicalize().ok()
+    );
+    assert!(
+        catalog.exists(),
+        "catalog must exist at {}",
+        catalog.display()
     );
     let stored = db
         .get_directory_location("Trip_A")
@@ -681,13 +769,6 @@ fn test_apply_location_to_directory_writes_no_catalog() {
         .expect("directory location must be recorded");
     assert_eq!(stored.name, "Keoladeo");
 
-    let catalog = avicull::cli_runtime::refresh_catalog_after_location(&db, &project_root)
-        .expect("an existing project root must be regenerated");
-    assert!(
-        catalog.exists(),
-        "catalog must exist at {}",
-        catalog.display()
-    );
     let html = fs::read_to_string(&catalog).unwrap();
     let payload = html
         .split(r#"<script id="catalog-data" type="application/json">"#)

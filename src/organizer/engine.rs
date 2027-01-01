@@ -615,6 +615,24 @@ fn resolve_or_prompt_models_dir(
     requested: Option<PathBuf>,
     no_prompt: bool,
 ) -> Result<Option<PathBuf>> {
+    resolve_models_dir_internal(requested, no_prompt, true)
+}
+
+/// Read-only model-directory resolution for previews and dry runs: never prompts and
+/// never creates directories or extracts regional checklists.
+fn resolve_models_dir_readonly(
+    requested: Option<PathBuf>,
+    no_prompt: bool,
+) -> Result<Option<PathBuf>> {
+    resolve_models_dir_internal(requested, no_prompt, false)
+}
+
+fn resolve_models_dir_internal(
+    requested: Option<PathBuf>,
+    no_prompt: bool,
+    sync_checklists: bool,
+) -> Result<Option<PathBuf>> {
+    let allow_prompt = !no_prompt && sync_checklists;
     let resolved = if let Some(r) = requested {
         Some(r)
     } else {
@@ -641,7 +659,7 @@ fn resolve_or_prompt_models_dir(
                         }
                     }
                     Some(c_dir.clone())
-                } else if !no_prompt && std::io::stdin().is_terminal() {
+                } else if allow_prompt && std::io::stdin().is_terminal() {
                     // Prompt user in interactive terminal sessions
                     use std::io::{self, Write};
                     print!(
@@ -698,8 +716,10 @@ fn resolve_or_prompt_models_dir(
         }
     };
 
-    if let Some(ref m_dir) = resolved {
-        crate::classifier::sync_regional_checklists(m_dir)?;
+    if sync_checklists {
+        if let Some(ref m_dir) = resolved {
+            crate::classifier::sync_regional_checklists(m_dir)?;
+        }
     }
 
     Ok(resolved)
@@ -2013,7 +2033,7 @@ pub fn preview_reclassify<'a>(
     }
 
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
-    let models_dir = resolve_or_prompt_models_dir(args.models_dir.clone(), true)?;
+    let models_dir = resolve_models_dir_readonly(args.models_dir.clone(), true)?;
     let mut readonly_args = args.clone();
     readonly_args.dry_run = true;
     readonly_args.update_region_cache = false;
@@ -2068,8 +2088,11 @@ pub fn reclassify_from_cached_embeddings(
         existing_records.len()
     );
 
-    let fast_models_dir =
-        resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt || args.dry_run)?;
+    let fast_models_dir = if args.dry_run {
+        resolve_models_dir_readonly(args.models_dir.clone(), true)?
+    } else {
+        resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?
+    };
     let mut checklist_args = args.clone();
     if args.dry_run {
         checklist_args.update_region_cache = false;

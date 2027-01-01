@@ -7,6 +7,7 @@
 
 use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -15,39 +16,133 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const GITHUB_REPO: &str = "sharmask7777/avicull";
 const DEFAULT_CHECK_INTERVAL_SECS: u64 = 86400; // 24 hours
 
-/// Parses a semantic version string (e.g. "v0.2.1", "0.2.1", "V1.0.0-rc1") into (major, minor, patch).
-pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
-    let clean = v.trim().trim_start_matches(['v', 'V']);
-    // Separate numeric portion from optional pre-release suffix (e.g. "1.0.0-rc1")
-    let numeric = clean.split('-').next().unwrap_or("");
-    let parts: Vec<&str> = numeric.split('.').collect();
-    if parts.len() != 3 {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Semver<'a> {
+    major: u64,
+    minor: u64,
+    patch: u64,
+    prerelease: Vec<&'a str>,
+}
+
+impl Semver<'_> {
+    fn precedence_cmp(&self, other: &Self) -> Ordering {
+        self.major
+            .cmp(&other.major)
+            .then_with(|| self.minor.cmp(&other.minor))
+            .then_with(|| self.patch.cmp(&other.patch))
+            .then_with(|| compare_prerelease(&self.prerelease, &other.prerelease))
+    }
+}
+
+fn is_valid_semver_identifier(identifier: &str) -> bool {
+    !identifier.is_empty()
+        && identifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+fn parse_semver_numeric(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let major = parts[0].parse::<u64>().ok()?;
-    let minor = parts[1].parse::<u64>().ok()?;
-    let patch = parts[2].parse::<u64>().ok()?;
-    Some((major, minor, patch))
+    part.parse::<u64>().ok()
+}
+
+fn parse_semver_full(v: &str) -> Option<Semver<'_>> {
+    let trimmed = v.trim();
+    let without_prefix = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let (precedence_part, build_metadata) = match without_prefix.split_once('+') {
+        Some((left, right)) => (left, Some(right)),
+        None => (without_prefix, None),
+    };
+    if let Some(build) = build_metadata {
+        if !build.split('.').all(is_valid_semver_identifier) {
+            return None;
+        }
+    }
+    let (core, prerelease_part) = match precedence_part.split_once('-') {
+        Some((left, right)) => (left, Some(right)),
+        None => (precedence_part, None),
+    };
+    let mut core_parts = core.split('.');
+    let major = parse_semver_numeric(core_parts.next()?)?;
+    let minor = parse_semver_numeric(core_parts.next()?)?;
+    let patch = parse_semver_numeric(core_parts.next()?)?;
+    if core_parts.next().is_some() {
+        return None;
+    }
+    let prerelease = match prerelease_part {
+        Some(raw) => {
+            let mut identifiers = Vec::new();
+            for identifier in raw.split('.') {
+                if !is_valid_semver_identifier(identifier) {
+                    return None;
+                }
+                identifiers.push(identifier);
+            }
+            identifiers
+        }
+        None => Vec::new(),
+    };
+    Some(Semver {
+        major,
+        minor,
+        patch,
+        prerelease,
+    })
+}
+
+fn compare_numeric_identifiers(a: &str, b: &str) -> Ordering {
+    let a_trimmed = a.trim_start_matches('0');
+    let b_trimmed = b.trim_start_matches('0');
+    let a_norm = if a_trimmed.is_empty() { "0" } else { a_trimmed };
+    let b_norm = if b_trimmed.is_empty() { "0" } else { b_trimmed };
+    a_norm
+        .len()
+        .cmp(&b_norm.len())
+        .then_with(|| a_norm.cmp(b_norm))
+}
+
+fn compare_prerelease_identifier(a: &str, b: &str) -> Ordering {
+    let a_numeric = a.bytes().all(|byte| byte.is_ascii_digit());
+    let b_numeric = b.bytes().all(|byte| byte.is_ascii_digit());
+    match (a_numeric, b_numeric) {
+        (true, true) => compare_numeric_identifiers(a, b),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => a.cmp(b),
+    }
+}
+
+fn compare_prerelease(a: &[&str], b: &[&str]) -> Ordering {
+    match (a.is_empty(), b.is_empty()) {
+        (true, true) => Ordering::Equal,
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        (false, false) => {
+            for (left, right) in a.iter().zip(b.iter()) {
+                let ordering = compare_prerelease_identifier(left, right);
+                if ordering != Ordering::Equal {
+                    return ordering;
+                }
+            }
+            a.len().cmp(&b.len())
+        }
+    }
+}
+
+/// Parses a semantic version string (e.g. "v0.2.1", "0.2.1", "V1.0.0-rc1") into (major, minor, patch).
+pub fn parse_semver(v: &str) -> Option<(u64, u64, u64)> {
+    parse_semver_full(v).map(|version| (version.major, version.minor, version.patch))
 }
 
 /// Returns true if candidate is strictly newer than current according to semver ordering.
 pub fn is_newer_version(current: &str, candidate: &str) -> bool {
-    match (parse_semver(current), parse_semver(candidate)) {
-        (Some((cur_maj, cur_min, cur_pat)), Some((can_maj, can_min, can_pat))) => {
-            if can_maj > cur_maj {
-                return true;
-            }
-            if can_maj < cur_maj {
-                return false;
-            }
-            if can_min > cur_min {
-                return true;
-            }
-            if can_min < cur_min {
-                return false;
-            }
-            can_pat > cur_pat
-        }
+    match (parse_semver_full(current), parse_semver_full(candidate)) {
+        (Some(cur), Some(can)) => can.precedence_cmp(&cur) == Ordering::Greater,
         _ => false,
     }
 }

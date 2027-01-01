@@ -54,6 +54,42 @@ fn test_is_newer_version() {
 }
 
 #[test]
+fn test_is_newer_version_semver_precedence() {
+    // Release outranks prerelease of the same core version.
+    assert!(is_newer_version("0.3.0-rc1", "v0.3.0"));
+    assert!(is_newer_version("0.3.0-rc1", "0.3.0"));
+    assert!(!is_newer_version("0.3.0", "0.3.0-rc1"));
+
+    // Prerelease candidates still compare core versions first.
+    assert!(is_newer_version("0.2.82", "0.3.0-beta.1"));
+    assert!(is_newer_version("0.2.82", "0.3.0-rc.1"));
+    assert!(!is_newer_version("0.3.0-rc.1", "0.2.82"));
+
+    // Build metadata is ignored for precedence.
+    assert!(is_newer_version("0.2.82", "v0.3.0+build.5"));
+    assert!(!is_newer_version("0.3.0", "0.3.0+build.5"));
+    assert!(!is_newer_version("0.3.0+build.5", "0.3.0"));
+    assert!(!is_newer_version("0.3.0+alpha", "0.3.0+beta"));
+    assert!(!is_newer_version("0.3.0-rc1+alpha", "0.3.0-rc1+beta"));
+
+    // SemVer 2.0 prerelease identifier ordering.
+    assert!(is_newer_version("0.3.0-alpha", "0.3.0-alpha.1"));
+    assert!(is_newer_version("0.3.0-alpha.1", "0.3.0-alpha.beta"));
+    assert!(is_newer_version("0.3.0-alpha.beta", "0.3.0-beta"));
+    assert!(is_newer_version("0.3.0-beta", "0.3.0-beta.2"));
+    assert!(is_newer_version("0.3.0-beta.2", "0.3.0-beta.11"));
+    assert!(is_newer_version("0.3.0-beta.11", "0.3.0-rc.1"));
+
+    // Malformed versions never report as newer.
+    assert!(!is_newer_version("0.2.1", "1.2.3-"));
+    assert!(!is_newer_version("0.2.1", "1.2.3+"));
+    assert!(!is_newer_version("0.2.1", "1.2.3-.."));
+    assert!(!is_newer_version("0.2.1", "1.2.3-rc..1"));
+    assert!(!is_newer_version("0.2.1", "1.2.3.4"));
+    assert!(!is_newer_version("v", "0.3.0"));
+}
+
+#[test]
 fn test_update_cache_expiry() {
     let now = 100000;
     let cache = UpdateCheckCache {

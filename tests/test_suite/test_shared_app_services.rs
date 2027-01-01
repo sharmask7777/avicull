@@ -599,6 +599,46 @@ fn test_taxonomy_index_prefix_fuzzy_and_typo_suggestion() {
 }
 
 #[test]
+fn test_taxonomy_search_apostrophe_and_punctuation_variants_match_directly() {
+    let index = TaxonomyIndex::load_embedded();
+
+    for query in [
+        "stellers eider",
+        "Steller's Eider",
+        "steller\u{2019}s eider",
+        "Stellers_Eider",
+        "STELLERS  EIDER",
+    ] {
+        let hits = index.search(query, Some("Bird"), 5);
+        assert!(
+            !hits.is_empty(),
+            "expected direct match for query {query:?}"
+        );
+        assert_eq!(
+            hits[0].common_name, "Steller's Eider",
+            "top hit for query {query:?}"
+        );
+        assert!(
+            !hits[0].is_typo_suggestion,
+            "query {query:?} must match directly, not as a typo suggestion"
+        );
+    }
+
+    for query in ["painted stork", "Painted_Stork", "painted-stork"] {
+        let hits = index.search(query, Some("Bird"), 5);
+        assert!(!hits.is_empty(), "expected match for query {query:?}");
+        assert_eq!(hits[0].common_name, "Painted Stork", "{query:?}");
+        assert!(!hits[0].is_typo_suggestion, "{query:?}");
+    }
+
+    // Genuine typos still fall back to fuzzy/typo suggestions.
+    let typo = index.search("panted stork", Some("Bird"), 5);
+    assert!(!typo.is_empty());
+    assert_eq!(typo[0].common_name, "Painted Stork");
+    assert!(typo[0].is_typo_suggestion);
+}
+
+#[test]
 fn test_html_sync_coordinator_debounce_and_flush_all() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().to_path_buf();

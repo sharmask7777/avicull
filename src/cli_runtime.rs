@@ -794,7 +794,7 @@ pub fn apply_location(
         file_target.as_deref(),
         resolved,
         crate::organizer::EditOptions {
-            no_prompt: false,
+            no_prompt: true,
             refresh_catalog: true,
             propagate_burst: false,
         },

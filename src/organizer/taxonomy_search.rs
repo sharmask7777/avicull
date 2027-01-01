@@ -15,12 +15,13 @@ struct IndexedTaxon {
     category: String,
     category_lower: String,
     common_name: String,
-    common_lower: String,
     folder_slug: String,
-    slug_lower: String,
     scientific_name: Option<String>,
-    scientific_lower: Option<String>,
-    aliases_lower: Vec<String>,
+    common_norm: String,
+    slug_norm: String,
+    scientific_norm: Option<String>,
+    aliases_norm: Vec<String>,
+    words: Vec<String>,
 }
 
 /// Ranked taxonomy search match returned by [`TaxonomyIndex::search`].
@@ -90,7 +91,7 @@ impl TaxonomyIndex {
             .map(str::trim)
             .filter(|c| !c.is_empty())
             .map(str::to_lowercase);
-        let q_norm = query.trim().to_lowercase().replace('_', " ");
+        let q_norm = normalize_search_text(query);
 
         if q_norm.is_empty() {
             return self
@@ -104,7 +105,6 @@ impl TaxonomyIndex {
 
         let q_tokens: Vec<&str> = q_norm.split_whitespace().collect();
         let mut direct_hits: Vec<TaxonomyMatch> = Vec::new();
-        let mut fuzzy_hits: Vec<TaxonomyMatch> = Vec::new();
 
         for entry in self.entries.iter() {
             if !matches_category(entry, cat_lower.as_deref()) {
@@ -112,8 +112,6 @@ impl TaxonomyIndex {
             }
             if let Some(score) = score_direct(entry, &q_norm, &q_tokens) {
                 direct_hits.push(to_match(entry, score, false));
-            } else if let Some(score) = score_fuzzy(entry, &q_norm) {
-                fuzzy_hits.push(to_match(entry, score, true));
             }
         }
 
@@ -121,6 +119,16 @@ impl TaxonomyIndex {
             sort_matches(&mut direct_hits);
             direct_hits.truncate(limit);
             return direct_hits;
+        }
+
+        let mut fuzzy_hits: Vec<TaxonomyMatch> = Vec::new();
+        for entry in self.entries.iter() {
+            if !matches_category(entry, cat_lower.as_deref()) {
+                continue;
+            }
+            if let Some(score) = score_fuzzy(entry, &q_norm) {
+                fuzzy_hits.push(to_match(entry, score, true));
+            }
         }
 
         // Fallback to precomputed typo-suggestion slice to avoid cloning the taxonomy per keystroke.
@@ -220,7 +228,7 @@ fn build_embedded_index() -> TaxonomyIndex {
                 .map_or_default(|arr| {
                     arr.iter()
                         .filter_map(serde_json::Value::as_str)
-                        .map(str::to_lowercase)
+                        .map(str::to_string)
                         .collect()
                 });
             push_unique(
@@ -259,6 +267,35 @@ fn build_embedded_index() -> TaxonomyIndex {
     }
 }
 
+fn is_apostrophe(c: char) -> bool {
+    matches!(
+        c,
+        '\'' | '\u{2018}' | '\u{2019}' | '\u{02BC}' | '`' | '\u{00B4}'
+    )
+}
+
+fn normalize_search_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for c in raw.chars() {
+        if is_apostrophe(c) {
+            continue;
+        }
+        for lower in c.to_lowercase() {
+            if lower.is_alphanumeric() {
+                if pending_space && !out.is_empty() {
+                    out.push(' ');
+                }
+                pending_space = false;
+                out.push(lower);
+            } else {
+                pending_space = true;
+            }
+        }
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_unique(
     entries: &mut Vec<IndexedTaxon>,
@@ -268,24 +305,38 @@ fn push_unique(
     common_name: &str,
     folder_slug: String,
     scientific_name: Option<String>,
-    aliases_lower: &[String],
+    aliases: &[String],
 ) {
     let category_lower = category.to_lowercase();
-    let common_lower = common_name.to_lowercase();
-    if !seen.insert((category_lower.clone(), common_lower.clone())) {
+    let common_key = normalize_search_text(common_name);
+    if !seen.insert((category_lower.clone(), common_key.clone())) {
         return;
     }
+    let common_norm = common_key;
+    let slug_norm = normalize_search_text(&folder_slug);
+    let scientific_norm = scientific_name.as_deref().map(normalize_search_text);
+    let aliases_norm: Vec<String> = aliases.iter().map(|a| normalize_search_text(a)).collect();
+    let mut words = Vec::new();
+    for form in std::iter::once(common_norm.as_str())
+        .chain(scientific_norm.as_deref())
+        .chain(aliases_norm.iter().map(String::as_str))
+    {
+        words.extend(form.split_whitespace().map(str::to_string));
+    }
+    words.sort();
+    words.dedup();
     entries.push(IndexedTaxon {
         taxon_id: taxon_id.to_string(),
         category: category.to_string(),
         category_lower,
         common_name: common_name.to_string(),
-        common_lower,
-        slug_lower: folder_slug.to_lowercase(),
         folder_slug,
-        scientific_lower: scientific_name.as_deref().map(str::to_lowercase),
         scientific_name,
-        aliases_lower: aliases_lower.to_vec(),
+        common_norm,
+        slug_norm,
+        scientific_norm,
+        aliases_norm,
+        words,
     });
 }
 
@@ -306,33 +357,33 @@ fn to_match(entry: &IndexedTaxon, score: f64, is_typo_suggestion: bool) -> Taxon
 }
 
 fn score_direct(entry: &IndexedTaxon, q_norm: &str, q_tokens: &[&str]) -> Option<f64> {
-    if entry.common_lower == q_norm
-        || entry.slug_lower.replace('_', " ") == q_norm
-        || entry.scientific_lower.as_deref() == Some(q_norm)
-        || entry.aliases_lower.iter().any(|a| a == q_norm)
+    if entry.common_norm == q_norm
+        || entry.slug_norm == q_norm
+        || entry.scientific_norm.as_deref() == Some(q_norm)
+        || entry.aliases_norm.iter().any(|a| a == q_norm)
     {
         return Some(1.0);
     }
-    if entry.common_lower.starts_with(q_norm) {
-        return Some(prefix_score(q_norm.len(), entry.common_lower.len()));
+    if entry.common_norm.starts_with(q_norm) {
+        return Some(prefix_score(q_norm.len(), entry.common_norm.len()));
     }
     if entry
-        .scientific_lower
+        .scientific_norm
         .as_deref()
         .is_some_and(|s| s.starts_with(q_norm))
-        || entry.aliases_lower.iter().any(|a| a.starts_with(q_norm))
+        || entry.aliases_norm.iter().any(|a| a.starts_with(q_norm))
     {
         return Some(0.90);
     }
     if !q_tokens.is_empty() && all_tokens_match_word_prefix(entry, q_tokens) {
         return Some(0.86);
     }
-    if entry.common_lower.contains(q_norm)
+    if entry.common_norm.contains(q_norm)
         || entry
-            .scientific_lower
+            .scientific_norm
             .as_deref()
             .is_some_and(|s| s.contains(q_norm))
-        || entry.aliases_lower.iter().any(|a| a.contains(q_norm))
+        || entry.aliases_norm.iter().any(|a| a.contains(q_norm))
     {
         return Some(0.75);
     }
@@ -345,25 +396,18 @@ fn prefix_score(query_len: usize, name_len: usize) -> f64 {
 }
 
 fn all_tokens_match_word_prefix(entry: &IndexedTaxon, q_tokens: &[&str]) -> bool {
-    let mut words: Vec<&str> = entry.common_lower.split([' ', '-', '\'']).collect();
-    if let Some(ref sci) = entry.scientific_lower {
-        words.extend(sci.split([' ', '-']));
-    }
-    for alias in &entry.aliases_lower {
-        words.extend(alias.split([' ', '-']));
-    }
     q_tokens
         .iter()
-        .all(|tok| words.iter().any(|w| w.starts_with(tok)))
+        .all(|tok| entry.words.iter().any(|w| w.starts_with(tok)))
 }
 
 fn score_fuzzy(entry: &IndexedTaxon, q_norm: &str) -> Option<f64> {
-    let mut best = trigram_similarity(q_norm, &entry.common_lower);
-    best = best.max(trigram_similarity(q_norm, &entry.slug_lower));
-    if let Some(ref sci) = entry.scientific_lower {
+    let mut best = trigram_similarity(q_norm, &entry.common_norm);
+    best = best.max(trigram_similarity(q_norm, &entry.slug_norm));
+    if let Some(ref sci) = entry.scientific_norm {
         best = best.max(trigram_similarity(q_norm, sci));
     }
-    for alias in &entry.aliases_lower {
+    for alias in &entry.aliases_norm {
         best = best.max(trigram_similarity(q_norm, alias));
     }
     if best >= 0.45 {
