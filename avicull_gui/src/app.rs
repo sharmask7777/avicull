@@ -4,7 +4,7 @@
 //! collapsible right inspector slot, bottom status bar, `⌘K` Command Palette,
 //! error banner, and clean placeholder hooks for Tasks 8–10.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -23,8 +23,8 @@ use avicull::organizer::preview_reclassify;
 use avicull::organizer::reclassify::ReclassifyDiffRow;
 use avicull::organizer::rollup_sync::{
     apply_bundle_correction_ext, apply_bundle_validation_ext, apply_location_ext,
-    revert_edit_undo_entries, revert_location_entries, BundleUndoEntry, EditOptions, EditOutcome,
-    LocationOutcome, LocationUndoEntry,
+    revert_edit_undo_entries_report, revert_location_entries_report, BundleUndoEntry, EditOptions,
+    EditOutcome, LocationOutcome, LocationUndoEntry, UndoRevertReport,
 };
 use avicull::organizer::taxonomy_search::TaxonomyIndex;
 use avicull::storage::cloud::{hydrate_dataless_files, HydrationStats};
@@ -221,6 +221,77 @@ pub struct ViewCounts {
 
 type LocationBatchResult = (Vec<(String, LocationOutcome)>, Option<String>);
 
+const MAX_PENDING_DIRTY_ROOTS: usize = 64;
+const MAX_HTML_SYNC_RETRY_DELAY: Duration = Duration::from_secs(32);
+
+#[derive(Debug, Clone)]
+struct DiffSkip {
+    bundle_id: String,
+    reason: String,
+}
+
+#[derive(Debug, Default)]
+struct DiffApplyOutcome {
+    outcomes: Vec<EditOutcome>,
+    skipped: Vec<DiffSkip>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+struct CombinedUndoOutcome {
+    edit_report: Option<UndoRevertReport>,
+    location_report: Option<UndoRevertReport>,
+    location_not_attempted: bool,
+    transport_error: Option<String>,
+}
+
+impl CombinedUndoOutcome {
+    fn reverted_edit_indices(&self) -> &[usize] {
+        self.edit_report
+            .as_ref()
+            .map_or(&[], |report| report.reverted_indices.as_slice())
+    }
+
+    fn reverted_location_indices(&self) -> &[usize] {
+        self.location_report
+            .as_ref()
+            .map_or(&[], |report| report.reverted_indices.as_slice())
+    }
+
+    fn reverted_count(&self) -> usize {
+        self.reverted_edit_indices().len() + self.reverted_location_indices().len()
+    }
+
+    fn failures(&self) -> Vec<String> {
+        let mut failures = Vec::new();
+        if let Some(report) = &self.edit_report {
+            failures.extend(report.failures.iter().map(|f| f.message.clone()));
+        }
+        if let Some(report) = &self.location_report {
+            failures.extend(report.failures.iter().map(|f| f.message.clone()));
+        }
+        if let Some(err) = &self.transport_error {
+            failures.push(err.clone());
+        }
+        if self.location_not_attempted {
+            failures.push(
+                "location undo was not attempted after an edit undo transport failure".to_string(),
+            );
+        }
+        failures
+    }
+}
+
+/// Computes bounded exponential backoff for failed background HTML regeneration retries.
+#[must_use]
+pub fn html_retry_delay(attempt: u32) -> Duration {
+    let exponent = attempt.saturating_sub(1).min(4);
+    let multiplier = 1u32.checked_shl(exponent).unwrap_or(16);
+    HTML_SYNC_DEBOUNCE
+        .saturating_mul(multiplier)
+        .min(MAX_HTML_SYNC_RETRY_DELAY)
+}
+
 /// Captured row display location used to restore optimistic state after location undo.
 #[derive(Debug, Clone)]
 struct RowLocationSnapshot {
@@ -343,11 +414,11 @@ enum DbWriteJob {
     },
     Undo {
         entries: Vec<BundleUndoEntry>,
-        reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
+        reply: mpsc::Sender<UndoRevertReport>,
     },
     UndoLocation {
         entries: Vec<LocationUndoEntry>,
-        reply: mpsc::Sender<std::result::Result<Vec<PathBuf>, String>>,
+        reply: mpsc::Sender<UndoRevertReport>,
     },
     SetLocation {
         manifest_path: PathBuf,
@@ -373,7 +444,7 @@ enum DbWriteJob {
         operating_root: PathBuf,
         mode: OrganizationMode,
         rows: Vec<ReclassifyDiffRow>,
-        reply: mpsc::Sender<(Vec<EditOutcome>, Option<String>)>,
+        reply: mpsc::Sender<DiffApplyOutcome>,
     },
     FlushBarrier {
         reply: mpsc::SyncSender<()>,
@@ -381,9 +452,16 @@ enum DbWriteJob {
 }
 
 fn record_dirty_roots(pending: &Arc<Mutex<Vec<PathBuf>>>, roots: &[PathBuf]) {
-    if !roots.is_empty() {
-        if let Ok(mut guard) = pending.lock() {
-            guard.extend(roots.iter().cloned());
+    if roots.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = pending.lock() {
+        for root in roots {
+            if !guard.iter().any(|existing| existing == root)
+                && guard.len() < MAX_PENDING_DIRTY_ROOTS
+            {
+                guard.push(root.clone());
+            }
         }
     }
 }
@@ -546,18 +624,14 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                         let _ = reply.send((outcomes, err_out));
                     }
                     DbWriteJob::Undo { entries, reply } => {
-                        let res = revert_edit_undo_entries(&entries).map_err(|e| e.to_string());
-                        if let Ok(ref roots) = res {
-                            record_dirty_roots(&pending_dirty_roots, roots);
-                        }
-                        let _ = reply.send(res);
+                        let report = revert_edit_undo_entries_report(&entries);
+                        record_dirty_roots(&pending_dirty_roots, &report.dirty_roots);
+                        let _ = reply.send(report);
                     }
                     DbWriteJob::UndoLocation { entries, reply } => {
-                        let res = revert_location_entries(&entries).map_err(|e| format!("{e:#}"));
-                        if let Ok(ref roots) = res {
-                            record_dirty_roots(&pending_dirty_roots, roots);
-                        }
-                        let _ = reply.send(res);
+                        let report = revert_location_entries_report(&entries);
+                        record_dirty_roots(&pending_dirty_roots, &report.dirty_roots);
+                        let _ = reply.send(report);
                     }
                     DbWriteJob::SetLocation {
                         manifest_path,
@@ -676,15 +750,67 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                         rows,
                         reply,
                     } => {
-                        let mut outcomes = Vec::with_capacity(rows.len());
-                        let mut err_out = None;
+                        let mut result = DiffApplyOutcome {
+                            outcomes: Vec::with_capacity(rows.len()),
+                            ..DiffApplyOutcome::default()
+                        };
                         match ManifestDb::open(&manifest_path) {
                             Ok(db) => {
                                 for row in rows {
-                                    if row.is_human_reviewed
-                                        || row.missing_embedding
-                                        || !row.changed
-                                    {
+                                    if row.is_human_reviewed {
+                                        result.skipped.push(DiffSkip {
+                                            bundle_id: row.bundle_id,
+                                            reason: "row was already human-reviewed".to_string(),
+                                        });
+                                        continue;
+                                    }
+                                    if row.missing_embedding {
+                                        result.skipped.push(DiffSkip {
+                                            bundle_id: row.bundle_id,
+                                            reason: "row has no embedding".to_string(),
+                                        });
+                                        continue;
+                                    }
+                                    if !row.changed {
+                                        result.skipped.push(DiffSkip {
+                                            bundle_id: row.bundle_id,
+                                            reason: "row is unchanged".to_string(),
+                                        });
+                                        continue;
+                                    }
+                                    let live = match db.get_bundle_by_id(&row.bundle_id) {
+                                        Ok(Some(pair)) => pair,
+                                        Ok(None) => {
+                                            result.skipped.push(DiffSkip {
+                                                bundle_id: row.bundle_id,
+                                                reason: "bundle no longer exists".to_string(),
+                                            });
+                                            continue;
+                                        }
+                                        Err(e) => {
+                                            result.error = Some(e.to_string());
+                                            break;
+                                        }
+                                    };
+                                    let (live_decision, _) = live;
+                                    let live_category =
+                                        avicull::organizer::resolve_category_for_decision(
+                                            &live_decision,
+                                        );
+                                    let live_slug =
+                                        live_decision.assigned_species_slug().to_string();
+                                    let live_tier = live_decision.routing_tier;
+                                    let live_confidence = live_decision.final_confidence;
+                                    let changed_since_preview = live_decision.is_human_reviewed()
+                                        || live_category != row.current_category
+                                        || live_slug != row.current_species_slug
+                                        || live_tier != row.current_tier
+                                        || (live_confidence - row.current_confidence).abs() > 1e-4;
+                                    if changed_since_preview {
+                                        result.skipped.push(DiffSkip {
+                                            bundle_id: row.bundle_id,
+                                            reason: "row changed since preview".to_string(),
+                                        });
                                         continue;
                                     }
                                     match apply_bundle_correction_ext(
@@ -706,18 +832,18 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                                                 &pending_dirty_roots,
                                                 &outcome.dirty_catalog_roots,
                                             );
-                                            outcomes.push(outcome);
+                                            result.outcomes.push(outcome);
                                         }
                                         Err(e) => {
-                                            err_out = Some(e.to_string());
+                                            result.error = Some(e.to_string());
                                             break;
                                         }
                                     }
                                 }
                             }
-                            Err(e) => err_out = Some(e.to_string()),
+                            Err(e) => result.error = Some(e.to_string()),
                         }
-                        let _ = reply.send((outcomes, err_out));
+                        let _ = reply.send(result);
                     }
                     DbWriteJob::FlushBarrier { reply } => {
                         let _ = reply.send(());
@@ -789,6 +915,7 @@ pub struct AvicullApp {
     next_toast_id: u64,
     archive_load_gen: u64,
     html_debounce_gen: u64,
+    html_sync_retries: HashMap<PathBuf, u32>,
     db_writer: mpsc::Sender<DbWriteJob>,
     pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>,
     persist_prefs: bool,
@@ -875,6 +1002,7 @@ impl AvicullApp {
             next_toast_id: 1,
             archive_load_gen: 0,
             html_debounce_gen: 0,
+            html_sync_retries: HashMap::new(),
             db_writer,
             pending_dirty_roots,
             persist_prefs: persist,
@@ -898,6 +1026,7 @@ impl AvicullApp {
                 );
             }
         }
+        self.reset_operation_state();
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let req_gen = self.archive_load_gen;
         self.is_loading_archive = true;
@@ -919,6 +1048,18 @@ impl AvicullApp {
         .detach();
     }
 
+    /// Clears operation flags that could otherwise wedge controls across archive switches or
+    /// failed loads. Cancels any active job and drops stale pending state.
+    fn reset_operation_state(&mut self) {
+        self.review_diff.is_loading = false;
+        self.review_diff.is_applying = false;
+        self.locations.is_applying = false;
+        self.evicted.is_hydrating = false;
+        if let Some(job) = self.active_job.take() {
+            job.cancel.cancel();
+        }
+    }
+
     fn apply_archive_load_result(
         &mut self,
         path: PathBuf,
@@ -926,6 +1067,7 @@ impl AvicullApp {
         cx: &mut Context<Self>,
     ) {
         self.is_loading_archive = false;
+        self.reset_operation_state();
         match result {
             Ok(snap) => {
                 let count = snap.rows.len();
@@ -934,6 +1076,10 @@ impl AvicullApp {
                 self.loupe_cache.reset();
                 self.grid = CatalogGridState::default();
                 self.grid.recompute(&snap);
+                self.grid_cache
+                    .set_viewport_generation(self.grid.viewport_generation);
+                self.loupe_cache
+                    .set_viewport_generation(self.grid.viewport_generation);
                 self.inspector = InspectorState::default();
                 self.species_tally = SpeciesTallyState::default();
                 self.review_diff = ReviewDiffState::default();
@@ -1048,6 +1194,9 @@ impl AvicullApp {
                 self.grid.recompute(&snap);
             }
         }
+        if view != ActiveView::CatalogGrid && view != ActiveView::NeedsReview {
+            self.grid.search_focused = false;
+        }
         if view != ActiveView::HelpGuide {
             self.help_state.search_focused = false;
         }
@@ -1115,6 +1264,7 @@ impl AvicullApp {
                     Ok(rows) => {
                         app.review_diff.rows = rows;
                         app.review_diff.error = None;
+                        app.review_diff.stale = false;
                     }
                     Err(err) => {
                         app.review_diff.error = Some(err.clone());
@@ -1148,7 +1298,6 @@ impl AvicullApp {
         }
         self.review_diff.is_applying = true;
         self.review_diff.error = None;
-        self.html_sync.mark_dirty(snap.archive_root.clone());
         let req_gen = self.archive_load_gen;
         cx.notify();
 
@@ -1167,32 +1316,32 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let recv_res = wait_task.await;
             let _ = this.update(cx, |app, cx| {
-                let (outcomes, maybe_err) = match recv_res {
-                    Ok(pair) => pair,
-                    Err(err) => (Vec::new(), Some(err)),
+                let result = match recv_res {
+                    Ok(result) => result,
+                    Err(err) => DiffApplyOutcome {
+                        error: Some(err),
+                        ..DiffApplyOutcome::default()
+                    },
                 };
                 if app.archive_load_gen != req_gen {
-                    for outcome in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
+                let DiffApplyOutcome {
+                    outcomes,
+                    skipped,
+                    error: maybe_err,
+                } = result;
                 app.review_diff.is_applying = false;
+                let mut applied_ids = std::collections::HashSet::new();
                 if !outcomes.is_empty() {
-                    let applied_ids: std::collections::HashSet<String> = outcomes
-                        .iter()
-                        .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
-                        .collect();
                     let mut undo_edits = Vec::new();
                     for outcome in outcomes {
+                        for (decision, _) in &outcome.updated {
+                            applied_ids.insert(decision.bundle_id.clone());
+                        }
                         app.apply_updated_pairs(&outcome.updated);
                         undo_edits.extend(outcome.undo_entries);
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
                     }
                     if !undo_edits.is_empty() {
                         app.undo_stack.push(UndoBatch::from_edits(undo_edits));
@@ -1210,15 +1359,37 @@ impl AvicullApp {
                     app.review_diff
                         .selected_to_apply
                         .retain(|id| !applied_ids.contains(id));
-                    app.schedule_debounced_html_sync(cx);
-                    if maybe_err.is_none() {
-                        app.push_toast(
-                            ToastLevel::Success,
-                            format!("Applied {} reclassification change(s)", applied_ids.len()),
-                            None,
-                            cx,
-                        );
-                    }
+                }
+                if !skipped.is_empty() {
+                    let skipped_ids: std::collections::HashSet<String> =
+                        skipped.iter().map(|skip| skip.bundle_id.clone()).collect();
+                    app.review_diff
+                        .selected_to_apply
+                        .retain(|id| !skipped_ids.contains(id));
+                    app.review_diff.stale = true;
+                    let detail = skipped
+                        .iter()
+                        .map(|skip| format!("{}: {}", skip.bundle_id, skip.reason))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    let skip_message =
+                        format!("Skipped {} row(s) since preview: {detail}", skipped.len());
+                    app.review_diff.error = Some(skip_message.clone());
+                    app.push_toast(
+                        ToastLevel::Warning,
+                        "Skipped stale review diff row(s)",
+                        Some(skip_message),
+                        cx,
+                    );
+                }
+                app.absorb_dirty_and_reschedule(cx);
+                if !applied_ids.is_empty() && maybe_err.is_none() && skipped.is_empty() {
+                    app.push_toast(
+                        ToastLevel::Success,
+                        format!("Applied {} reclassification change(s)", applied_ids.len()),
+                        None,
+                        cx,
+                    );
                 }
                 if let Some(err) = maybe_err {
                     app.review_diff.error = Some(err.clone());
@@ -1370,12 +1541,7 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
-                    for (_, outcome) in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 app.gazetteer = Some(gaz);
@@ -1386,10 +1552,8 @@ impl AvicullApp {
                     let captured = app.capture_location_undo_for_bundles(&bundle_ids);
                     let count = outcomes.len();
                     let mut locations = Vec::new();
-                    let mut dirty_roots = Vec::new();
                     for (bid, outcome) in outcomes {
                         locations.extend(outcome.location_undo);
-                        dirty_roots.extend(outcome.dirty_catalog_roots);
                         app.apply_bundle_locations_to_snapshot(
                             std::slice::from_ref(&bid),
                             &resolved,
@@ -1404,14 +1568,14 @@ impl AvicullApp {
                     if !locations.is_empty() {
                         app.undo_stack.push(captured.with_locations(locations));
                     }
-                    for root in dirty_roots {
-                        app.html_sync.mark_dirty(root);
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.invalidate_review_diff();
+                    app.absorb_dirty_and_reschedule(cx);
                     if maybe_err.is_none() {
                         app.locations.error = None;
                         app.push_toast(ToastLevel::Success, summary, None, cx);
                     }
+                } else {
+                    app.absorb_dirty_and_reschedule(cx);
                 }
                 if let Some(err) = maybe_err {
                     app.locations.error = Some(err.clone());
@@ -1507,12 +1671,7 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
-                    for (_, outcome) in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 app.gazetteer = Some(gaz);
@@ -1522,10 +1681,8 @@ impl AvicullApp {
                     let captured = app.capture_location_undo_for_directories(&keys);
                     let count = outcomes.len();
                     let mut locations = Vec::new();
-                    let mut dirty_roots = Vec::new();
                     for (key, outcome) in outcomes {
                         locations.extend(outcome.location_undo);
-                        dirty_roots.extend(outcome.dirty_catalog_roots);
                         app.apply_directory_locations_to_snapshot(std::slice::from_ref(&(
                             key,
                             resolved.clone(),
@@ -1540,14 +1697,14 @@ impl AvicullApp {
                     if !locations.is_empty() {
                         app.undo_stack.push(captured.with_locations(locations));
                     }
-                    for root in dirty_roots {
-                        app.html_sync.mark_dirty(root);
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.invalidate_review_diff();
+                    app.absorb_dirty_and_reschedule(cx);
                     if maybe_err.is_none() {
                         app.locations.error = None;
                         app.push_toast(ToastLevel::Success, summary, None, cx);
                     }
+                } else {
+                    app.absorb_dirty_and_reschedule(cx);
                 }
                 if let Some(err) = maybe_err {
                     app.locations.error = Some(err.clone());
@@ -1643,12 +1800,7 @@ impl AvicullApp {
 
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
-                    if let Ok(outcome) = write_res {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                        app.schedule_debounced_html_sync(cx);
-                    }
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 app.gazetteer = Some(gaz);
@@ -1681,13 +1833,12 @@ impl AvicullApp {
                         if !locations.is_empty() {
                             app.undo_stack.push(captured.with_locations(locations));
                         }
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                        app.schedule_debounced_html_sync(cx);
+                        app.invalidate_review_diff();
+                        app.absorb_dirty_and_reschedule(cx);
                         app.push_toast(ToastLevel::Success, outcome.summary, None, cx);
                     }
                     Err(err) => {
+                        app.absorb_dirty_and_reschedule(cx);
                         app.locations.error = Some(err.clone());
                         app.push_toast(ToastLevel::Error, "Failed to save location", Some(err), cx);
                     }
@@ -2323,6 +2474,11 @@ impl AvicullApp {
 
     /// Opens the `⌘K` Command Palette.
     pub fn open_palette(&mut self, cx: &mut Context<Self>) {
+        self.grid.search_focused = false;
+        self.help_state.search_focused = false;
+        self.species_tally.query_focused = false;
+        self.locations.input_focused = false;
+        self.locations.active_subdir_input = None;
         self.palette.open();
         cx.notify();
     }
@@ -2372,13 +2528,46 @@ impl AvicullApp {
         {
             let _ = rx.recv_timeout(Duration::from_secs(10));
         }
+        self.absorb_pending_dirty_roots();
+    }
+
+    /// Moves worker-recorded dirty catalog roots into the UI sync coordinator.
+    ///
+    /// Roots are removed from the pending queue as they are absorbed, so barriers and later
+    /// archive switches never re-mark already-rendered catalogs dirty.
+    fn absorb_pending_dirty_roots(&mut self) -> usize {
         let committed_roots = self
             .pending_dirty_roots
             .lock()
             .map(|mut guard| std::mem::take(&mut *guard))
             .unwrap_or_default();
+        let count = committed_roots.len();
         for root in committed_roots {
             self.html_sync.mark_dirty(root);
+        }
+        count
+    }
+
+    /// Number of worker-recorded dirty roots awaiting absorption into the UI sync coordinator.
+    #[must_use]
+    pub fn pending_dirty_root_count(&self) -> usize {
+        self.pending_dirty_roots
+            .lock()
+            .map_or(0, |guard| guard.len())
+    }
+
+    /// Marks any existing review diff preview stale after a successful snapshot edit.
+    fn invalidate_review_diff(&mut self) {
+        if !self.review_diff.rows.is_empty() {
+            self.review_diff.stale = true;
+        }
+        self.review_diff.selected_to_apply.clear();
+    }
+
+    fn absorb_dirty_and_reschedule(&mut self, cx: &mut Context<Self>) {
+        let absorbed = self.absorb_pending_dirty_roots();
+        if absorbed > 0 {
+            self.schedule_debounced_html_sync(cx);
         }
     }
 
@@ -2456,6 +2645,7 @@ impl AvicullApp {
         let Some(snap) = self.snapshot.clone() else {
             return;
         };
+        self.grid.search_focused = false;
         if shift {
             self.grid.extend_select(pos, &snap);
         } else if cmd {
@@ -2583,6 +2773,7 @@ impl AvicullApp {
         let propagate_burst = self.inspector.propagate_burst;
         let targets = collect_target_indices(&snap, &row, propagate_burst);
         let prev_rows = snapshot_rows(&snap, &targets);
+        let active_id = row.bundle_id.clone();
 
         // Optimistic UI update.
         self.apply_optimistic_rows(&targets, |r| {
@@ -2590,17 +2781,11 @@ impl AvicullApp {
             r.is_user_override = true;
         });
         if advance {
-            if let Some(new_snap) = self.snapshot.clone() {
-                let _ = self.grid.advance_next(&new_snap);
-            }
-            self.sync_loupe_to_active();
+            self.advance_after_optimistic_edit(&active_id);
         }
         cx.notify();
 
         let req_gen = self.archive_load_gen;
-        let archive_root = snap.archive_root.clone();
-        let was_dirty = self.html_sync.is_dirty(&archive_root);
-        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Validate {
             manifest_path: snap.manifest_path.clone(),
@@ -2618,13 +2803,8 @@ impl AvicullApp {
             let result = wait_task.await.and_then(|inner| inner);
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
-                    if let Ok(outcome) = result {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                        app.schedule_debounced_html_sync(cx);
-                    } else if !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
+                    if result.is_ok() {
+                        app.absorb_dirty_and_reschedule(cx);
                     }
                     return;
                 }
@@ -2633,9 +2813,7 @@ impl AvicullApp {
                         app.finish_edit_outcome(outcome, "Validated", cx);
                     }
                     Err(err) => {
-                        if !was_dirty {
-                            app.html_sync.clear_dirty(&archive_root);
-                        }
+                        app.absorb_dirty_and_reschedule(cx);
                         app.rollback_rows(&prev_rows);
                         app.push_toast(ToastLevel::Error, "Validation failed", Some(err), cx);
                     }
@@ -2663,9 +2841,6 @@ impl AvicullApp {
             .collect();
         let prev_rows = snapshot_rows(&snap, &targets);
         let req_gen = self.archive_load_gen;
-        let archive_root = snap.archive_root.clone();
-        let was_dirty = self.html_sync.is_dirty(&archive_root);
-        self.html_sync.mark_dirty(archive_root.clone());
         self.apply_optimistic_rows(&targets, |r| {
             r.review_state = ReviewState::HumanValidated;
             r.is_user_override = true;
@@ -2691,21 +2866,10 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
-                    if outcomes.is_empty() && maybe_err.is_some() && !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
-                    }
-                    for outcome in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 if let Some(err) = maybe_err {
-                    if outcomes.is_empty() && !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
-                    }
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
                         .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
@@ -2716,6 +2880,7 @@ impl AvicullApp {
                         .collect();
                     app.rollback_rows(&uncommitted_prev);
                     app.push_batch_outcomes(outcomes, "Validated", false, cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     app.push_toast(ToastLevel::Error, "Batch validation failed", Some(err), cx);
                 } else {
                     app.push_batch_outcomes(outcomes, "Validated", true, cx);
@@ -2815,9 +2980,6 @@ impl AvicullApp {
 
         let label = format!("Set {new_species}");
         let req_gen = self.archive_load_gen;
-        let archive_root = snap.archive_root.clone();
-        let was_dirty = self.html_sync.is_dirty(&archive_root);
-        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::CorrectBatch {
             manifest_path: snap.manifest_path.clone(),
@@ -2839,21 +3001,10 @@ impl AvicullApp {
                     Err(err) => (Vec::new(), Some(err)),
                 };
                 if app.archive_load_gen != req_gen {
-                    if outcomes.is_empty() && maybe_err.is_some() && !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
-                    }
-                    for outcome in outcomes {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                    }
-                    app.schedule_debounced_html_sync(cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 if let Some(err) = maybe_err {
-                    if outcomes.is_empty() && !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
-                    }
                     let committed_ids: std::collections::HashSet<String> = outcomes
                         .iter()
                         .flat_map(|o| o.updated.iter().map(|(d, _)| d.bundle_id.clone()))
@@ -2864,6 +3015,7 @@ impl AvicullApp {
                         .collect();
                     app.rollback_rows(&uncommitted_prev);
                     app.push_batch_outcomes(outcomes, &label, false, cx);
+                    app.absorb_dirty_and_reschedule(cx);
                     app.push_toast(ToastLevel::Error, "Batch correction failed", Some(err), cx);
                 } else {
                     app.push_batch_outcomes(outcomes, &label, true, cx);
@@ -2890,6 +3042,7 @@ impl AvicullApp {
         let propagate_burst = self.inspector.propagate_burst;
         let targets = collect_target_indices(&snap, &row, propagate_burst);
         let prev_rows = snapshot_rows(&snap, &targets);
+        let active_id = row.bundle_id.clone();
         let opt_species = new_species.to_string();
         let opt_slug = avicull::organizer::sanitize_species_slug(new_species);
         let opt_cat = category.to_string();
@@ -2904,17 +3057,11 @@ impl AvicullApp {
             r.category = parsed;
         });
         if advance {
-            if let Some(new_snap) = self.snapshot.clone() {
-                let _ = self.grid.advance_next(&new_snap);
-            }
-            self.sync_loupe_to_active();
+            self.advance_after_optimistic_edit(&active_id);
         }
         cx.notify();
 
         let req_gen = self.archive_load_gen;
-        let archive_root = snap.archive_root.clone();
-        let was_dirty = self.html_sync.is_dirty(&archive_root);
-        self.html_sync.mark_dirty(archive_root.clone());
         let (reply_tx, reply_rx) = mpsc::channel();
         let _ = self.db_writer.send(DbWriteJob::Correct {
             manifest_path: snap.manifest_path.clone(),
@@ -2935,22 +3082,15 @@ impl AvicullApp {
             let result = wait_task.await.and_then(|inner| inner);
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
-                    if let Ok(outcome) = result {
-                        for root in outcome.dirty_catalog_roots {
-                            app.html_sync.mark_dirty(root);
-                        }
-                        app.schedule_debounced_html_sync(cx);
-                    } else if !was_dirty {
-                        app.html_sync.clear_dirty(&archive_root);
+                    if result.is_ok() {
+                        app.absorb_dirty_and_reschedule(cx);
                     }
                     return;
                 }
                 match result {
                     Ok(outcome) => app.finish_edit_outcome(outcome, &label, cx),
                     Err(err) => {
-                        if !was_dirty {
-                            app.html_sync.clear_dirty(&archive_root);
-                        }
+                        app.absorb_dirty_and_reschedule(cx);
                         app.rollback_rows(&prev_rows);
                         app.push_toast(ToastLevel::Error, "Correction failed", Some(err), cx);
                     }
@@ -2969,22 +3109,11 @@ impl AvicullApp {
             return;
         }
         let req_gen = self.archive_load_gen;
-        if !batch.edits.is_empty() {
-            for entry in &batch.edits {
-                if let Some(root) = &entry.parent_operating_root {
-                    self.html_sync.mark_dirty(root.clone());
-                }
-                if let Some(root) = &entry.child_operating_root {
-                    self.html_sync.mark_dirty(root.clone());
-                }
-            }
-        }
-
         let edits_bg = batch.edits.clone();
         let locations_bg = batch.locations.clone();
         let db_tx = self.db_writer.clone();
         let wait_task = cx.background_executor().spawn(async move {
-            let mut dirty_roots = Vec::new();
+            let mut combined = CombinedUndoOutcome::default();
             if !edits_bg.is_empty() {
                 let (reply_tx, reply_rx) = mpsc::channel();
                 if db_tx
@@ -2994,73 +3123,107 @@ impl AvicullApp {
                     })
                     .is_err()
                 {
-                    return (dirty_roots, Some("DB writer stopped".to_string()), true);
-                }
-                match reply_rx.recv() {
-                    Ok(Ok(roots)) => dirty_roots.extend(roots),
-                    Ok(Err(err)) => return (dirty_roots, Some(err), true),
-                    Err(_) => return (dirty_roots, Some("DB writer stopped".to_string()), true),
+                    combined.transport_error = Some("DB writer stopped".to_string());
+                } else {
+                    match reply_rx.recv() {
+                        Ok(report) => combined.edit_report = Some(report),
+                        Err(_) => combined.transport_error = Some("DB writer stopped".to_string()),
+                    }
                 }
             }
             if !locations_bg.is_empty() {
-                let (reply_tx, reply_rx) = mpsc::channel();
-                if db_tx
-                    .send(DbWriteJob::UndoLocation {
-                        entries: locations_bg,
-                        reply: reply_tx,
-                    })
-                    .is_err()
-                {
-                    return (dirty_roots, Some("DB writer stopped".to_string()), false);
-                }
-                match reply_rx.recv() {
-                    Ok(Ok(roots)) => dirty_roots.extend(roots),
-                    Ok(Err(err)) => return (dirty_roots, Some(err), false),
-                    Err(_) => return (dirty_roots, Some("DB writer stopped".to_string()), false),
+                if combined.transport_error.is_some() {
+                    combined.location_not_attempted = true;
+                } else {
+                    let (reply_tx, reply_rx) = mpsc::channel();
+                    if db_tx
+                        .send(DbWriteJob::UndoLocation {
+                            entries: locations_bg,
+                            reply: reply_tx,
+                        })
+                        .is_err()
+                    {
+                        combined.transport_error = Some("DB writer stopped".to_string());
+                    } else {
+                        match reply_rx.recv() {
+                            Ok(report) => combined.location_report = Some(report),
+                            Err(_) => {
+                                combined.transport_error = Some("DB writer stopped".to_string());
+                            }
+                        }
+                    }
                 }
             }
-            (dirty_roots, None, false)
+            combined
         });
 
         cx.spawn(async move |this, cx| {
-            let (dirty_roots, error, edit_retry_safe) = wait_task.await;
+            let outcome = wait_task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.archive_load_gen != req_gen {
-                    for root in dirty_roots {
-                        app.html_sync.mark_dirty(root);
-                    }
-                    if error.is_none() {
-                        app.schedule_debounced_html_sync(cx);
-                    }
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
-                if let Some(err) = error {
-                    if edit_retry_safe {
-                        app.undo_stack.push(batch.clone());
-                    }
-                    if !batch.locations.is_empty() || batch.edits.is_empty() {
-                        app.locations.error = Some(format!("Undo failed: {err}"));
-                    }
-                    for root in dirty_roots {
-                        app.html_sync.mark_dirty(root);
-                    }
-                    app.push_toast(ToastLevel::Error, "Undo failed", Some(err), cx);
-                    cx.notify();
-                    return;
+                let reverted_edit_indices = outcome.reverted_edit_indices().to_vec();
+                let reverted_location_indices = outcome.reverted_location_indices().to_vec();
+                if !reverted_edit_indices.is_empty() {
+                    let reverted_edits: Vec<BundleUndoEntry> = batch
+                        .edits
+                        .iter()
+                        .enumerate()
+                        .filter(|(idx, _)| reverted_edit_indices.contains(idx))
+                        .map(|(_, entry)| entry.clone())
+                        .collect();
+                    app.apply_undo_to_snapshot(&reverted_edits);
                 }
-                if !batch.edits.is_empty() {
-                    app.apply_undo_to_snapshot(&batch.edits);
-                }
-                if !batch.locations.is_empty() {
-                    app.restore_location_undo_snapshot(&batch);
+                if !reverted_location_indices.is_empty() {
+                    app.restore_location_undo_snapshot_subset(
+                        &batch,
+                        &reverted_location_indices,
+                    );
                     app.locations.status_message = None;
                     app.locations.resolved_preview = None;
                 }
-                for root in dirty_roots {
-                    app.html_sync.mark_dirty(root);
+                if !reverted_edit_indices.is_empty() || !reverted_location_indices.is_empty() {
+                    app.invalidate_review_diff();
                 }
-                app.schedule_debounced_html_sync(cx);
-                app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
+                app.absorb_dirty_and_reschedule(cx);
+
+                let failures = outcome.failures();
+                if failures.is_empty() {
+                    app.push_toast(ToastLevel::Info, "Undid last edit", None, cx);
+                    cx.notify();
+                    return;
+                }
+                let only_transport_failure = outcome.transport_error.is_some()
+                    && outcome.reverted_count() == 0
+                    && outcome.edit_report.is_none()
+                    && outcome.location_report.is_none();
+                if only_transport_failure {
+                    app.undo_stack.push(batch.clone());
+                }
+                let batch_desc = format!(
+                    "batch with {} edit(s) and {} location(s)",
+                    batch.edits.len(),
+                    batch.locations.len()
+                );
+                let failure_text = failures.join("; ");
+                let detail = if outcome.reverted_count() > 0 {
+                    format!(
+                        "Partial rollback: reverted {} of {} entries in {batch_desc}; failures: {failure_text}",
+                        outcome.reverted_count(),
+                        batch.len()
+                    )
+                } else {
+                    format!(
+                        "Rolled back 0 of {} entries in {batch_desc}; failures: {failure_text}",
+                        batch.len()
+                    )
+                };
+                if !batch.locations.is_empty() || batch.edits.is_empty() {
+                    app.locations.error = Some(format!("Undo failed: {detail}"));
+                }
+                app.push_toast(ToastLevel::Error, "Undo failed", Some(detail), cx);
                 cx.notify();
             });
         })
@@ -3149,12 +3312,44 @@ impl AvicullApp {
         self.grid.recompute(&cloned);
     }
 
-    fn restore_location_undo_snapshot(&mut self, batch: &UndoBatch) {
+    fn restore_location_undo_snapshot_subset(
+        &mut self,
+        batch: &UndoBatch,
+        reverted_indices: &[usize],
+    ) {
+        let mut reverted_bundle_ids = std::collections::HashSet::new();
+        let mut reverted_directory_keys = std::collections::HashSet::new();
+        for index in reverted_indices {
+            let Some(entry) = batch.locations.get(*index) else {
+                continue;
+            };
+            if let Some(bid) = &entry.bundle_id {
+                reverted_bundle_ids.insert(bid.clone());
+            }
+            if let Some(key) = &entry.directory_key {
+                reverted_directory_keys.insert(key.clone());
+            }
+            if let Some(key) = &entry.child_directory_key {
+                reverted_directory_keys.insert(key.clone());
+            }
+        }
         let Some(arc_snap) = self.snapshot.as_mut() else {
             return;
         };
         let snap = Arc::make_mut(arc_snap);
+        let mut reverted_row_ids: std::collections::HashSet<String> = reverted_bundle_ids.clone();
+        for row in &snap.rows {
+            if reverted_directory_keys
+                .iter()
+                .any(|key| directory_matches_row(row, key))
+            {
+                reverted_row_ids.insert(row.bundle_id.clone());
+            }
+        }
         for (bid, prior) in &batch.prior_bundle_locations {
+            if !reverted_bundle_ids.contains(bid) {
+                continue;
+            }
             match prior {
                 Some(loc) => {
                     snap.bundle_locations.insert(bid.clone(), loc.clone());
@@ -3165,6 +3360,9 @@ impl AvicullApp {
             }
         }
         for (key, prior) in &batch.prior_directory_locations {
+            if !reverted_directory_keys.contains(key) {
+                continue;
+            }
             match prior {
                 Some(loc) => {
                     snap.directory_locations.insert(key.clone(), loc.clone());
@@ -3175,6 +3373,9 @@ impl AvicullApp {
             }
         }
         for captured in &batch.prior_rows {
+            if !reverted_row_ids.contains(&captured.bundle_id) {
+                continue;
+            }
             if let Some(row) = snap
                 .rows
                 .iter_mut()
@@ -3188,6 +3389,19 @@ impl AvicullApp {
         self.grid.recompute(&cloned);
     }
 
+    fn advance_after_optimistic_edit(&mut self, previous_active_id: &str) {
+        if let Some(snap) = self.snapshot.clone() {
+            let active_unchanged = self
+                .grid
+                .active_row(&snap)
+                .is_some_and(|row| row.bundle_id == previous_active_id);
+            if active_unchanged {
+                let _ = self.grid.advance_next(&snap);
+            }
+        }
+        self.sync_loupe_to_active();
+    }
+
     fn push_batch_outcomes(
         &mut self,
         outcomes: Vec<EditOutcome>,
@@ -3196,6 +3410,7 @@ impl AvicullApp {
         cx: &mut Context<Self>,
     ) {
         if outcomes.is_empty() {
+            self.absorb_dirty_and_reschedule(cx);
             return;
         }
         let mut all_updated = Vec::new();
@@ -3203,16 +3418,14 @@ impl AvicullApp {
         for outcome in outcomes {
             all_updated.extend(outcome.updated);
             all_edits.extend(outcome.undo_entries);
-            for root in outcome.dirty_catalog_roots {
-                self.html_sync.mark_dirty(root);
-            }
         }
         let count = all_updated.len();
         self.apply_updated_pairs(&all_updated);
         if !all_edits.is_empty() {
             self.undo_stack.push(UndoBatch::from_edits(all_edits));
         }
-        self.schedule_debounced_html_sync(cx);
+        self.invalidate_review_diff();
+        self.absorb_dirty_and_reschedule(cx);
         if emit_success_toast {
             let msg = if count > 1 {
                 format!("{label} ({count} frames)")
@@ -3227,14 +3440,12 @@ impl AvicullApp {
     fn finish_edit_outcome(&mut self, outcome: EditOutcome, label: &str, cx: &mut Context<Self>) {
         self.apply_updated_pairs(&outcome.updated);
         let count = outcome.updated.len();
-        for root in outcome.dirty_catalog_roots {
-            self.html_sync.mark_dirty(root);
-        }
         if !outcome.undo_entries.is_empty() {
             self.undo_stack
                 .push(UndoBatch::from_edits(outcome.undo_entries));
         }
-        self.schedule_debounced_html_sync(cx);
+        self.invalidate_review_diff();
+        self.absorb_dirty_and_reschedule(cx);
         let msg = if count > 1 {
             format!("{label} ({count} frames)")
         } else {
@@ -3245,16 +3456,20 @@ impl AvicullApp {
     }
 
     fn schedule_debounced_html_sync(&mut self, cx: &mut Context<Self>) {
+        self.schedule_html_sync_in(HTML_SYNC_DEBOUNCE, cx);
+    }
+
+    fn schedule_html_sync_in(&mut self, delay: Duration, cx: &mut Context<Self>) {
         self.html_debounce_gen = self.html_debounce_gen.wrapping_add(1);
         let gen = self.html_debounce_gen;
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(HTML_SYNC_DEBOUNCE).await;
+            cx.background_executor().timer(delay).await;
             let due_roots = this
                 .update(cx, |app, _cx| {
                     if app.html_debounce_gen != gen {
                         Vec::new()
                     } else {
-                        app.html_sync.take_due(HTML_SYNC_DEBOUNCE)
+                        app.html_sync.take_due(Duration::ZERO)
                     }
                 })
                 .ok()
@@ -3275,16 +3490,27 @@ impl AvicullApp {
                             .map_err(|e| e.to_string())
                     })
                     .await;
-                if let Err(err) = res {
-                    let _ = this.update(cx, |app, cx| {
-                        app.html_sync.mark_dirty(root);
-                        app.push_toast(
-                            ToastLevel::Error,
-                            "Background HTML refresh failed",
-                            Some(err),
-                            cx,
-                        );
-                    });
+                match res {
+                    Ok(_) => {
+                        let _ = this.update(cx, |app, _cx| {
+                            app.html_sync_retries.remove(&root);
+                        });
+                    }
+                    Err(err) => {
+                        let _ = this.update(cx, |app, cx| {
+                            app.html_sync.mark_dirty(root.clone());
+                            let attempt = app.html_sync_retries.entry(root.clone()).or_insert(0);
+                            *attempt = attempt.saturating_add(1);
+                            let retry_delay = html_retry_delay(*attempt);
+                            app.push_toast(
+                                ToastLevel::Error,
+                                "Background HTML refresh failed",
+                                Some(format!("{err} (retrying in {}s)", retry_delay.as_secs())),
+                                cx,
+                            );
+                            app.schedule_html_sync_in(retry_delay, cx);
+                        });
+                    }
                 }
             }
         })

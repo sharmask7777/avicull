@@ -155,6 +155,66 @@ pub struct LocationOutcome {
     pub location_undo: Option<LocationUndoEntry>,
 }
 
+/// One failed entry from a structured undo revert attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UndoRevertFailure {
+    /// Zero-based index of the failed entry within the input slice.
+    pub entry_index: usize,
+    /// Human-readable label and error chain for the failed entry.
+    pub message: String,
+}
+
+/// Structured outcome of attempting to revert a batch of undo entries.
+///
+/// Every entry is attempted even when an earlier entry fails, so callers can distinguish
+/// complete success, partial rollback, and complete failure while preserving dirty roots for
+/// the entries that actually changed on disk or in SQLite.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UndoRevertReport {
+    /// Deduplicated catalog roots touched by entries that actually changed state.
+    pub dirty_roots: Vec<PathBuf>,
+    /// Zero-based indices of entries that reverted successfully (ascending order).
+    pub reverted_indices: Vec<usize>,
+    /// Failures collected for entries that could not be reverted.
+    pub failures: Vec<UndoRevertFailure>,
+}
+
+impl UndoRevertReport {
+    /// Returns `true` when every attempted entry reverted without error.
+    #[must_use]
+    pub fn is_success(&self) -> bool {
+        self.failures.is_empty()
+    }
+
+    /// Returns `true` when at least one entry reverted and at least one failed.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        !self.reverted_indices.is_empty() && !self.failures.is_empty()
+    }
+
+    /// Returns the number of entries reverted successfully.
+    #[must_use]
+    pub fn reverted_count(&self) -> usize {
+        self.reverted_indices.len()
+    }
+
+    /// Returns the total number of attempted entries.
+    #[must_use]
+    pub fn attempted_count(&self) -> usize {
+        self.reverted_indices.len() + self.failures.len()
+    }
+
+    /// Formats all failures into one error message.
+    #[must_use]
+    pub fn error_message(&self) -> String {
+        self.failures
+            .iter()
+            .map(|failure| failure.message.as_str())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
 #[derive(Debug, Clone)]
 enum EditAction<'a> {
     Correct {
@@ -827,6 +887,15 @@ fn run_edit_action(
             }
             push_unique_root(&mut dirty_catalog_roots, child.operating_root.clone());
             child_catalog_targets.push((child.manifest_path, child.operating_root, child.mode));
+            let can_parent_root = fs::canonicalize(operating_root).ok();
+            parent_bundle.primary_image = resolve_current_primary_on_disk(
+                db,
+                &parent_bundle,
+                &parent_decision,
+                mode,
+                operating_root,
+                can_parent_root.as_deref(),
+            );
             updated.push((parent_decision, parent_bundle));
         } else {
             let can_root = fs::canonicalize(operating_root).ok();
@@ -862,7 +931,7 @@ fn run_edit_action(
                     &mut parent_dirs_to_prune,
                 ),
             };
-            let (new_dec, new_bundle) = match standalone_edit_res {
+            let (new_dec, mut new_bundle) = match standalone_edit_res {
                 Ok(pair) => pair,
                 Err(err) => {
                     return Err(rollback_after_partial_burst_failure(
@@ -889,7 +958,7 @@ fn run_edit_action(
                 previous_category: prev_category,
                 previous_species_slug: prev_slug,
                 previous_primary_path: prev_primary,
-                new_primary_path: new_primary,
+                new_primary_path: new_primary.clone(),
                 new_primary_inode: new_inode,
                 child_manifest_path: None,
                 child_operating_root: None,
@@ -904,6 +973,7 @@ fn run_edit_action(
                 previous_parent_species_slug: None,
                 previous_parent_hardlink_dir: None,
             });
+            new_bundle.primary_image = new_primary;
             updated.push((new_dec, new_bundle));
         }
     }
@@ -1211,24 +1281,34 @@ fn revert_single_location_entry(
 /// Returns an error if any manifest cannot be opened or updated, or if an entry lacks a target
 /// or manifest path.
 pub fn revert_location_entries(entries: &[LocationUndoEntry]) -> Result<Vec<PathBuf>> {
-    let mut dirty_roots = Vec::new();
-    let mut errors = Vec::new();
-    for entry in entries.iter().rev() {
-        let mut entry_roots = Vec::new();
-        match revert_single_location_entry(entry, &mut entry_roots) {
-            Ok(()) => {
-                for root in entry_roots {
-                    push_unique_root(&mut dirty_roots, root);
-                }
-            }
-            Err(err) => errors.push(format!("{}: {err:#}", location_undo_entry_label(entry))),
+    let report = revert_location_entries_report(entries);
+    if report.is_success() {
+        Ok(report.dirty_roots)
+    } else {
+        Err(anyhow!(report.error_message()))
+    }
+}
+
+/// Reverts previously captured [`LocationUndoEntry`] snapshots in reverse order and returns
+/// structured partial-failure details.
+///
+/// Failed entries are reported in [`UndoRevertReport::failures`] with their input indices; dirty
+/// roots recorded for successful (or partially applied) entries are always returned so callers
+/// can refresh catalogs for state that actually changed.
+#[must_use]
+pub fn revert_location_entries_report(entries: &[LocationUndoEntry]) -> UndoRevertReport {
+    let mut report = UndoRevertReport::default();
+    for (index, entry) in entries.iter().enumerate().rev() {
+        match revert_single_location_entry(entry, &mut report.dirty_roots) {
+            Ok(()) => report.reverted_indices.push(index),
+            Err(err) => report.failures.push(UndoRevertFailure {
+                entry_index: index,
+                message: format!("{}: {err:#}", location_undo_entry_label(entry)),
+            }),
         }
     }
-    if errors.is_empty() {
-        Ok(dirty_roots)
-    } else {
-        Err(anyhow!(errors.join("; ")))
-    }
+    report.reverted_indices.sort_unstable();
+    report
 }
 
 fn infer_bundle_project_root(bundle: &AssetBundle) -> Option<PathBuf> {
@@ -1827,8 +1907,10 @@ fn revert_parent_mirrored_hardlinks(
 /// # Errors
 /// Returns an error if a manifest cannot be opened/updated, a target file is missing, or an
 /// inode mismatch indicates external modification.
-fn revert_single_edit_undo_entry(entry: &BundleUndoEntry) -> Result<Vec<PathBuf>> {
-    let mut dirty_roots = Vec::new();
+fn revert_single_edit_undo_entry(
+    entry: &BundleUndoEntry,
+    dirty_roots: &mut Vec<PathBuf>,
+) -> Result<()> {
     if let Some(child_path) = &entry.child_manifest_path {
         let child_db = ManifestDb::open(child_path).with_context(|| {
             format!(
@@ -1859,7 +1941,7 @@ fn revert_single_edit_undo_entry(entry: &BundleUndoEntry) -> Result<Vec<PathBuf>
         if let Some(prev_child_bundle) = &entry.previous_child_bundle {
             child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle)?;
         }
-        push_unique_root(&mut dirty_roots, child_root);
+        push_unique_root(dirty_roots, child_root);
     }
 
     if let Some(parent_path) = &entry.parent_manifest_path {
@@ -1899,7 +1981,7 @@ fn revert_single_edit_undo_entry(entry: &BundleUndoEntry) -> Result<Vec<PathBuf>
         if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
             parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle)?;
         }
-        push_unique_root(&mut dirty_roots, parent_root);
+        push_unique_root(dirty_roots, parent_root);
     } else if entry.child_manifest_path.is_none() {
         let mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);
         if mode == OrganizationMode::InPlaceRename
@@ -1913,7 +1995,7 @@ fn revert_single_edit_undo_entry(entry: &BundleUndoEntry) -> Result<Vec<PathBuf>
             fs::rename(&entry.new_primary_path, &entry.previous_primary_path)?;
         }
     }
-    Ok(dirty_roots)
+    Ok(())
 }
 
 /// Reverts previously captured [`BundleUndoEntry`] snapshots in reverse order, verifying
@@ -1928,21 +2010,32 @@ fn revert_single_edit_undo_entry(entry: &BundleUndoEntry) -> Result<Vec<PathBuf>
 /// inode mismatch indicates external modification. All entries are attempted even if an earlier
 /// entry fails, and every failure is reported.
 pub fn revert_edit_undo_entries(entries: &[BundleUndoEntry]) -> Result<Vec<PathBuf>> {
-    let mut dirty_roots = Vec::new();
-    let mut errors = Vec::new();
-    for entry in entries.iter().rev() {
-        match revert_single_edit_undo_entry(entry) {
-            Ok(entry_roots) => {
-                for root in entry_roots {
-                    push_unique_root(&mut dirty_roots, root);
-                }
-            }
-            Err(err) => errors.push(format!("bundle '{}': {err:#}", entry.bundle_id)),
+    let report = revert_edit_undo_entries_report(entries);
+    if report.is_success() {
+        Ok(report.dirty_roots)
+    } else {
+        Err(anyhow!(report.error_message()))
+    }
+}
+
+/// Reverts previously captured [`BundleUndoEntry`] snapshots in reverse order and returns
+/// structured partial-failure details.
+///
+/// Failed entries are reported in [`UndoRevertReport::failures`] with their input indices; dirty
+/// roots recorded for successful (or partially applied) entries are always returned so callers
+/// can refresh catalogs for state that actually changed.
+#[must_use]
+pub fn revert_edit_undo_entries_report(entries: &[BundleUndoEntry]) -> UndoRevertReport {
+    let mut report = UndoRevertReport::default();
+    for (index, entry) in entries.iter().enumerate().rev() {
+        match revert_single_edit_undo_entry(entry, &mut report.dirty_roots) {
+            Ok(()) => report.reverted_indices.push(index),
+            Err(err) => report.failures.push(UndoRevertFailure {
+                entry_index: index,
+                message: format!("bundle '{}': {err:#}", entry.bundle_id),
+            }),
         }
     }
-    if errors.is_empty() {
-        Ok(dirty_roots)
-    } else {
-        Err(anyhow!(errors.join("; ")))
-    }
+    report.reverted_indices.sort_unstable();
+    report
 }

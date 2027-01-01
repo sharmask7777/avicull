@@ -18,8 +18,9 @@ use avicull::db::ManifestDb;
 use avicull::location::resolver::ResolvedLocation;
 use avicull::organizer::{
     apply_bundle_correction_ext, apply_bundle_validation_ext, apply_location_ext,
-    revert_edit_undo_entries, revert_location_entries, run_organize, run_parent_rollup,
-    EditOptions, LocationUndoEntry,
+    revert_edit_undo_entries, revert_edit_undo_entries_report, revert_location_entries,
+    revert_location_entries_report, run_organize, run_parent_rollup, EditOptions,
+    LocationUndoEntry,
 };
 use avicull::types::{AssetCategory, OrganizationMode, ReviewState, RoutingTier};
 use std::fs;
@@ -242,6 +243,11 @@ fn test_rollup_correct_in_place_rename_renames_child_disk_and_updates_both_dbs()
         "expected renamed file containing Painted_Stork, got '{new_name}'"
     );
     assert_eq!(fs::metadata(&after_child_files[0]).unwrap().ino(), old_ino);
+    assert_eq!(
+        outcome.updated[0].1.primary_image.canonicalize().ok(),
+        after_child_files[0].canonicalize().ok(),
+        "updated pair must carry the post-rename active path for in-place-rename"
+    );
 
     for db_path in [&child_db_path, &parent_db_path] {
         let db = ManifestDb::open(db_path).expect("open db");
@@ -325,6 +331,11 @@ fn test_rollup_correct_hierarchy_relinks_child_and_parent() {
     assert_eq!(parent_links.len(), 1);
     assert_eq!(fs::metadata(&parent_links[0]).unwrap().ino(), src_ino);
     assert!(!parent_old_link.exists(), "old parent link must be moved");
+    assert_eq!(
+        outcome.updated[0].1.primary_image.canonicalize().ok(),
+        parent_links[0].canonicalize().ok(),
+        "updated pair must carry the hardlink destination as the active path"
+    );
 
     let source_primary = trip.join("DSC_2001.JPG");
     for db_path in [&child_db_path, &parent_db_path] {
@@ -2020,13 +2031,32 @@ fn test_revert_edit_undo_entries_continues_after_entry_failure() {
     fs::remove_file(&second_renamed).expect("remove second renamed file");
     fs::write(&second_renamed, b"external replacement").expect("replace second renamed file");
 
-    let revert_err = revert_edit_undo_entries(&[
+    let entries = [
         first.undo_entries[0].clone(),
         second.undo_entries[0].clone(),
-    ])
-    .expect_err("failed entry must still surface an error");
+    ];
+    let report = revert_edit_undo_entries_report(&entries);
+    assert_eq!(
+        report.reverted_indices,
+        vec![0],
+        "earlier entry must succeed even when later entry fails"
+    );
+    assert_eq!(report.failures.len(), 1, "one entry must fail");
+    assert_eq!(report.failures[0].entry_index, 1);
     assert!(
-        revert_err.to_string().to_lowercase().contains("inode"),
+        report.failures[0].message.to_lowercase().contains("inode"),
+        "unexpected revert failure: {}",
+        report.failures[0].message
+    );
+    assert!(
+        !report.dirty_roots.is_empty(),
+        "successful rollback must report its dirty roots even on partial failure"
+    );
+    let revert_err =
+        revert_edit_undo_entries(&entries).expect_err("failed entry must still surface an error");
+    assert!(
+        revert_err.to_string().to_lowercase().contains("inode")
+            || revert_err.to_string().to_lowercase().contains("bundle"),
         "unexpected revert error: {revert_err}"
     );
     assert!(
@@ -2602,20 +2632,38 @@ fn test_revert_location_entries_attempts_all_and_aggregates_errors() {
         parent_manifest_path: Some(missing_parent.clone()),
     };
 
+    let report =
+        revert_location_entries_report(&[valid.clone(), fail_one.clone(), fail_two.clone()]);
+    assert_eq!(
+        report.reverted_indices,
+        vec![0],
+        "valid entry must be reverted even when later entries fail"
+    );
+    assert_eq!(report.failures.len(), 2, "both missing manifests must fail");
+    let failures = report
+        .failures
+        .iter()
+        .map(|failure| failure.message.clone())
+        .collect::<Vec<_>>()
+        .join("; ");
+    assert!(
+        failures.contains(&missing_child.display().to_string()),
+        "failure must name missing child: {failures}"
+    );
+    assert!(
+        failures.contains(&missing_parent.display().to_string()),
+        "failure must name missing parent: {failures}"
+    );
+    assert_eq!(
+        db.get_bundle_location("b-valid").unwrap(),
+        None,
+        "earlier valid entries must still be reverted after later failures"
+    );
     let err = revert_location_entries(&[valid, fail_one, fail_two])
         .expect_err("missing manifests must surface an error");
     let message = format!("{err:#}");
     assert!(
         message.contains(&missing_child.display().to_string()),
         "error must name missing child: {message}"
-    );
-    assert!(
-        message.contains(&missing_parent.display().to_string()),
-        "error must name missing parent: {message}"
-    );
-    assert_eq!(
-        db.get_bundle_location("b-valid").unwrap(),
-        None,
-        "earlier valid entries must still be reverted after later failures"
     );
 }

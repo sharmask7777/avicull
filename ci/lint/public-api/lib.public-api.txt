@@ -2504,11 +2504,44 @@ impl core::clone::Clone for avicull::LocationUndoEntry
 pub fn avicull::LocationUndoEntry::clone(&self) -> Self
 impl core::fmt::Debug for avicull::LocationUndoEntry
 pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::organizer::rollup_sync::UndoRevertFailure
+pub avicull::organizer::rollup_sync::UndoRevertFailure::entry_index: usize
+pub avicull::organizer::rollup_sync::UndoRevertFailure::message: alloc::string::String
+impl core::clone::Clone for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertFailure
+impl core::cmp::PartialEq for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertFailure
+pub struct avicull::organizer::rollup_sync::UndoRevertReport
+pub avicull::organizer::rollup_sync::UndoRevertReport::dirty_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::rollup_sync::UndoRevertReport::failures: alloc::vec::Vec<avicull::UndoRevertFailure>
+pub avicull::organizer::rollup_sync::UndoRevertReport::reverted_indices: alloc::vec::Vec<usize>
+impl avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::attempted_count(&self) -> usize
+pub fn avicull::UndoRevertReport::error_message(&self) -> alloc::string::String
+pub fn avicull::UndoRevertReport::is_partial(&self) -> bool
+pub fn avicull::UndoRevertReport::is_success(&self) -> bool
+pub fn avicull::UndoRevertReport::reverted_count(&self) -> usize
+impl core::clone::Clone for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertReport
+impl core::cmp::PartialEq for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::default() -> Self
+impl core::fmt::Debug for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertReport
 pub fn avicull::organizer::rollup_sync::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::organizer::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::organizer::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::organizer::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::rollup_sync::revert_edit_undo_entries_report(&[avicull::BundleUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::organizer::rollup_sync::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::rollup_sync::revert_location_entries_report(&[avicull::LocationUndoEntry]) -> avicull::UndoRevertReport
 pub mod avicull::organizer::taxonomy_search
 pub struct avicull::organizer::taxonomy_search::TaxonomyIndex
 impl avicull::taxonomy_search::TaxonomyIndex
@@ -2695,6 +2728,37 @@ pub fn avicull::TaxonomyEntry::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::TaxonomyEntry
 pub fn avicull::TaxonomyEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::TaxonomyEntry
+pub struct avicull::organizer::UndoRevertFailure
+pub avicull::organizer::UndoRevertFailure::entry_index: usize
+pub avicull::organizer::UndoRevertFailure::message: alloc::string::String
+impl core::clone::Clone for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertFailure
+impl core::cmp::PartialEq for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertFailure
+pub struct avicull::organizer::UndoRevertReport
+pub avicull::organizer::UndoRevertReport::dirty_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::organizer::UndoRevertReport::failures: alloc::vec::Vec<avicull::UndoRevertFailure>
+pub avicull::organizer::UndoRevertReport::reverted_indices: alloc::vec::Vec<usize>
+impl avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::attempted_count(&self) -> usize
+pub fn avicull::UndoRevertReport::error_message(&self) -> alloc::string::String
+pub fn avicull::UndoRevertReport::is_partial(&self) -> bool
+pub fn avicull::UndoRevertReport::is_success(&self) -> bool
+pub fn avicull::UndoRevertReport::reverted_count(&self) -> usize
+impl core::clone::Clone for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertReport
+impl core::cmp::PartialEq for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::default() -> Self
+impl core::fmt::Debug for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertReport
 pub const avicull::organizer::DEFAULT_CATALOG_FILENAME: &str
 pub fn avicull::organizer::apply_bundle_correction(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, core::option::Option<&std::path::Path>, bool) -> anyhow::Result<alloc::vec::Vec<(avicull::BundleDecision, avicull::AssetBundle)>>
 pub fn avicull::organizer::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
@@ -2759,7 +2823,9 @@ pub fn avicull::organizer::resolve_category_for_decision(&avicull::BundleDecisio
 pub fn avicull::organizer::resolve_preview_path(&avicull::AssetBundle, &std::path::Path) -> std::path::PathBuf
 pub fn avicull::organizer::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::organizer::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::revert_edit_undo_entries_report(&[avicull::BundleUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::organizer::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::organizer::revert_location_entries_report(&[avicull::LocationUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::organizer::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
 pub fn avicull::organizer::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>
@@ -3096,11 +3162,44 @@ impl core::clone::Clone for avicull::LocationUndoEntry
 pub fn avicull::LocationUndoEntry::clone(&self) -> Self
 impl core::fmt::Debug for avicull::LocationUndoEntry
 pub fn avicull::LocationUndoEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct avicull::rollup_sync::UndoRevertFailure
+pub avicull::rollup_sync::UndoRevertFailure::entry_index: usize
+pub avicull::rollup_sync::UndoRevertFailure::message: alloc::string::String
+impl core::clone::Clone for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertFailure
+impl core::cmp::PartialEq for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertFailure
+pub struct avicull::rollup_sync::UndoRevertReport
+pub avicull::rollup_sync::UndoRevertReport::dirty_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::rollup_sync::UndoRevertReport::failures: alloc::vec::Vec<avicull::UndoRevertFailure>
+pub avicull::rollup_sync::UndoRevertReport::reverted_indices: alloc::vec::Vec<usize>
+impl avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::attempted_count(&self) -> usize
+pub fn avicull::UndoRevertReport::error_message(&self) -> alloc::string::String
+pub fn avicull::UndoRevertReport::is_partial(&self) -> bool
+pub fn avicull::UndoRevertReport::is_success(&self) -> bool
+pub fn avicull::UndoRevertReport::reverted_count(&self) -> usize
+impl core::clone::Clone for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertReport
+impl core::cmp::PartialEq for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::default() -> Self
+impl core::fmt::Debug for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertReport
 pub fn avicull::rollup_sync::apply_bundle_correction_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, &str, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::rollup_sync::apply_bundle_validation_ext(&avicull::ManifestDb, &std::path::Path, avicull::OrganizationMode, &str, core::option::Option<&std::path::Path>, avicull::EditOptions) -> anyhow::Result<avicull::EditOutcome>
 pub fn avicull::rollup_sync::apply_location_ext(&avicull::ManifestDb, &std::path::Path, &str, core::option::Option<&str>, &avicull::ResolvedLocation, avicull::EditOptions) -> anyhow::Result<avicull::LocationOutcome>
 pub fn avicull::rollup_sync::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::rollup_sync::revert_edit_undo_entries_report(&[avicull::BundleUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::rollup_sync::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::rollup_sync::revert_location_entries_report(&[avicull::LocationUndoEntry]) -> avicull::UndoRevertReport
 pub mod avicull::scanner
 pub mod avicull::scanner::probe
 pub enum avicull::scanner::probe::ChangeReason
@@ -5846,6 +5945,37 @@ pub fn avicull::region_cache::TaxonomyRecord::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::region_cache::TaxonomyRecord
 pub fn avicull::region_cache::TaxonomyRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::region_cache::TaxonomyRecord
+pub struct avicull::UndoRevertFailure
+pub avicull::UndoRevertFailure::entry_index: usize
+pub avicull::UndoRevertFailure::message: alloc::string::String
+impl core::clone::Clone for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertFailure
+impl core::cmp::PartialEq for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for avicull::UndoRevertFailure
+pub fn avicull::UndoRevertFailure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertFailure
+pub struct avicull::UndoRevertReport
+pub avicull::UndoRevertReport::dirty_roots: alloc::vec::Vec<std::path::PathBuf>
+pub avicull::UndoRevertReport::failures: alloc::vec::Vec<avicull::UndoRevertFailure>
+pub avicull::UndoRevertReport::reverted_indices: alloc::vec::Vec<usize>
+impl avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::attempted_count(&self) -> usize
+pub fn avicull::UndoRevertReport::error_message(&self) -> alloc::string::String
+pub fn avicull::UndoRevertReport::is_partial(&self) -> bool
+pub fn avicull::UndoRevertReport::is_success(&self) -> bool
+pub fn avicull::UndoRevertReport::reverted_count(&self) -> usize
+impl core::clone::Clone for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::clone(&self) -> Self
+impl core::cmp::Eq for avicull::UndoRevertReport
+impl core::cmp::PartialEq for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::eq(&self, &Self) -> bool
+impl core::default::Default for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::default() -> Self
+impl core::fmt::Debug for avicull::UndoRevertReport
+pub fn avicull::UndoRevertReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for avicull::UndoRevertReport
 pub struct avicull::UnmountArgs
 pub avicull::UnmountArgs::mount_point: std::path::PathBuf
 impl clap_builder::derive::Args for avicull::UnmountArgs
@@ -6149,7 +6279,9 @@ pub fn avicull::resolve_trip_locations<R: alloc::io::buf_read::BufRead, W: core:
 pub fn avicull::restore_human_reviewed_decision(&avicull::BundleDecision) -> avicull::BundleDecision
 pub fn avicull::retry_io_twice<T, F>(F) -> core::io::error::Result<T> where F: core::ops::function::FnMut() -> core::io::error::Result<T>
 pub fn avicull::revert_edit_undo_entries(&[avicull::BundleUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::revert_edit_undo_entries_report(&[avicull::BundleUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::revert_location_entries(&[avicull::LocationUndoEntry]) -> anyhow::Result<alloc::vec::Vec<std::path::PathBuf>>
+pub fn avicull::revert_location_entries_report(&[avicull::LocationUndoEntry]) -> avicull::UndoRevertReport
 pub fn avicull::run_organize<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>) -> anyhow::Result<()>
 pub fn avicull::run_organize_all<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeAllConfig>>) -> anyhow::Result<()>
 pub fn avicull::run_organize_with_options<'a>(impl core::convert::Into<alloc::borrow::Cow<'a, avicull::OrganizeConfig>>, core::option::Option<&std::path::Path>, core::option::Option<&avicull::ProgressSink>, core::option::Option<&avicull::CancelToken>) -> anyhow::Result<()>

@@ -754,6 +754,191 @@ fn test_review_diff_is_non_mutating_until_apply_and_preserves_human_overrides(
 }
 
 #[gpui::test]
+fn test_stale_review_diff_skips_conflicting_row_and_preserves_newer_override(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_review_diff_archive(tmp.path());
+    let root = tmp.path().to_path_buf();
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| this.open_archive(root.clone(), cx))
+        .expect("open archive");
+    wait_until(&mut vcx, window, |this| this.snapshot.is_some());
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.set_active_view(ActiveView::ReviewDiff, cx);
+            this.load_review_diff_preview(cx);
+        })
+        .expect("load preview");
+    wait_until(&mut vcx, window, |this| {
+        !this.review_diff.is_loading && !this.review_diff.rows.is_empty()
+    });
+
+    // Select the stale proposal, then apply a newer human correction to the same bundle.
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.review_diff.toggle_row("b-change-1");
+            assert!(this.review_diff.selected_to_apply.contains("b-change-1"));
+            let snap = this.snapshot.clone().expect("snapshot");
+            let pos = this
+                .grid
+                .filtered_indices
+                .iter()
+                .position(|&idx| snap.rows[idx].bundle_id == "b-change-1")
+                .expect("b-change-1 visible");
+            this.grid.select_single(pos, &snap);
+            this.apply_species_correction("Bird", "Wood Duck", false, cx);
+        })
+        .expect("apply human correction");
+    wait_until(&mut vcx, window, |this| this.undo_stack.len() == 1);
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(
+                this.review_diff.selected_to_apply.is_empty(),
+                "human edit must clear stale review diff selection"
+            );
+            assert!(this.review_diff.stale, "human edit must mark preview stale");
+        })
+        .expect("verify preview invalidation");
+
+    // Simulate a stale UI that still submits the old selection (race with invalidation).
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.review_diff
+                .selected_to_apply
+                .insert("b-change-1".to_string());
+            this.apply_review_diff_selected(cx);
+        })
+        .expect("apply stale selection");
+    wait_until(&mut vcx, window, |this| {
+        !this.review_diff.is_applying
+            && this
+                .review_diff
+                .error
+                .as_deref()
+                .is_some_and(|e| e.to_lowercase().contains("changed since preview"))
+    });
+
+    window
+        .read_with(&vcx, |this, _| {
+            assert_eq!(
+                this.undo_stack.len(),
+                1,
+                "skipped stale row must not push an undo entry"
+            );
+            assert!(
+                !this.review_diff.selected_to_apply.contains("b-change-1"),
+                "skipped row must be deselected"
+            );
+            let error = this
+                .review_diff
+                .error
+                .as_deref()
+                .expect("skip error")
+                .to_lowercase();
+            assert!(
+                error.contains("skipped") && error.contains("changed since preview"),
+                "UI must report skipped conflict: {error}"
+            );
+            let toast = this
+                .toasts
+                .iter()
+                .find(|t| {
+                    t.detail
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains("changed since preview"))
+                        || t.message.to_lowercase().contains("skipped")
+                })
+                .expect("stale skip toast");
+            assert!(
+                toast.level == ToastLevel::Warning || toast.level == ToastLevel::Error,
+                "skip toast should warn/error"
+            );
+            let row = this
+                .review_diff
+                .rows
+                .iter()
+                .find(|r| r.bundle_id == "b-change-1")
+                .expect("row");
+            assert_ne!(
+                row.current_species_slug, "Northern_Pintail",
+                "skipped row must not be marked applied"
+            );
+        })
+        .expect("verify stale skip state");
+
+    let db = ManifestDb::open(&db_path).expect("reopen db");
+    let (live, _) = db
+        .get_bundle_by_id("b-change-1")
+        .expect("read bundle")
+        .expect("bundle present");
+    assert_eq!(
+        live.assigned_species_slug(),
+        "Wood_Duck",
+        "newer human override must survive stale preview apply"
+    );
+    assert_eq!(live.review_state, ReviewState::HumanCorrected);
+}
+
+#[gpui::test]
+fn test_review_diff_apply_failure_leaves_html_sync_clean(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_review_diff_archive(tmp.path());
+    let root = tmp.path().to_path_buf();
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| this.open_archive(root.clone(), cx))
+        .expect("open archive");
+    wait_until(&mut vcx, window, |this| this.snapshot.is_some());
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.set_active_view(ActiveView::ReviewDiff, cx);
+            this.load_review_diff_preview(cx);
+        })
+        .expect("load preview");
+    wait_until(&mut vcx, window, |this| {
+        !this.review_diff.is_loading && !this.review_diff.rows.is_empty()
+    });
+    window
+        .update(&mut vcx, |this, _w, _cx| {
+            this.review_diff.toggle_row("b-change-1");
+            assert!(this.review_diff.selected_to_apply.contains("b-change-1"));
+        })
+        .expect("select diff row");
+
+    corrupt_manifest_files(&db_path);
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.toasts.clear();
+            this.apply_review_diff_selected(cx);
+        })
+        .expect("apply failing review diff");
+    wait_until(&mut vcx, window, |this| {
+        !this.review_diff.is_applying && this.review_diff.error.is_some()
+    });
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(
+                !this.html_sync.is_dirty(&root),
+                "failed review diff apply must not leave root dirty"
+            );
+            assert!(this.undo_stack.is_empty());
+            assert!(
+                !this.toasts.iter().any(|t| t.level == ToastLevel::Success),
+                "failed apply must not emit success toast"
+            );
+        })
+        .expect("verify failed review diff dirty state");
+}
+
+#[gpui::test]
 fn test_location_single_and_bulk_write_through(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let parent_root = tmp.path().join("Parent");

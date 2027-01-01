@@ -132,7 +132,17 @@ pub fn render_inspector(
         .into_any_element();
     };
 
-    let cached_preview = app.grid_cache.get(&format!("grid:{}", row.bundle_id));
+    let preview_key = format!("grid:{}", row.bundle_id);
+    let cached_preview = app.grid_cache.get(&preview_key);
+    if cached_preview.is_none() && !row.is_evicted {
+        app.grid_cache.request(
+            preview_key,
+            row.clone(),
+            snap.archive_root.clone(),
+            false,
+            app.grid.viewport_generation,
+        );
+    }
     let preview_el = if let Some(img_data) = cached_preview {
         img(ImageSource::Render(Arc::clone(&img_data.render_image)))
             .w_full()
