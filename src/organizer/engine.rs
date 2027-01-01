@@ -2427,6 +2427,14 @@ pub fn reclassify_from_cached_embeddings(
 /// Re-evaluates cached predictions and embeddings with progress reporting and cooperative
 /// cancellation control.
 ///
+/// # Cancellation and partial-run contract
+/// Cancellation before or during `persist_reclassified_decisions` rolls back that uncommitted
+/// savepoint. Once decisions commit, cancellation observed during `reclassify-sync` (or before
+/// catalog generation) returns an error with the updated decisions durably persisted, disk
+/// hierarchy sync possibly applied to only a prefix of changed bundles, and `catalog.html` not
+/// regenerated. Callers must treat that error as a partial run and re-run fast reclassification
+/// (or a full sync) to bring disk links and the catalog back into agreement with the manifest.
+///
 /// # Arguments
 /// * `db` - Active manifest database connection.
 /// * `operating_root` - Root directory where `catalog.html` and assets reside.

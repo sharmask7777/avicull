@@ -1623,27 +1623,24 @@ pub fn apply_location_ext(
             parent_manifest_path,
         })
     } else {
+        if opts.refresh_catalog && parent_operating_root.is_none() {
+            return Err(anyhow!(
+                "Failed to regenerate standalone catalog for directory '{directory_key}': manifest path is unavailable"
+            ));
+        }
         let prev_parent_loc = db.get_directory_location(directory_key)?;
         db.set_directory_location(directory_key, resolved)?;
         if let Some(parent_root) = &parent_operating_root {
             push_unique_root(&mut dirty_catalog_roots, parent_root.clone());
         }
         if opts.refresh_catalog {
-            match parent_operating_root.as_deref() {
-                Some(parent_root) => {
-                    catalog_path =
-                        regenerate_location_catalog(db, parent_root).with_context(|| {
-                            format!(
-                                "Failed to regenerate standalone catalog for '{}'",
-                                parent_root.display()
-                            )
-                        })?;
-                }
-                None => {
-                    return Err(anyhow!(
-                        "Failed to regenerate standalone catalog for directory '{directory_key}': manifest path is unavailable"
-                    ));
-                }
+            if let Some(parent_root) = parent_operating_root.as_deref() {
+                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
+                    format!(
+                        "Failed to regenerate standalone catalog for '{}'",
+                        parent_root.display()
+                    )
+                })?;
             }
         }
         Some(LocationUndoEntry {

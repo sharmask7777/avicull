@@ -2573,6 +2573,18 @@ fn test_standalone_directory_refresh_catalog_without_manifest_path_errors() {
         chain.contains("catalog") && chain.contains("manifest"),
         "unexpected error chain: {chain}"
     );
+    assert_eq!(
+        db.get_directory_location("Trip_Memory")
+            .expect("read directory location after rejected refresh"),
+        None,
+        "failed standalone catalog refresh must not commit the directory location"
+    );
+    assert!(
+        db.get_all_directory_locations()
+            .expect("list directory locations after rejected refresh")
+            .is_empty(),
+        "failed standalone catalog refresh must leave directory locations empty"
+    );
 }
 
 #[test]
