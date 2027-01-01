@@ -229,6 +229,7 @@ pub fn avicull::catalog::service::SpeciesTallyEntry::eq(&self, &Self) -> bool
 impl core::fmt::Debug for avicull::catalog::service::SpeciesTallyEntry
 pub fn avicull::catalog::service::SpeciesTallyEntry::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for avicull::catalog::service::SpeciesTallyEntry
+pub fn avicull::catalog::service::active_primary_locality(&std::path::Path) -> (bool, bool)
 pub mod avicull::catalog::template
 pub fn avicull::catalog::template::render_catalog_html(&avicull::catalog::CatalogPayload) -> alloc::string::String
 pub enum avicull::catalog::PreviewBytesResult

@@ -8,6 +8,7 @@
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use avicull::db::ManifestDb;
@@ -511,6 +512,56 @@ fn test_filtered_view_validate_and_advance_does_not_skip_next_row(cx: &mut TestA
             );
         })
         .expect("verify cursor after filtered correction+advance");
+}
+
+#[gpui::test]
+fn test_edit_completion_refreshes_row_locality_flags(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let (window, mut vcx) = open_window_with_loaded_archive(cx, tmp.path());
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            let arc = app.snapshot.as_mut().expect("snapshot");
+            let snap = Arc::make_mut(arc);
+            let row = snap
+                .rows
+                .iter_mut()
+                .find(|r| r.bundle_id == "b-1")
+                .expect("b-1 row");
+            // Simulate stale dataless flags left over from a prior path/state.
+            row.is_local = false;
+            row.is_evicted = true;
+            let idx = snap
+                .rows
+                .iter()
+                .position(|r| r.bundle_id == "b-1")
+                .expect("b-1 index");
+            let snap_handle = app.snapshot.clone().expect("snapshot handle");
+            app.grid.select_single(idx, &snap_handle);
+            app.apply_species_correction("Bird", "Mallard", false, cx);
+        })
+        .expect("apply correction over stale locality flags");
+
+    wait_until(&mut vcx, window, |app| !app.undo_stack.is_empty());
+    window
+        .read_with(&vcx, |app, _| {
+            let snap = app.snapshot.as_ref().expect("snapshot");
+            let row = snap
+                .rows
+                .iter()
+                .find(|r| r.bundle_id == "b-1")
+                .expect("b-1 row");
+            assert!(
+                row.is_local,
+                "edit completion must refresh is_local from the updated path"
+            );
+            assert!(
+                !row.is_evicted,
+                "edit completion must refresh is_evicted from the updated path"
+            );
+        })
+        .expect("verify refreshed locality flags");
 }
 
 #[gpui::test]

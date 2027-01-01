@@ -516,6 +516,11 @@ enum DbWriteJob {
     FlushBarrier {
         reply: mpsc::Sender<()>,
     },
+    #[cfg(test)]
+    Block {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
+    },
 }
 
 fn record_dirty_roots(pending: &Arc<Mutex<PendingDirtyRoots>>, roots: &[PathBuf]) {
@@ -893,6 +898,11 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>) -> mpsc::
                         }
                         let _ = reply.send(result);
                     }
+                    #[cfg(test)]
+                    DbWriteJob::Block { entered, release } => {
+                        let _ = entered.send(());
+                        let _ = release.recv();
+                    }
                     DbWriteJob::FlushBarrier { reply } => {
                         let _ = reply.send(());
                     }
@@ -967,6 +977,8 @@ pub struct AvicullApp {
     action_job_gen: u64,
     /// Receiver signaled by the active action-sheet worker thread when it exits.
     pub action_worker_done: Option<mpsc::Receiver<()>>,
+    /// Previously superseded but still-live action worker receivers retained until quit.
+    retired_action_worker_done: Vec<mpsc::Receiver<()>>,
     html_sync_retries: HashMap<PathBuf, u32>,
     db_writer: mpsc::Sender<DbWriteJob>,
     pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>,
@@ -1081,6 +1093,7 @@ impl AvicullApp {
             review_diff_version: 0,
             action_job_gen: 0,
             action_worker_done: None,
+            retired_action_worker_done: Vec::new(),
             html_sync_retries: HashMap::new(),
             db_writer,
             pending_dirty_roots,
@@ -1088,6 +1101,17 @@ impl AvicullApp {
             prefs_writer,
             is_quitting: false,
         }
+    }
+
+    fn track_action_worker_done(&mut self, done_rx: mpsc::Receiver<()>) {
+        let mut retired = std::mem::take(&mut self.retired_action_worker_done);
+        retired.retain(|done| matches!(done.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        if let Some(previous) = self.action_worker_done.replace(done_rx) {
+            if matches!(previous.try_recv(), Err(mpsc::TryRecvError::Empty)) {
+                retired.push(previous);
+            }
+        }
+        self.retired_action_worker_done = retired;
     }
 
     fn send_db_barrier(&self) -> Option<mpsc::Receiver<()>> {
@@ -2203,14 +2227,13 @@ impl AvicullApp {
         .detach();
     }
 
-    /// Opens the action sheet for `id`, routing [`CommandId::Help`] straight to the Help Guide.
+    /// Opens the action sheet for `id`, routing [`CommandId::Help`] to the Help Guide once no
+    /// action job is running.
+    ///
+    /// While an action sheet worker is running, every target (including `Help`) is refused so a
+    /// live worker remains tracked and cancellable; use the sheet's Cancel button or close it
+    /// first.
     pub fn open_action_sheet(&mut self, id: CommandId, cx: &mut Context<Self>) {
-        if id == CommandId::Help {
-            self.active_action_sheet = None;
-            self.action_sheet = None;
-            self.set_active_view(ActiveView::HelpGuide, cx);
-            return;
-        }
         if self.action_sheet.as_ref().is_some_and(|s| s.running) {
             self.push_toast(
                 ToastLevel::Warning,
@@ -2218,6 +2241,12 @@ impl AvicullApp {
                 None,
                 cx,
             );
+            return;
+        }
+        if id == CommandId::Help {
+            self.active_action_sheet = None;
+            self.action_sheet = None;
+            self.set_active_view(ActiveView::HelpGuide, cx);
             return;
         }
         let Some(desc) = self.commands.iter().find(|d| d.id == id).cloned() else {
@@ -2352,7 +2381,7 @@ impl AvicullApp {
             let (tx, rx) =
                 mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
             let (done_tx, done_rx) = mpsc::channel::<()>();
-            self.action_worker_done = Some(done_rx);
+            self.track_action_worker_done(done_rx);
             let worker_cancel = cancel.clone();
             std::thread::spawn(move || {
                 let res = if worker_cancel.is_cancelled() {
@@ -2456,7 +2485,7 @@ impl AvicullApp {
                 std::result::Result<(Vec<ReportTableRow>, String, usize), String>,
             >();
             let (done_tx, done_rx) = mpsc::channel::<()>();
-            self.action_worker_done = Some(done_rx);
+            self.track_action_worker_done(done_rx);
             let worker_cancel = cancel.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> anyhow::Result<(Vec<ReportTableRow>, String, usize)> {
@@ -2599,7 +2628,7 @@ impl AvicullApp {
 
         let (tx, rx) = mpsc::channel::<ActionMsg>();
         let (done_tx, done_rx) = mpsc::channel::<()>();
-        self.action_worker_done = Some(done_rx);
+        self.track_action_worker_done(done_rx);
         let tx_prog = tx.clone();
         let bg_cancel = cancellable.then(|| cancel.clone());
         std::thread::spawn(move || {
@@ -3600,11 +3629,14 @@ impl AvicullApp {
             if let Some(bid) = &entry.bundle_id {
                 reverted_bundle_ids.insert(bid.clone());
             }
-            if let Some(key) = &entry.directory_key {
-                reverted_directory_keys.insert(key.clone());
-            }
-            if let Some(key) = &entry.child_directory_key {
-                reverted_directory_keys.insert(key.clone());
+            if let Some(key) = entry.directory_key.as_deref().filter(|k| !k.is_empty()) {
+                reverted_directory_keys.insert(key.to_string());
+            } else if let Some(key) = entry
+                .child_directory_key
+                .as_deref()
+                .filter(|k| !k.is_empty() && *k != ".")
+            {
+                reverted_directory_keys.insert(key.to_string());
             }
         }
         let Some(arc_snap) = self.snapshot.as_mut() else {
@@ -3852,6 +3884,10 @@ impl AvicullApp {
             if let Some(row) = row_idx.and_then(|i| snap.rows.get_mut(i)) {
                 row.primary_image = bundle.primary_image.clone();
                 row.current_path = bundle.primary_image.clone();
+                let (is_local, is_evicted) =
+                    avicull::catalog::service::active_primary_locality(row.active_primary_path());
+                row.is_local = is_local;
+                row.is_evicted = is_evicted;
                 row.assigned_species = decision.assigned_species_slug().replace('_', " ");
                 row.assigned_species_slug = decision.assigned_species_slug().to_string();
                 row.category = avicull::organizer::resolve_category_for_decision(decision);
@@ -4073,10 +4109,17 @@ impl AvicullApp {
 
     /// Cancels active jobs and returns a background shutdown task that drains/flushes dirty
     /// catalogs and preferences before process exit. Safe for `on_app_quit` to await.
+    ///
+    /// Preference flushing starts immediately on its own thread with an independent
+    /// [`QUIT_SHUTDOWN_BUDGET`] slice so a slow or saturated DB barrier can never starve it.
     pub fn prepare_for_quit(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
         self.is_quitting = true;
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
-        let worker_done = self.action_worker_done.take();
+        let mut worker_done: Vec<mpsc::Receiver<()>> = Vec::new();
+        if let Some(done_rx) = self.action_worker_done.take() {
+            worker_done.push(done_rx);
+        }
+        worker_done.append(&mut self.retired_action_worker_done);
         self.invalidate_action_sheet_job(
             "Cancelled for application quit",
             "Application quit while a job is still running",
@@ -4085,18 +4128,47 @@ impl AvicullApp {
             job.cancel.cancel();
         }
         let prefs_writer = self.prefs_writer.clone();
+        let (prefs_flush_done, prefs_flush_fallback) = match prefs_writer.as_ref() {
+            Some(writer) => {
+                let worker_writer = Arc::clone(writer);
+                let (done_tx, done_rx) = mpsc::channel();
+                let spawned = thread::Builder::new()
+                    .name("avicull-prefs-quit".to_string())
+                    .spawn(move || {
+                        worker_writer.flush_timeout(QUIT_SHUTDOWN_BUDGET);
+                        let _ = done_tx.send(());
+                    })
+                    .is_ok();
+                if spawned {
+                    (Some(done_rx), None)
+                } else {
+                    (None, Some(Arc::clone(writer)))
+                }
+            }
+            None => (None, None),
+        };
         let pending_dirty_roots = Arc::clone(&self.pending_dirty_roots);
         let mut dirty_roots = self.html_sync.take_due(Duration::ZERO);
         let barrier_rx = self.send_db_barrier();
         cx.background_executor().spawn(async move {
             let deadline = Instant::now() + QUIT_SHUTDOWN_BUDGET;
+            if let Some(writer) = prefs_flush_fallback {
+                writer.flush_timeout(QUIT_SHUTDOWN_BUDGET);
+            }
             let wait_budget = QUIT_SHUTDOWN_BUDGET / 3;
+            let worker_wait_deadline = Instant::now() + wait_budget;
             let mut worker_still_running = false;
-            if let Some(done_rx) = worker_done {
-                match done_rx.recv_timeout(wait_budget) {
+            for done_rx in worker_done {
+                let remaining = worker_wait_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    worker_still_running = true;
+                    break;
+                }
+                match done_rx.recv_timeout(remaining) {
                     Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
                     Err(mpsc::RecvTimeoutError::Timeout) => {
                         worker_still_running = true;
+                        break;
                     }
                 }
             }
@@ -4114,11 +4186,8 @@ impl AvicullApp {
                 }
             }
             dirty_roots.sort();
-            if let Some(writer) = prefs_writer {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if !remaining.is_zero() {
-                    writer.flush_timeout(remaining);
-                }
+            if let Some(done_rx) = prefs_flush_done {
+                let _ = done_rx.recv_timeout(QUIT_SHUTDOWN_BUDGET);
             }
             if worker_still_running {
                 // Never render catalogs against a manifest a live worker may still mutate.
@@ -5442,4 +5511,129 @@ fn toolbar_icon_button(
         .text_color(palette.text_primary)
         .on_click(on_click)
         .child(label.into())
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+mod tests {
+    use super::*;
+    use crate::prefs::PrefsWriter;
+    use gpui::{size, TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn test_prepare_for_quit_flushes_prefs_when_db_barrier_consumes_budget(
+        cx: &mut TestAppContext,
+    ) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let prefs_path = tmp.path().join("gui_state.json");
+        let writer = PrefsWriter::spawn_flush_only_for_test(prefs_path.clone());
+        let window = cx.add_window(|window, cx| {
+            let app = AvicullApp::with_prefs_and_writer(
+                GuiPrefs::default(),
+                true,
+                Some(Arc::new(writer)),
+                cx,
+            );
+            let focus = app.focus_handle.clone();
+            window.focus(&focus, cx);
+            app
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _cx| {
+            window.resize(size(px(1280.0), px(820.0)));
+            window.refresh();
+        });
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                app.toggle_sidebar(cx);
+                assert!(!app.prefs.left_sidebar_open);
+                assert!(
+                    app.db_writer
+                        .send(DbWriteJob::Block {
+                            entered: entered_tx,
+                            release: release_rx,
+                        })
+                        .is_ok(),
+                    "queue blocking db writer job"
+                );
+                entered_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("db writer entered block");
+                let shutdown = app.prepare_for_quit(cx);
+                shutdown.detach();
+            })
+            .expect("prepare quit while barrier is blocked");
+
+        for _ in 0..12 {
+            vcx.run_until_parked();
+            if prefs_path.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let persisted = GuiPrefs::load_from(&prefs_path);
+        assert!(
+            prefs_path.exists(),
+            "prefs flush must persist even when the DB barrier consumes the shutdown budget"
+        );
+        assert!(
+            !persisted.left_sidebar_open,
+            "persisted prefs must include the latest toggle"
+        );
+        drop(release_tx);
+    }
+
+    #[gpui::test]
+    fn test_new_action_worker_keeps_previous_live_worker_tracked_for_quit(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().to_path_buf();
+        let window = cx.add_window(|window, cx| {
+            let app = AvicullApp::with_prefs(GuiPrefs::default(), false, cx);
+            let focus = app.focus_handle.clone();
+            window.focus(&focus, cx);
+            app
+        });
+        let mut vcx = VisualTestContext::from_window(window.into(), cx);
+        vcx.update(|window, _cx| {
+            window.resize(size(px(1280.0), px(820.0)));
+            window.refresh();
+        });
+
+        let (old_tx, old_rx) = mpsc::channel::<()>();
+        let (new_tx, new_rx) = mpsc::channel::<()>();
+        drop(new_tx);
+        window
+            .update(&mut vcx, |app, _window, cx| {
+                app.action_worker_done = Some(old_rx);
+                app.track_action_worker_done(new_rx);
+                assert_eq!(
+                    app.retired_action_worker_done.len(),
+                    1,
+                    "superseded live worker must remain tracked"
+                );
+                assert!(app.action_worker_done.is_some());
+                app.html_sync.mark_dirty(root.clone());
+                let shutdown = app.prepare_for_quit(cx);
+                shutdown.detach();
+            })
+            .expect("prepare quit with retired live worker");
+        for _ in 0..8 {
+            vcx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            !root.join("catalog.html").exists(),
+            "quit must skip catalog rendering while a retired worker is still live"
+        );
+        drop(old_tx);
+    }
 }

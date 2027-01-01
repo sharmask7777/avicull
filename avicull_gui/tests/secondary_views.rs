@@ -426,6 +426,110 @@ fn seed_rollup_location_archive(
     (child_db_path, parent_db_path, child_root)
 }
 
+fn seed_multi_rollup_location_archive(
+    parent_root: &Path,
+    trips: &[(&str, &str)],
+) -> (Vec<PathBuf>, PathBuf) {
+    let mut child_db_paths = Vec::with_capacity(trips.len());
+    let mut decisions = Vec::with_capacity(trips.len());
+    let mut parent_bundles = Vec::with_capacity(trips.len());
+    let mut child_syncs = Vec::with_capacity(trips.len());
+    for (idx, (trip_name, bundle_id)) in trips.iter().enumerate() {
+        let child_root = parent_root.join(trip_name);
+        let child_rel = "Morning/IMG_0001.JPG";
+        write_image(&child_root.join(child_rel), (90 + idx * 20) as u8, 140, 200);
+        let (decision, child_bundle) = make_bundle_pair(
+            &child_root,
+            child_rel,
+            bundle_id,
+            401 + idx as u64,
+            &format!("IMG_{:04}", idx + 1),
+            trip_name,
+            1_730_000_010_000 + idx as i64 * 1_000,
+            None,
+            AssetCategory::Bird,
+            "Bald_Eagle",
+            RoutingTier::ConfirmedSpecies,
+            0.92,
+            vec![pred(
+                "1",
+                "Bald Eagle",
+                "Bald_Eagle",
+                "Haliaeetus leucocephalus",
+                0.92,
+            )],
+            false,
+            ReviewState::None,
+        );
+        let mut parent_bundle = child_bundle.clone();
+        parent_bundle.relative_path = Some(PathBuf::from(format!("{trip_name}/{child_rel}")));
+
+        let child_db_path = child_root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+        let child_db = ManifestDb::open_or_create(&child_db_path).expect("create child db");
+        child_db
+            .record_run(
+                "child-run-1",
+                &child_root,
+                &child_root,
+                false,
+                r#"{"mode":"in-place"}"#,
+            )
+            .expect("record child run");
+        child_db
+            .record_bundles(
+                "child-run-1",
+                std::slice::from_ref(&decision),
+                std::slice::from_ref(&child_bundle),
+            )
+            .expect("record child bundles");
+        child_db
+            .complete_run("child-run-1")
+            .expect("complete child run");
+        drop(child_db);
+
+        child_db_paths.push(child_db_path.clone());
+        decisions.push(decision);
+        parent_bundles.push(parent_bundle);
+        child_syncs.push(ChildSyncRecord {
+            child_rel_path: (*trip_name).to_string(),
+            manifest_path: child_db_path.to_string_lossy().to_string(),
+            child_last_run_id: "child-run-1".to_string(),
+            imported_at: "2026-12-31T12:00:00Z".to_string(),
+            bundle_count: 1,
+            deep_mtime_secs: 100 + idx as i64,
+        });
+    }
+
+    let parent_db_path = resolve_manifest_db_path(
+        None,
+        None,
+        Some(parent_root),
+        Some(OrganizationMode::InPlace),
+    );
+    let parent_db = ManifestDb::open_or_create(&parent_db_path).expect("create parent db");
+    parent_db
+        .record_run(
+            "parent-run-1",
+            parent_root,
+            parent_root,
+            false,
+            r#"{"mode":"in-place"}"#,
+        )
+        .expect("record parent run");
+    parent_db
+        .record_bundles("parent-run-1", &decisions, &parent_bundles)
+        .expect("record parent bundles");
+    for sync in &child_syncs {
+        parent_db
+            .record_child_sync(sync)
+            .expect("record child sync");
+    }
+    parent_db
+        .complete_run("parent-run-1")
+        .expect("complete parent run");
+    (child_db_paths, parent_db_path)
+}
+
 #[gpui::test]
 fn test_species_tally_filters_and_jumps_to_grid(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -1553,6 +1657,97 @@ fn test_rollup_location_edit_and_undo_restores_child_and_parent(cx: &mut TestApp
             assert_eq!(row.location_source, None);
         })
         .expect("read final rollup row");
+}
+
+#[gpui::test]
+fn test_partial_location_undo_does_not_revert_failed_trip_rows(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let parent_root = tmp.path().join("Parent");
+    let (child_dbs, _parent_db_path) = seed_multi_rollup_location_archive(
+        &parent_root,
+        &[("TripA", "roll-a"), ("TripB", "roll-b")],
+    );
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.open_archive(parent_root.clone(), cx);
+        })
+        .expect("open parent archive");
+    wait_until(&mut vcx, window, |this| {
+        this.snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.rows.len() == 2)
+    });
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.apply_location_override_directories(
+                vec!["TripA".to_string(), "TripB".to_string()],
+                "28.5383, -81.3792".to_string(),
+                cx,
+            );
+        })
+        .expect("apply directory locations");
+    wait_until(&mut vcx, window, |this| !this.locations.is_applying);
+    let applied_name = window
+        .read_with(&vcx, |this, _| {
+            assert_eq!(this.locations.error, None);
+            assert_eq!(this.undo_stack.len(), 1);
+            let snap = this.snapshot.as_ref().expect("snapshot");
+            assert!(snap.directory_locations.contains_key("TripA"));
+            assert!(snap.directory_locations.contains_key("TripB"));
+            let row = snap
+                .rows
+                .iter()
+                .find(|r| r.bundle_id == "roll-a")
+                .expect("roll-a row");
+            let name = row.location_name.clone().expect("applied location name");
+            assert!(snap
+                .rows
+                .iter()
+                .all(|r| r.location_name.as_deref() == Some(name.as_str())));
+            name
+        })
+        .expect("read applied location state");
+
+    corrupt_manifest_files(&child_dbs[1]);
+
+    window
+        .update(&mut vcx, |this, _w, cx| this.undo_last_edit(cx))
+        .expect("undo partial location batch");
+    wait_until(&mut vcx, window, |this| {
+        this.undo_stack.is_empty()
+            && this.toasts.iter().any(|toast| {
+                toast.level == ToastLevel::Error && toast.message.contains("Undo failed")
+            })
+    });
+
+    window
+        .read_with(&vcx, |this, _| {
+            let snap = this.snapshot.as_ref().expect("snapshot");
+            let row_a = snap
+                .rows
+                .iter()
+                .find(|r| r.bundle_id == "roll-a")
+                .expect("roll-a row");
+            let row_b = snap
+                .rows
+                .iter()
+                .find(|r| r.bundle_id == "roll-b")
+                .expect("roll-b row");
+            assert_eq!(
+                row_a.location_name, None,
+                "successfully reverted TripA row must restore its prior location"
+            );
+            assert_eq!(
+                row_b.location_name.as_deref(),
+                Some(applied_name.as_str()),
+                "failed TripB row must keep the applied location instead of being mis-reverted"
+            );
+            assert!(snap.directory_locations.contains_key("TripB"));
+        })
+        .expect("verify partial undo display");
 }
 
 #[gpui::test]

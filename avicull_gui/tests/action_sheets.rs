@@ -21,6 +21,7 @@ use avicull_gui::action_sheet::{
     build_cli_command, safety_badge_label, ActionSheetState, ReportSortColumn,
 };
 use avicull_gui::app::{ActiveView, AvicullApp};
+use avicull_gui::palette::PaletteItem;
 use avicull_gui::prefs::GuiPrefs;
 use gpui::{px, size, TestAppContext, VisualTestContext, WindowHandle};
 
@@ -478,7 +479,7 @@ fn test_open_action_sheet_blocked_while_running(cx: &mut TestAppContext) {
             assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
             app.action_sheet.as_mut().unwrap().running = true;
 
-            // Attempting to open another non-Help sheet while running must be blocked.
+            // Attempting to open another sheet while running must be blocked.
             app.open_action_sheet(CommandId::Organize, cx);
             assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
             assert!(app
@@ -486,11 +487,89 @@ fn test_open_action_sheet_blocked_while_running(cx: &mut TestAppContext) {
                 .back()
                 .is_some_and(|t| t.message.contains("Cancel the active job")));
 
-            // Help guide route remains allowed.
+            // Help must not bypass the running-job guard and drop worker cancellation tracking.
+            app.toasts.clear();
             app.open_action_sheet(CommandId::Help, cx);
-            assert_eq!(app.active_action_sheet, None);
+            assert_eq!(app.active_action_sheet, Some(CommandId::Scan));
+            assert_eq!(app.active_view, ActiveView::CatalogGrid);
+            assert!(app
+                .toasts
+                .back()
+                .is_some_and(|t| t.message.contains("Cancel the active job")));
         })
         .expect("verify open_action_sheet guard");
+}
+
+#[gpui::test]
+fn test_palette_help_while_action_running_preserves_tracked_worker(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let trip = tmp.path().join("trip");
+    std::fs::create_dir_all(&trip).expect("mkdir trip");
+    let (window, mut vcx) = build_test_app(cx);
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", trip.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+
+            let token = app
+                .action_sheet
+                .as_ref()
+                .and_then(|s| s.cancel.clone())
+                .expect("running scan token");
+            assert!(
+                app.action_worker_done.is_some(),
+                "running scan must be tracked before Help"
+            );
+            app.toasts.clear();
+
+            let help_item = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Help)
+                .map(PaletteItem::action)
+                .expect("help palette item");
+            app.execute_palette_item(&help_item, cx);
+
+            assert_eq!(
+                app.active_action_sheet,
+                Some(CommandId::Scan),
+                "Help via palette must not clear a running action sheet"
+            );
+            assert_eq!(app.active_view, ActiveView::CatalogGrid);
+            let sheet = app.action_sheet.as_ref().expect("scan sheet retained");
+            assert!(sheet.running, "running sheet must remain tracked");
+            assert!(
+                !token.is_cancelled(),
+                "blocked Help must not cancel the running action token"
+            );
+            assert!(sheet.cancel.is_some());
+            assert!(
+                app.action_worker_done.is_some(),
+                "blocked Help must preserve quit-time worker tracking"
+            );
+            assert!(
+                app.toasts
+                    .iter()
+                    .any(|toast| { toast.message.contains("Cancel the active job") }),
+                "blocked Help should surface the existing warning: {:?}",
+                app.toasts
+            );
+
+            app.close_action_sheet(cx);
+        })
+        .expect("invoke Help while action running");
+    assert!(window
+        .read_with(&vcx, |app, _| app.action_sheet.is_none())
+        .expect("read app"));
 }
 
 #[test]

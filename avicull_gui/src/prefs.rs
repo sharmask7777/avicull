@@ -66,6 +66,37 @@ impl PrefsWriter {
         }
     }
 
+    /// Test-only writer that defers disk persistence until an explicit flush arrives.
+    ///
+    /// This makes quit-time flush ordering deterministic: the prefs file stays absent
+    /// until `flush_timeout` is actually invoked with a usable budget.
+    #[cfg(test)]
+    pub(crate) fn spawn_flush_only_for_test(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let worker_path = path.clone();
+        let spawned = thread::Builder::new()
+            .name("avicull-prefs-test".to_string())
+            .spawn(move || {
+                let mut latest: Option<GuiPrefs> = None;
+                while let Ok(command) = rx.recv() {
+                    match command {
+                        PrefsSaveCommand::Save(prefs) => latest = Some(prefs),
+                        PrefsSaveCommand::Flush(reply) => {
+                            if let Some(prefs) = latest.take() {
+                                let _ = prefs.save_to(&worker_path);
+                            }
+                            let _ = reply.send(());
+                        }
+                    }
+                }
+            })
+            .is_ok();
+        Self {
+            tx: spawned.then_some(tx),
+            path,
+        }
+    }
+
     /// Blocks up to [`PREFS_FLUSH_TIMEOUT`] for previously queued saves to finish.
     pub fn flush(&self) {
         self.flush_timeout(PREFS_FLUSH_TIMEOUT);

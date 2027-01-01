@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// Dataless inspection follows symlink targets through `is_dataless_file`; existing local files
 /// must resolve (via non-opening metadata) to a regular file rather than a directory or special
 /// entry. Evicted paths short-circuit locality so no further metadata traversal is attempted.
-fn active_primary_locality(active_path: &Path) -> (bool, bool) {
+pub fn active_primary_locality(active_path: &Path) -> (bool, bool) {
     let is_evicted = is_dataless_file(active_path);
     let is_local = !is_evicted && fs::metadata(active_path).is_ok_and(|meta| meta.is_file());
     (is_local, is_evicted)
