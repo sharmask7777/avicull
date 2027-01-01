@@ -1173,10 +1173,7 @@ fn revert_single_location_entry(
         let parent_label = format!("manifest '{}'", parent_path.display());
         match open_manifest_for_location_undo(parent_path, &parent_label) {
             Ok(parent_db) => {
-                let previous = entry
-                    .previous_location
-                    .as_ref()
-                    .or(entry.parent_previous_location.as_ref());
+                let previous = entry.previous_location.as_ref();
                 match restore_location_override_in_manifest(
                     &parent_db,
                     entry.bundle_id.as_deref(),
@@ -1359,20 +1356,28 @@ fn apply_bundle_location_ext(
         }
 
         if opts.refresh_catalog {
-            let _child_catalog =
-                regenerate_location_catalog(&child_db, &child_root).with_context(|| {
-                    format!(
-                        "Failed to regenerate child catalog for '{}'",
-                        child_root.display()
-                    )
-                })?;
+            // Bundle refresh remains best-effort after both manifests have committed.
+            if child_root.exists() {
+                let trip_name = child_root.file_name().and_then(|n| n.to_str());
+                let _ = crate::organizer::regenerate_catalog_from_manifest(
+                    &child_db,
+                    &child_root,
+                    trip_name,
+                    None,
+                );
+            }
             if let Some(parent_root) = parent_operating_root {
-                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
-                    format!(
-                        "Failed to regenerate parent catalog for '{}'",
-                        parent_root.display()
-                    )
-                })?;
+                if parent_root.exists() {
+                    let trip_name = parent_root.file_name().and_then(|n| n.to_str());
+                    if let Ok(path) = crate::organizer::regenerate_catalog_from_manifest(
+                        db,
+                        parent_root,
+                        trip_name,
+                        None,
+                    ) {
+                        catalog_path = Some(path);
+                    }
+                }
             }
         }
 
@@ -1531,13 +1536,21 @@ pub fn apply_location_ext(
             push_unique_root(&mut dirty_catalog_roots, parent_root.clone());
         }
         if opts.refresh_catalog {
-            if let Some(parent_root) = &parent_operating_root {
-                catalog_path = regenerate_location_catalog(db, parent_root).with_context(|| {
-                    format!(
-                        "Failed to regenerate standalone catalog for '{}'",
-                        parent_root.display()
-                    )
-                })?;
+            match parent_operating_root.as_deref() {
+                Some(parent_root) => {
+                    catalog_path =
+                        regenerate_location_catalog(db, parent_root).with_context(|| {
+                            format!(
+                                "Failed to regenerate standalone catalog for '{}'",
+                                parent_root.display()
+                            )
+                        })?;
+                }
+                None => {
+                    return Err(anyhow!(
+                        "Failed to regenerate standalone catalog for directory '{directory_key}': manifest path is unavailable"
+                    ));
+                }
             }
         }
         Some(LocationUndoEntry {

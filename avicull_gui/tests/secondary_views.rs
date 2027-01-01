@@ -993,6 +993,14 @@ fn test_location_single_edit_undo_restores_db_and_snapshot(cx: &mut TestAppConte
                 .find(|r| r.bundle_id == "undo-single")
                 .expect("row");
             assert_eq!(row.location_name.as_deref(), Some(loc.name.as_str()));
+            assert!(
+                this.locations.status_message.is_some(),
+                "location apply must populate status message"
+            );
+            assert!(
+                this.locations.resolved_preview.is_some(),
+                "location apply must populate resolved preview"
+            );
             loc.name.clone()
         })
         .expect("read edited state");
@@ -1029,6 +1037,14 @@ fn test_location_single_edit_undo_restores_db_and_snapshot(cx: &mut TestAppConte
             assert_eq!(row.location_source, initial_source);
             assert!(snap.bundle_locations.is_empty());
             assert!(snap.directory_locations.is_empty());
+            assert!(
+                this.locations.status_message.is_none(),
+                "location undo must clear stale status message"
+            );
+            assert!(
+                this.locations.resolved_preview.is_none(),
+                "location undo must clear stale resolved preview"
+            );
         })
         .expect("read restored state");
     let db = ManifestDb::open(&db_path).expect("reopen db");

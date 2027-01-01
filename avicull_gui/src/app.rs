@@ -3053,6 +3053,8 @@ impl AvicullApp {
                 }
                 if !batch.locations.is_empty() {
                     app.restore_location_undo_snapshot(&batch);
+                    app.locations.status_message = None;
+                    app.locations.resolved_preview = None;
                 }
                 for root in dirty_roots {
                     app.html_sync.mark_dirty(root);
