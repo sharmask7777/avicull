@@ -44,6 +44,29 @@ pub(crate) const fn flags_indicate_dataless(flags: u32) -> bool {
     (flags & SF_DATALESS) != 0
 }
 
+/// Decides dataless status from simulated `lstat` flags/is-symlink and target flags.
+///
+/// The `lstat_probe` yields `(st_flags, is_symlink)` and `target_probe` yields the followed
+/// target's `st_flags`. Symlink targets are probed only when the path itself is a symlink
+/// whose own flags are clear, mirroring `is_dataless_file` without opening file contents.
+#[cfg(any(target_os = "macos", test))]
+fn is_dataless_with_metadata_probe<L, T>(lstat_probe: L, target_probe: T) -> bool
+where
+    L: FnOnce() -> Option<(u32, bool)>,
+    T: FnOnce() -> Option<u32>,
+{
+    let Some((flags, is_symlink)) = lstat_probe() else {
+        return false;
+    };
+    if flags_indicate_dataless(flags) {
+        return true;
+    }
+    if is_symlink {
+        return target_probe().is_some_and(flags_indicate_dataless);
+    }
+    false
+}
+
 /// Checks whether a path refers to an unhydrated dataless placeholder on macOS FileProvider.
 ///
 /// Inspects BSD `st_flags` via `std::fs::symlink_metadata` without opening the file descriptor,
@@ -62,17 +85,14 @@ pub fn is_dataless_file(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         use std::os::darwin::fs::MetadataExt;
-        let Ok(meta) = std::fs::symlink_metadata(path) else {
-            return false;
-        };
-        if flags_indicate_dataless(meta.st_flags()) {
-            return true;
-        }
-        if meta.file_type().is_symlink() {
-            return std::fs::metadata(path)
-                .is_ok_and(|target| flags_indicate_dataless(target.st_flags()));
-        }
-        false
+        is_dataless_with_metadata_probe(
+            || {
+                std::fs::symlink_metadata(path)
+                    .ok()
+                    .map(|meta| (meta.st_flags(), meta.file_type().is_symlink()))
+            },
+            || std::fs::metadata(path).ok().map(|meta| meta.st_flags()),
+        )
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -93,6 +113,49 @@ mod tests {
         assert!(!flags_indicate_dataless(0x0000_0002));
         assert!(!flags_indicate_dataless(0x8000_0000));
         assert!(!flags_indicate_dataless(SF_DATALESS - 1));
+    }
+
+    #[test]
+    fn test_is_dataless_metadata_probe_checks_symlink_target_flags() {
+        use std::cell::Cell;
+
+        let target_called = Cell::new(false);
+        assert!(is_dataless_with_metadata_probe(
+            || Some((SF_DATALESS, false)),
+            || {
+                target_called.set(true);
+                None
+            },
+        ));
+        assert!(!target_called.get());
+
+        assert!(is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || Some(SF_DATALESS),
+        ));
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || Some(0),
+        ));
+
+        let target_called_regular = Cell::new(false);
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, false)),
+            || {
+                target_called_regular.set(true);
+                Some(SF_DATALESS)
+            },
+        ));
+        assert!(!target_called_regular.get());
+
+        assert!(!is_dataless_with_metadata_probe(
+            || None,
+            || Some(SF_DATALESS)
+        ));
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || None
+        ));
     }
 }
 

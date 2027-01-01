@@ -31,6 +31,30 @@ fn sample_jpeg_bytes() -> Vec<u8> {
     cursor.into_inner()
 }
 
+fn sample_raw_with_embedded_jpeg() -> Vec<u8> {
+    let jpeg = sample_jpeg_bytes();
+    let mut data = Vec::new();
+    data.extend_from_slice(b"II\x2a\x00");
+    data.extend_from_slice(&8u32.to_le_bytes());
+    data.extend_from_slice(&2u16.to_le_bytes());
+
+    let preview_offset = 40u32;
+    data.extend_from_slice(&0x0111u16.to_le_bytes());
+    data.extend_from_slice(&4u16.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&preview_offset.to_le_bytes());
+
+    data.extend_from_slice(&0x0117u16.to_le_bytes());
+    data.extend_from_slice(&4u16.to_le_bytes());
+    data.extend_from_slice(&1u32.to_le_bytes());
+    data.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
+
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.resize(preview_offset as usize, 0);
+    data.extend_from_slice(&jpeg);
+    data
+}
+
 fn base_row(root: &Path, stem: &str) -> CatalogRow {
     CatalogRow {
         bundle_id: format!("b-{stem}"),
@@ -100,7 +124,9 @@ fn test_preview_rejects_symlink_escape_outside_archive_root() {
 }
 
 #[test]
-fn test_preview_rejects_symlink_to_dataless_target() {
+fn test_preview_rejects_symlinked_evicted_row_cache_and_source_targets() {
+    // This integration test covers symlink rejection on rows already marked evicted
+    // (`SF_DATALESS` flag semantics are covered by the `types` metadata-probe unit test).
     let temp = TempDir::new().unwrap();
     let root = temp.path().join("archive");
     let previews_dir = root.join(CATALOG_FILES_DIR).join("previews");
@@ -170,6 +196,61 @@ fn test_preview_rejects_symlinked_subdirectory_escape() {
     );
     assert_eq!(
         resolve_preview_bytes(&row, &root, true),
+        PreviewBytesResult::Missing
+    );
+}
+
+#[test]
+fn test_preview_rejects_symlinked_parent_escape_for_source_images() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("archive");
+    fs::create_dir_all(&root).unwrap();
+
+    let outside = temp.path().join("outside_sources");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("escaped_companion.JPG"), sample_jpeg_bytes()).unwrap();
+    fs::write(outside.join("escaped_primary.JPG"), sample_jpeg_bytes()).unwrap();
+    fs::write(
+        outside.join("escaped_raw.ARW"),
+        sample_raw_with_embedded_jpeg(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("escaped_dir")).unwrap();
+
+    let mut companion_row = base_row(&root, "IMG_COMPANION");
+    companion_row.companion_images = vec![root.join("escaped_dir").join("escaped_companion.JPG")];
+    assert_eq!(
+        resolve_preview_bytes(&companion_row, &root, false),
+        PreviewBytesResult::Missing
+    );
+    assert_eq!(
+        resolve_preview_bytes(&companion_row, &root, true),
+        PreviewBytesResult::Missing
+    );
+
+    let mut primary_row = base_row(&root, "IMG_PRIMARY");
+    let escaped_primary = root.join("escaped_dir").join("escaped_primary.JPG");
+    primary_row.primary_image = escaped_primary.clone();
+    primary_row.current_path = escaped_primary;
+    assert_eq!(
+        resolve_preview_bytes(&primary_row, &root, false),
+        PreviewBytesResult::Missing
+    );
+    assert_eq!(
+        resolve_preview_bytes(&primary_row, &root, true),
+        PreviewBytesResult::Missing
+    );
+
+    let mut raw_row = base_row(&root, "IMG_RAW");
+    let escaped_raw = root.join("escaped_dir").join("escaped_raw.ARW");
+    raw_row.primary_image = escaped_raw.clone();
+    raw_row.current_path = escaped_raw;
+    assert_eq!(
+        resolve_preview_bytes(&raw_row, &root, false),
+        PreviewBytesResult::Missing
+    );
+    assert_eq!(
+        resolve_preview_bytes(&raw_row, &root, true),
         PreviewBytesResult::Missing
     );
 }

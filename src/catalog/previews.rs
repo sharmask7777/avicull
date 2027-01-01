@@ -770,7 +770,7 @@ fn is_regular_non_symlink(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
 }
 
-fn is_safe_cache_candidate(candidate: &Path, canonical_root: &Path) -> bool {
+fn is_safe_rooted_candidate(candidate: &Path, canonical_root: &Path) -> bool {
     if !is_regular_non_symlink(candidate) {
         return false;
     }
@@ -800,7 +800,7 @@ fn read_regular_file_no_follow(path: &Path) -> Option<Vec<u8>> {
 
 fn try_read_validated_image(
     path: &Path,
-    canonical_cache_root: Option<&Path>,
+    canonical_root: &Path,
     source_label: &'static str,
     seen_evicted: &mut bool,
     is_dataless: DatalessPredicate<'_>,
@@ -812,11 +812,7 @@ fn try_read_validated_image(
         *seen_evicted = true;
         return None;
     }
-    if let Some(root) = canonical_cache_root {
-        if !is_safe_cache_candidate(path, root) {
-            return None;
-        }
-    } else if !is_regular_non_symlink(path) {
+    if !is_safe_rooted_candidate(path, canonical_root) {
         return None;
     }
     let bytes = read_regular_file_no_follow(path)?;
@@ -912,20 +908,16 @@ fn preview_cache_candidates(
 fn try_read_cached_preview(
     row: &super::service::CatalogRow,
     output_root: &Path,
+    canonical_root: &Path,
     seen_evicted: &mut bool,
     is_dataless: DatalessPredicate<'_>,
 ) -> Option<PreviewBytesResult> {
-    let canonical_root = fs::canonicalize(output_root).ok()?;
     for (candidate, label) in
         preview_cache_candidates(output_root, &row.original_stem, row.subdirectory.as_deref())
     {
-        if let Some(res) = try_read_validated_image(
-            &candidate,
-            Some(&canonical_root),
-            label,
-            seen_evicted,
-            is_dataless,
-        ) {
+        if let Some(res) =
+            try_read_validated_image(&candidate, canonical_root, label, seen_evicted, is_dataless)
+        {
             return Some(res);
         }
     }
@@ -934,6 +926,7 @@ fn try_read_cached_preview(
 
 fn try_read_local_source_image(
     row: &super::service::CatalogRow,
+    canonical_root: &Path,
     seen_evicted: &mut bool,
     is_dataless: DatalessPredicate<'_>,
 ) -> Option<PreviewBytesResult> {
@@ -941,7 +934,7 @@ fn try_read_local_source_image(
     for companion in &row.companion_images {
         if let Some(res) = try_read_validated_image(
             companion,
-            None,
+            canonical_root,
             "companion_image",
             seen_evicted,
             is_dataless,
@@ -964,7 +957,7 @@ fn try_read_local_source_image(
     if is_web_renderable_path(active_primary) {
         return try_read_validated_image(
             active_primary,
-            None,
+            canonical_root,
             "primary_image",
             seen_evicted,
             is_dataless,
@@ -972,7 +965,7 @@ fn try_read_local_source_image(
     }
 
     // On-demand embedded JPEG preview extraction from local camera RAW files.
-    if !is_regular_non_symlink(active_primary) {
+    if !is_safe_rooted_candidate(active_primary, canonical_root) {
         return None;
     }
     let raw_bytes = read_regular_file_no_follow(active_primary)?;
@@ -994,8 +987,8 @@ fn try_read_local_source_image(
 /// 4. On-demand embedded JPEG extracted from a local camera RAW file
 ///
 /// When `high_res == true`, checks local companion/source images before cached WebP previews.
-/// Cache candidates that are symlinks or resolve outside the canonical `output_root` are
-/// rejected; corrupt or truncated preview files fall through gracefully without panicking.
+/// Cache and source candidates that are symlinks or resolve outside the canonical `output_root`
+/// are rejected; corrupt or truncated preview files fall through gracefully without panicking.
 #[must_use]
 pub fn resolve_preview_bytes(
     row: &super::service::CatalogRow,
@@ -1012,13 +1005,19 @@ fn resolve_preview_bytes_with_dataless(
     is_dataless: DatalessPredicate<'_>,
 ) -> PreviewBytesResult {
     let mut seen_evicted = row.is_evicted;
+    let canonical_root = fs::canonicalize(output_root).ok();
 
-    let result = if high_res {
-        try_read_local_source_image(row, &mut seen_evicted, is_dataless)
-            .or_else(|| try_read_cached_preview(row, output_root, &mut seen_evicted, is_dataless))
+    let result = if let Some(root) = canonical_root.as_deref() {
+        if high_res {
+            try_read_local_source_image(row, root, &mut seen_evicted, is_dataless).or_else(|| {
+                try_read_cached_preview(row, output_root, root, &mut seen_evicted, is_dataless)
+            })
+        } else {
+            try_read_cached_preview(row, output_root, root, &mut seen_evicted, is_dataless)
+                .or_else(|| try_read_local_source_image(row, root, &mut seen_evicted, is_dataless))
+        }
     } else {
-        try_read_cached_preview(row, output_root, &mut seen_evicted, is_dataless)
-            .or_else(|| try_read_local_source_image(row, &mut seen_evicted, is_dataless))
+        None
     };
 
     if let Some(bytes) = result {
