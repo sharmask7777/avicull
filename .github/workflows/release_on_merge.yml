@@ -64,6 +64,10 @@ jobs:
         run: |
           cargo build --release --locked
 
+      - name: Bundle Avicull.app
+        run: |
+          ./scripts/bundle_gui_app.sh
+
       - name: Package artifacts
         id: package
         run: |
@@ -89,6 +93,19 @@ jobs:
           echo "latest_tarball=dist/${UNVERSIONED_NAME}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "latest_sha256=dist/${UNVERSIONED_NAME}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
 
+          # Package Avicull.app (versioned + unversioned zip for direct download)
+          GUI_PACKAGE_NAME="Avicull-${RELEASE_TAG}-${ARCH}.app.zip"
+          GUI_LATEST_NAME="Avicull-${ARCH}.app.zip"
+          ditto -c -k --sequesterRsrc --keepParent target/Avicull.app "dist/${GUI_PACKAGE_NAME}"
+          (cd dist && shasum -a 256 "${GUI_PACKAGE_NAME}" > "${GUI_PACKAGE_NAME}.sha256")
+          cp "dist/${GUI_PACKAGE_NAME}" "dist/${GUI_LATEST_NAME}"
+          (cd dist && shasum -a 256 "${GUI_LATEST_NAME}" > "${GUI_LATEST_NAME}.sha256")
+
+          echo "gui_zip=dist/${GUI_PACKAGE_NAME}" >> "$GITHUB_OUTPUT"
+          echo "gui_sha256=dist/${GUI_PACKAGE_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "gui_latest_zip=dist/${GUI_LATEST_NAME}" >> "$GITHUB_OUTPUT"
+          echo "gui_latest_sha256=dist/${GUI_LATEST_NAME}.sha256" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -99,6 +116,10 @@ jobs:
             "${{ steps.package.outputs.sha256 }}" \
             "${{ steps.package.outputs.latest_tarball }}" \
             "${{ steps.package.outputs.latest_sha256 }}" \
+            "${{ steps.package.outputs.gui_zip }}" \
+            "${{ steps.package.outputs.gui_sha256 }}" \
+            "${{ steps.package.outputs.gui_latest_zip }}" \
+            "${{ steps.package.outputs.gui_latest_sha256 }}" \
             --target main \
             --title "avicull $RELEASE_TAG" \
             --generate-notes
