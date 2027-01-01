@@ -10,7 +10,7 @@
 
 use crate::types::{AssetBundle, AvicullError, BundleDecision, OrganizationMode};
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -265,6 +265,18 @@ impl ManifestDb {
     /// Returns [`AvicullError`] if opening or schema initialization fails.
     pub fn open(db_path: &Path) -> Result<Self> {
         Self::open_or_create(db_path)
+    }
+
+    /// Opens an existing SQLite manifest database in read-only mode without creating directories
+    /// or running schema migrations.
+    pub(crate) fn open_read_only(db_path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
     }
 
     /// Returns a reference to the underlying connection mutex for testing or diagnostics.

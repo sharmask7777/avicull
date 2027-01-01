@@ -1144,6 +1144,7 @@ impl AvicullApp {
         self.reset_operation_state();
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let req_gen = self.archive_load_gen;
+        self.error_banner = None;
         self.is_loading_archive = true;
         let barrier_rx = self.send_db_barrier();
         let mut dirty_roots = self.html_sync.take_due(Duration::ZERO);

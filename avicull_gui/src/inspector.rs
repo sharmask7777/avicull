@@ -291,7 +291,10 @@ pub fn render_inspector(
                     this.inspector.species_category = c.clone();
                     cx.notify();
                 }))
-                .child(cat.as_str()),
+                .child(match cat {
+                    AssetCategory::NoSubjectDetected => "No Subject",
+                    other => other.as_str(),
+                }),
         );
     }
 
