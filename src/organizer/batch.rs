@@ -4,7 +4,7 @@
 //! - Discovers immediate subdirectories under `--input`.
 //! - Filters out hidden directories (`.*`), `birds_hierarchy`, `@eaDir`, and `.photoslibrary` bundles.
 //! - Sorts candidate subdirectories alphabetically for deterministic execution.
-//! - Executes [`run_organize`] sequentially on each child directory, creating independent child
+//! - Executes [`crate::organizer::run_organize_with_options`] sequentially on each child directory, creating independent child
 //!   manifests (`avicull_catalog_files/manifest.sqlite`) and standalone catalogs (`catalog.html`).
 //! - If `no_parent_catalog` is false, runs a final root pass to discover and roll up all child
 //!   manifests into an aggregated root catalog and manifest.
