@@ -175,6 +175,94 @@ fn test_organize_progress_observer_cancel_during_persist_rolls_back_decisions() 
 }
 
 #[test]
+fn test_up_to_date_catalog_progress_observer_cancel_avoids_catalog_regeneration() {
+    let temp = tempdir().expect("create tempdir");
+    let trip = temp.path().join("Trip_UpToDate_Cancel");
+    write_trip_bundle(&trip, "DSC_0001");
+
+    let initial_args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    run_organize(&initial_args).expect("initial organize");
+
+    let catalog_path = trip.join("catalog.html");
+    let sentinel = "<html><!-- sentinel: must not be regenerated --></html>";
+    fs::write(&catalog_path, sentinel).expect("write sentinel catalog");
+
+    let mut args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    args.shared.update_region_cache = true;
+    let cancel = CancelToken::new();
+    let cancel_for_sink = cancel.clone();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sink_events = Arc::clone(&events);
+    let sink: ProgressSink = Arc::new(move |evt| {
+        sink_events.lock().unwrap().push(evt.clone());
+        if evt.stage == "catalog" && evt.current == 0 {
+            cancel_for_sink.cancel();
+        }
+    });
+
+    let err = run_organize_with_options(&args, None, Some(&sink), Some(&cancel))
+        .expect_err("observer cancellation must stop catalog regeneration");
+    assert!(
+        err.to_string().to_lowercase().contains("cancel"),
+        "unexpected error: {err}"
+    );
+    let regenerated = fs::read_to_string(&catalog_path).expect("read catalog");
+    assert!(
+        regenerated == sentinel,
+        "cancelled up-to-date run must not regenerate catalog.html"
+    );
+    let recorded = events.lock().unwrap().clone();
+    assert!(
+        recorded
+            .iter()
+            .any(|e| e.stage == "catalog" && e.current == 0),
+        "expected catalog start progress, got {recorded:?}"
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|e| e.stage == "catalog" && e.current >= 1),
+        "catalog completion progress must not be emitted after cancellation: {recorded:?}"
+    );
+}
+
+#[test]
+fn test_fast_reclassify_progress_includes_terminal_organize_event() {
+    let temp = tempdir().expect("create tempdir");
+    let trip = temp.path().join("Trip_Fast_Reclassify_Progress");
+    write_trip_bundle(&trip, "DSC_0001");
+
+    let initial_args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    run_organize(&initial_args).expect("initial organize");
+    seed_reclassifiable_decisions(&trip, &["DSC_0001"]);
+
+    let mut reclassify_args = make_test_organize_args(trip.clone(), None, PathBuf::new());
+    reclassify_args.reclassify = true;
+    reclassify_args.shared.reclassify_mode = ReclassifyMode::Fast;
+    reclassify_args.shared.min_confidence = 0.65;
+    reclassify_args.burst_window_ms = 1;
+
+    let cancel = CancelToken::new();
+    let (events, sink) = recording_sink();
+    run_organize_with_options(&reclassify_args, None, Some(&sink), Some(&cancel))
+        .expect("fast reclassify with progress sink must succeed");
+
+    let recorded = events.lock().unwrap().clone();
+    let organize_events: Vec<_> = recorded
+        .iter()
+        .filter(|evt| evt.stage == "organize")
+        .collect();
+    assert!(
+        organize_events.first().is_some_and(|evt| evt.current == 0),
+        "fast reclassify must emit organize start progress: {recorded:?}"
+    );
+    assert!(
+        organize_events.last().is_some_and(|evt| evt.current == 1),
+        "fast reclassify must emit terminal organize progress: {recorded:?}"
+    );
+}
+
+#[test]
 fn test_organize_progress_events_are_monotonic_and_stage_named() {
     let temp = tempdir().expect("create tempdir");
     let trip = temp.path().join("Trip_Progress");

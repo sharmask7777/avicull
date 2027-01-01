@@ -158,6 +158,14 @@ pub fn build_parent_organize_args<'a>(
     }
 }
 
+/// Returns whether a child organize error represents cooperative cancellation.
+///
+/// Child pipelines only emit cancellation errors when the shared token is cancelled, so the
+/// shared token state is authoritative rather than substring matching on error text.
+fn child_error_is_cancellation(cancel: Option<&CancelToken>, _err: &anyhow::Error) -> bool {
+    cancel.is_some_and(CancelToken::is_cancelled)
+}
+
 /// Executes sequential organization across all immediate subdirectories in `args.input`.
 ///
 /// Discovers subdirectories, filters ignored folders, sorts them alphabetically,
@@ -294,9 +302,7 @@ pub(crate) fn run_organize_all_with_progress<'a>(
                 successful_count += 1;
             }
             Err(e) => {
-                if cancel.is_some_and(CancelToken::is_cancelled)
-                    || e.to_string().to_lowercase().contains("cancel")
-                {
+                if child_error_is_cancellation(cancel, &e) {
                     return Err(anyhow!("Organize-all cancelled: {e}"));
                 }
                 eprintln!(
@@ -670,4 +676,28 @@ pub(crate) fn run_parent_rollup_with_control<'a>(
     );
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_child_error_containing_cancel_without_token_is_not_cancellation() {
+        let err = anyhow!("preflight cancelled by configuration");
+        assert!(
+            !child_error_is_cancellation(None, &err),
+            "no token must never be treated as cancellation"
+        );
+        let token = CancelToken::new();
+        assert!(
+            !child_error_is_cancellation(Some(&token), &err),
+            "error text mentioning cancel must not be treated as cancellation without a cancelled token"
+        );
+        token.cancel();
+        assert!(
+            child_error_is_cancellation(Some(&token), &err),
+            "cancelled shared token must be treated as cancellation"
+        );
+    }
 }
