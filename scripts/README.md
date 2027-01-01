@@ -27,7 +27,7 @@ uv run --project scripts python scripts/export_models.py --output-dir models/
 ## Desktop App Guardrail & Packaging Scripts
 
 ### `assert_gui_ui_only.py`
-Stdlib-only guardrail run in the `avicull-gui` CI job to verify that `avicull_gui/Cargo.toml` declares only pure-UI dependencies across all kinds: normal/build deps must be in `{anyhow, avicull, gpui, gpui_platform, image, serde, serde_json}`, dev deps may additionally use `tempfile`, `avicull` must be a path dependency on the repository root crate, all other normal/build/dev deps must come from crates.io, and `[patch]`/`[replace]` overrides are rejected. Functional, archive, SQLite, EXIF, hashing, ML, and async runtime crates must remain in the `avicull` core library.
+Stdlib-only guardrail run in the `avicull-gui` CI job to verify that `avicull_gui/Cargo.toml` declares only pure-UI dependencies across all kinds: normal/build deps must be in `{anyhow, avicull, gpui, gpui_platform, image, serde, serde_json}`, dev deps may additionally use `tempfile`, `avicull` must be a path dependency on the repository root crate, all other normal/build/dev deps must come from crates.io, and `[patch]`/`[replace]` overrides are rejected in the manifest and in adjacent `avicull_gui/.cargo/config.toml` / `avicull_gui/.cargo/config` files (including `[source.*] replace-with`). Functional, archive, SQLite, EXIF, hashing, ML, and async runtime crates must remain in the `avicull` core library.
 ```bash
 python3 scripts/assert_gui_ui_only.py [--manifest-path avicull_gui/Cargo.toml]
 ```

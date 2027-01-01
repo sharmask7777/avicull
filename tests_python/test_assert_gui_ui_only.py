@@ -525,3 +525,88 @@ def test_default_manifest_path_used(
     assert DEFAULT_MANIFEST_PATH.is_file()
     assert main([]) == 0
     assert recorded[0][-1] == str(DEFAULT_MANIFEST_PATH)
+
+
+@pytest.mark.parametrize(
+    ("config_name", "override"),
+    [
+        ("config.toml", "[patch.crates-io]"),
+        ("config", "[replace]"),
+        ("config.toml", "[ patch.crates-io ]"),
+    ],
+)
+def test_patch_or_replace_override_in_cargo_config_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config_name: str,
+    override: str,
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    config_path = manifest.parent / ".cargo" / config_name
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        f"{override}\ngpui = {{ path = '../evil-gpui' }}\n",
+        encoding="utf-8",
+    )
+    _install_fake_metadata(monkeypatch, _metadata(manifest))
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert str(config_path) in captured.err
+    assert override in captured.err
+    assert "not allowed" in captured.err
+
+
+@pytest.mark.parametrize("config_name", ["config.toml", "config"])
+def test_source_replace_with_in_cargo_config_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config_name: str,
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    config_path = manifest.parent / ".cargo" / config_name
+    config_path.parent.mkdir(parents=True)
+    config_path.write_text(
+        '[source.crates-io]\nreplace-with = "vendored-sources"\n\n'
+        '[source.vendored-sources]\ndirectory = "vendor"\n',
+        encoding="utf-8",
+    )
+    _install_fake_metadata(monkeypatch, _metadata(manifest))
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert str(config_path) in captured.err
+    assert "replace-with" in captured.err
+    assert "not allowed" in captured.err
+
+
+def test_cargo_config_without_overrides_passes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    config_dir = manifest.parent / ".cargo"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.toml").write_text(
+        '# replace-with = "ignored-comment"\n'
+        "[build]\n"
+        'rustflags = ["-C", "split-debuginfo=unpacked"]\n'
+        "[source.vendored-sources]\n"
+        'directory = "vendor"\n',
+        encoding="utf-8",
+    )
+    _install_fake_metadata(monkeypatch, _metadata(manifest))
+
+    assert main(["--manifest-path", str(manifest)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""

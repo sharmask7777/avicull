@@ -59,8 +59,8 @@ Without automated, blocking local guardrails, human developers are forced to man
    - `[6/7]` `cargo deny check`: Supply-chain security, bans, and license audits against `deny.toml`.
    - `[7/7]` `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps`: Zero-warning documentation gate.
 
-3. **Dynamic CPU Core Throttling Prevention**:
-   `scripts/verify.sh` automatically detects Apple Silicon performance cores (`hw.perflevel0.logicalcpu`) and caps `CARGO_BUILD_JOBS`, preserving efficiency cores for macOS desktop responsiveness.
+3. **Resource-Bounded Verification Defaults**:
+   `scripts/verify.sh` and `.githooks/pre-push` default to `CARGO_BUILD_JOBS=2` and `RUST_TEST_THREADS=2`, cap child ML/BLAS/tokenizer fan-out (`OMP_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `VECLIB_MAXIMUM_THREADS=1`, `NUMEXPR_NUM_THREADS=1`, `TOKENIZERS_PARALLELISM=false`), and run heavy steps under `nice -n 10` when available. Explicit environment overrides are preserved, and effective settings are printed at startup so a 16GB machine stays responsive during parallel Torch inference tests.
 
 ## Why This Matters
 - Prevents production crashes: Eliminating unwrap and panic calls guarantees that corrupt image headers or unexpected filesystem faults propagate graceful errors.

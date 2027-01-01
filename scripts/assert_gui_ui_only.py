@@ -17,6 +17,10 @@ functional/archive/I/O crates cannot enter through ``[dev-dependencies]`` or
 * ``[patch]``/``[replace]`` manifest overrides are rejected because they can
   redirect a crates.io dependency to a local path or git source that
   ``--no-deps`` metadata does not expose.
+* Cargo config files next to the GUI manifest (``avicull_gui/.cargo/config.toml``
+  and ``avicull_gui/.cargo/config``) are also scanned for ``[patch]``,
+  ``[replace]``, and ``[source.*] replace-with`` overrides, which Cargo honors
+  independently of the manifest.
 
 The GUI crate must never pull in functional/archive/I/O crates directly; all
 archive, SQLite, EXIF, hashing, ML, and storage operations belong in the
@@ -80,6 +84,9 @@ KNOWN_DEPENDENCY_KINDS: frozenset[str] = frozenset({"normal", "dev", "build"})
 # ``[ patch.crates-io ]``, ``[replace]``, etc. Python 3.10 is supported by this
 # repository, so stdlib ``tomllib`` (3.11+) is unavailable.
 MANIFEST_OVERRIDE_RE = re.compile(r"^\[\s*(?:patch|replace)\b")
+SOURCE_TABLE_RE = re.compile(r"^\[\s*source\s*\.\s*[^\]]+\](?:\s*#.*)?$")
+SOURCE_REPLACE_WITH_RE = re.compile(r"^replace-with\s*=")
+CARGO_CONFIG_FILENAMES: tuple[str, ...] = ("config.toml", "config")
 
 DEFAULT_MANIFEST_PATH: Path = Path(__file__).resolve().parent.parent / "avicull_gui" / "Cargo.toml"
 
@@ -194,6 +201,46 @@ def manifest_override_violations(manifest_path: Path) -> list[str]:
     return violations
 
 
+def cargo_config_violations(config_path: Path) -> list[str]:
+    """Return violations for Cargo config overrides that can bypass the manifest."""
+    violations: list[str] = []
+    in_source_table = False
+    for raw_line in config_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if MANIFEST_OVERRIDE_RE.match(line):
+            violations.append(
+                f"{config_path}: manifest override {line} is not allowed "
+                "(crates.io replacements must not point at path/git sources)"
+            )
+            in_source_table = False
+            continue
+        if SOURCE_TABLE_RE.match(line):
+            in_source_table = True
+            continue
+        if line.startswith("["):
+            in_source_table = False
+            continue
+        if in_source_table and SOURCE_REPLACE_WITH_RE.match(line):
+            violations.append(
+                f"{config_path}: source override {line} is not allowed "
+                "(replace-with can redirect crates.io to non-registry sources)"
+            )
+    return violations
+
+
+def cargo_config_override_violations(manifest_path: Path) -> list[str]:
+    """Scan Cargo config files adjacent to ``manifest_path`` for dependency overrides."""
+    violations: list[str] = []
+    config_dir = manifest_path.parent / ".cargo"
+    for config_name in CARGO_CONFIG_FILENAMES:
+        config_path = config_dir / config_name
+        if config_path.is_file():
+            violations.extend(cargo_config_violations(config_path))
+    return violations
+
+
 def _parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Verify avicull_gui declares only allowed pure-UI dependencies."
@@ -233,6 +280,7 @@ def main(argv: list[str]) -> int:
     dependencies = declared_dependencies(metadata, manifest_path)
     violations = dependency_violations(manifest_path, dependencies)
     violations.extend(manifest_override_violations(manifest_path))
+    violations.extend(cargo_config_override_violations(manifest_path))
     if violations:
         for violation in violations:
             print(violation, file=sys.stderr)

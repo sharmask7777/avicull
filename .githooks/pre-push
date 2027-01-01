@@ -16,21 +16,31 @@ echo -e "\n${BOLD}${BLUE}==============================================${NC}"
 echo -e "${BOLD}${BLUE}  avicull Pre-Push Verification Suite         ${NC}"
 echo -e "${BOLD}${BLUE}==============================================${NC}\n"
 
-# Dynamically set CARGO_BUILD_JOBS and TEST_THREADS to physical performance cores if on Apple Silicon,
-# capped to prevent memory pressure on 16GB machines while preserving UI responsiveness.
-if [ -z "${CARGO_BUILD_JOBS:-}" ]; then
-    PERF_CORES=$(sysctl -n hw.perflevel0.logicalcpu 2>/dev/null || true)
-    if [ -n "$PERF_CORES" ] && [ "$PERF_CORES" -gt 0 ]; then
-        if [ "$PERF_CORES" -gt 4 ]; then
-            export CARGO_BUILD_JOBS=4
-        else
-            export CARGO_BUILD_JOBS="$PERF_CORES"
-        fi
-    fi
-fi
+# Keep local verification resource-bounded by default (safe on 16GB machines and
+# keeps the desktop responsive). Every value below preserves an explicit override.
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+export RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}"
 
-# Limit test threads to 4 to prevent RAM saturation during concurrent integration tests
-RUST_TEST_THREADS="${RUST_TEST_THREADS:-4}"
+# Cap child ML/BLAS/tokenizer thread fan-out when unset. Integration tests spawn
+# parallel Python Torch inference subprocesses (~0.8-1.3GB each); without these
+# caps every subprocess would try to use all CPU cores.
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
+export VECLIB_MAXIMUM_THREADS="${VECLIB_MAXIMUM_THREADS:-1}"
+export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-1}"
+export TOKENIZERS_PARALLELISM="${TOKENIZERS_PARALLELISM:-false}"
+
+# Run heavy child commands at reduced CPU priority when `nice` is available.
+run_low_priority() {
+    if command -v nice >/dev/null 2>&1; then
+        nice -n 10 "$@"
+    else
+        "$@"
+    fi
+}
+
+echo -e "${BOLD}Resource limits:${NC} CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS} RUST_TEST_THREADS=${RUST_TEST_THREADS} OMP_NUM_THREADS=${OMP_NUM_THREADS} OPENBLAS_NUM_THREADS=${OPENBLAS_NUM_THREADS} TOKENIZERS_PARALLELISM=${TOKENIZERS_PARALLELISM}"
 
 # Preflight Tooling Checks
 command -v cargo >/dev/null 2>&1 || {
@@ -48,7 +58,7 @@ command -v cargo-deny >/dev/null 2>&1 || cargo deny --version >/dev/null 2>&1 ||
 
 # Preflight Dependency Supply Chain & License Audit
 echo -e "${BOLD}Checking dependency supply-chain security and licenses (cargo deny check)...${NC}"
-if cargo deny check; then
+if run_low_priority cargo deny check; then
     echo -e "${GREEN}✓ cargo deny check passed.${NC}\n"
 else
     echo -e "${RED}✗ cargo deny check reported security advisory, license, or ban violations.${NC}\n"
@@ -70,8 +80,8 @@ fi
 
 # 2. Rust Linter (Clippy)
 echo -e "${BOLD}[2/9] Running Rust linter (cargo clippy --all-targets --all-features -- -D warnings)...${NC}"
-if cargo clippy --all-targets --all-features -- -D warnings; then
-    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && cargo clippy --workspace -- -D warnings); then
+if run_low_priority cargo clippy --all-targets --all-features -- -D warnings; then
+    if [ -f avicull_lints/Cargo.toml ] && ! (cd avicull_lints && run_low_priority cargo clippy --workspace -- -D warnings); then
         echo -e "${RED}✗ cargo clippy reported warnings or errors in avicull_lints/.${NC}\n"
         exit 1
     fi
@@ -88,7 +98,7 @@ if command -v cargo-llvm-cov >/dev/null 2>&1; then
     # src/main.rs is excluded: it holds only argument parsing, the update notice, and the blocking mount daemons.
     # AVICULL_NO_UPDATE_CHECK keeps the measurement deterministic: spawned CLI processes would otherwise call the
     # GitHub releases API. Three clean-workspace runs are identical with it set (84.15 / 78.66 / 79.91).
-    if AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
+    if run_low_priority env AVICULL_NO_UPDATE_CHECK=1 cargo llvm-cov --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
         echo -e "${GREEN}✓ All Rust unit & integration tests passed and met blocking coverage gates (lines >= 84.1%, regions >= 78.6%, functions >= 79.8%).${NC}\n"
     else
         echo -e "${RED}✗ Code coverage fell below a blocking threshold (lines 84.1%, regions 78.6%, functions 79.8%) or tests failed.${NC}\n"
@@ -96,7 +106,7 @@ if command -v cargo-llvm-cov >/dev/null 2>&1; then
     fi
 else
     echo -e "${BOLD}cargo-llvm-cov not found, falling back to cargo test...${NC}"
-    if cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
+    if run_low_priority cargo test --lib --test test_suite --test test_mock_directory_structure_e2e -- --test-threads="${RUST_TEST_THREADS}"; then
         echo -e "${GREEN}✓ cargo test passed (all unit & integration tests green).${NC}\n"
     else
         echo -e "${RED}✗ cargo test failed.${NC}\n"
@@ -155,7 +165,7 @@ fi
 # 4. Python Verification Suite (ruff, mypy, pytest with >= 95% coverage)
 echo -e "${BOLD}[4/9] Running Python verification suite (scripts/verify_python.sh)...${NC}"
 if [ -x "./scripts/verify_python.sh" ]; then
-    if ./scripts/verify_python.sh; then
+    if run_low_priority ./scripts/verify_python.sh; then
         echo -e "${GREEN}✓ Python verification suite passed.${NC}\n"
     else
         echo -e "${RED}✗ Python verification suite failed.${NC}\n"
@@ -169,9 +179,9 @@ fi
 # 5. Real Samples & Mock Directory Structure E2E Tests on Locally Compiled Build
 echo -e "${BOLD}[5/9] Running Real Samples & Mock Directory Structure E2E Tests on Locally Compiled Build...${NC}"
 LOCAL_BIN="$REPO_ROOT/target/debug/avicull"
-if cargo build --bin avicull; then
-    if AVICULL_BIN="$LOCAL_BIN" cargo test --test test_e2e_real_samples -- --nocapture && \
-       AVICULL_BIN="$LOCAL_BIN" cargo test --test test_mock_directory_structure_e2e -- --nocapture; then
+if run_low_priority cargo build --bin avicull; then
+    if run_low_priority env AVICULL_BIN="$LOCAL_BIN" cargo test --test test_e2e_real_samples -- --nocapture && \
+       run_low_priority env AVICULL_BIN="$LOCAL_BIN" cargo test --test test_mock_directory_structure_e2e -- --nocapture; then
         echo -e "${GREEN}✓ Real samples & mock directory structure E2E test passed on locally compiled binary ($LOCAL_BIN).${NC}\n"
     else
         echo -e "${RED}✗ Real samples or mock directory structure E2E test failed on locally compiled binary.${NC}\n"
@@ -203,8 +213,8 @@ if [ -n "$RELEASE_BIN" ] && [ -x "$RELEASE_BIN" ]; then
         *)  FULL_RELEASE_BIN="$REPO_ROOT/$RELEASE_BIN" ;;
     esac
     echo -e "Found release binary: ${BOLD}$FULL_RELEASE_BIN${NC}. Running E2E verification..."
-    if AVICULL_BIN="$FULL_RELEASE_BIN" cargo test --test test_e2e_real_samples -- --nocapture && \
-       AVICULL_BIN="$FULL_RELEASE_BIN" cargo test --test test_mock_directory_structure_e2e -- --nocapture; then
+    if run_low_priority env AVICULL_BIN="$FULL_RELEASE_BIN" cargo test --test test_e2e_real_samples -- --nocapture && \
+       run_low_priority env AVICULL_BIN="$FULL_RELEASE_BIN" cargo test --test test_mock_directory_structure_e2e -- --nocapture; then
         echo -e "${GREEN}✓ Real samples & mock directory structure E2E test passed on release binary ($FULL_RELEASE_BIN).${NC}\n"
     else
         echo -e "${RED}✗ Real samples or mock directory structure E2E test failed on release binary ($FULL_RELEASE_BIN).${NC}\n"
@@ -222,7 +232,7 @@ else
     PYTEST_CMD="uv run --with pytest pytest"
 fi
 
-if $PYTEST_CMD tests/test_build_gazetteer.py; then
+if run_low_priority $PYTEST_CMD tests/test_build_gazetteer.py; then
     echo -e "${GREEN}✓ Gazetteer & regional checklist integrity test passed.${NC}\n"
 else
     echo -e "${RED}✗ Gazetteer & regional checklist integrity test failed.${NC}\n"
@@ -231,7 +241,7 @@ fi
 
 # 8. Rust Documentation Verification
 echo -e "${BOLD}[8/9] Checking Rust documentation (RUSTDOCFLAGS=\"-D warnings\" cargo doc)...${NC}"
-if RUSTDOCFLAGS="-D warnings" cargo doc --no-deps; then
+if run_low_priority env RUSTDOCFLAGS="-D warnings" cargo doc --no-deps; then
     echo -e "${GREEN}✓ Rust documentation check passed (zero warnings).${NC}\n"
 else
     echo -e "${RED}✗ Rust documentation check reported warnings or errors.${NC}\n"
