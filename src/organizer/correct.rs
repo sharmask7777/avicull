@@ -485,6 +485,64 @@ fn resolve_species_suggestion(
     (resolved_species, suggestion_declined, has_bird_suggestion)
 }
 
+fn revert_renamed_pairs(pairs: &[(PathBuf, PathBuf)]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for (original_path, renamed_path) in pairs.iter().rev() {
+        if original_path == renamed_path {
+            continue;
+        }
+        let renamed_meta = match fs::symlink_metadata(renamed_path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                errors.push(format!(
+                    "failed to inspect '{}': {err}",
+                    renamed_path.display()
+                ));
+                continue;
+            }
+        };
+        match fs::symlink_metadata(original_path) {
+            Ok(original_meta) if original_meta.ino() == renamed_meta.ino() => {
+                if let Err(err) = fs::remove_file(renamed_path) {
+                    errors.push(format!(
+                        "failed to remove duplicate '{}': {err}",
+                        renamed_path.display()
+                    ));
+                }
+            }
+            Ok(_) => errors.push(format!(
+                "cannot restore '{}' -> '{}': original path already exists with different inode",
+                renamed_path.display(),
+                original_path.display()
+            )),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(parent) = original_path.parent() {
+                    if let Err(err) = fs::create_dir_all(parent) {
+                        errors.push(format!(
+                            "failed to recreate directory '{}': {err}",
+                            parent.display()
+                        ));
+                        continue;
+                    }
+                }
+                if let Err(err) = fs::rename(renamed_path, original_path) {
+                    errors.push(format!(
+                        "failed to restore '{}' -> '{}': {err}",
+                        renamed_path.display(),
+                        original_path.display()
+                    ));
+                }
+            }
+            Err(err) => errors.push(format!(
+                "failed to inspect '{}': {err}",
+                original_path.display()
+            )),
+        }
+    }
+    errors
+}
+
 struct PreEditOpState {
     op: crate::db::HardlinkOperation,
     dest_existed: bool,
@@ -564,59 +622,21 @@ impl PreEditBundleSnapshot {
             .filter_map(|state| state.op.op_id.map(|id| (id, state)))
             .collect();
 
+        let new_rename_pairs: Vec<(PathBuf, PathBuf)> = current_ops
+            .iter()
+            .filter(|curr| {
+                curr.operation_type == "in_place_rename"
+                    && curr.op_id.is_some_and(|id| !previous_ids.contains_key(&id))
+            })
+            .map(|curr| (curr.source_path.clone(), curr.dest_path.clone()))
+            .collect();
+        errors.extend(revert_renamed_pairs(&new_rename_pairs));
+
         for curr in current_ops.iter().rev() {
             let Some(op_id) = curr.op_id else {
                 continue;
             };
-            if previous_ids.contains_key(&op_id) {
-                continue;
-            }
-            if curr.operation_type == "in_place_rename" {
-                if curr.dest_path == curr.source_path {
-                    continue;
-                }
-                match fs::symlink_metadata(&curr.dest_path) {
-                    Ok(dest_meta) => {
-                        if let Ok(src_meta) = fs::symlink_metadata(&curr.source_path) {
-                            if src_meta.ino() == dest_meta.ino() {
-                                if let Err(err) = fs::remove_file(&curr.dest_path) {
-                                    errors.push(format!(
-                                        "failed to remove duplicate '{}': {err}",
-                                        curr.dest_path.display()
-                                    ));
-                                }
-                            } else {
-                                errors.push(format!(
-                                    "cannot revert rename '{}' -> '{}': destination already exists with different inode",
-                                    curr.dest_path.display(),
-                                    curr.source_path.display()
-                                ));
-                            }
-                            continue;
-                        }
-                        if let Some(parent) = curr.source_path.parent() {
-                            if let Err(err) = fs::create_dir_all(parent) {
-                                errors.push(format!(
-                                    "failed to recreate directory '{}': {err}",
-                                    parent.display()
-                                ));
-                                continue;
-                            }
-                        }
-                        if let Err(err) = fs::rename(&curr.dest_path, &curr.source_path) {
-                            errors.push(format!(
-                                "failed to revert rename '{}' -> '{}': {err}",
-                                curr.dest_path.display(),
-                                curr.source_path.display()
-                            ));
-                        }
-                    }
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => errors.push(format!(
-                        "failed to inspect '{}': {err}",
-                        curr.dest_path.display()
-                    )),
-                }
+            if previous_ids.contains_key(&op_id) || curr.operation_type == "in_place_rename" {
                 continue;
             }
             match fs::symlink_metadata(&curr.dest_path) {
@@ -662,13 +682,34 @@ impl PreEditBundleSnapshot {
             }
             let prev_path = &state.op.dest_path;
             let curr_path = &curr.dest_path;
-            let curr_exists = fs::symlink_metadata(curr_path).is_ok();
-            if !curr_exists {
-                continue;
+            match fs::symlink_metadata(curr_path) {
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    errors.push(format!(
+                        "failed to inspect '{}': {err}",
+                        curr_path.display()
+                    ));
+                    continue;
+                }
             }
-            let prev_exists = fs::symlink_metadata(prev_path).is_ok();
-            if prev_exists {
-                continue;
+            match fs::symlink_metadata(prev_path) {
+                Ok(_) => {
+                    errors.push(format!(
+                        "conflict restoring '{}' -> '{}': previous destination already exists",
+                        curr_path.display(),
+                        prev_path.display()
+                    ));
+                    continue;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    errors.push(format!(
+                        "failed to inspect '{}': {err}",
+                        prev_path.display()
+                    ));
+                    continue;
+                }
             }
             if state.dest_existed {
                 if let Some(parent) = prev_path.parent() {
@@ -887,51 +928,7 @@ fn execute_bundle_inplace_rename(
             old_path,
             new_path,
         ) {
-            let mut reverse_errors = Vec::new();
-            for (orig_path, renamed_path) in renames.iter().rev() {
-                if orig_path == renamed_path {
-                    continue;
-                }
-                match fs::symlink_metadata(renamed_path) {
-                    Ok(renamed_meta) => match fs::symlink_metadata(orig_path) {
-                        Ok(orig_meta) if orig_meta.ino() == renamed_meta.ino() => {
-                            if let Err(err) = fs::remove_file(renamed_path) {
-                                reverse_errors.push(format!(
-                                    "failed to remove duplicate '{}': {err}",
-                                    renamed_path.display()
-                                ));
-                            }
-                        }
-                        Ok(_) => reverse_errors.push(format!(
-                            "cannot restore '{}': original path already exists",
-                            orig_path.display()
-                        )),
-                        Err(_) => {
-                            if let Some(parent) = orig_path.parent() {
-                                if let Err(err) = fs::create_dir_all(parent) {
-                                    reverse_errors.push(format!(
-                                        "failed to recreate directory '{}': {err}",
-                                        parent.display()
-                                    ));
-                                    continue;
-                                }
-                            }
-                            if let Err(err) = fs::rename(renamed_path, orig_path) {
-                                reverse_errors.push(format!(
-                                    "failed to restore '{}' -> '{}': {err}",
-                                    renamed_path.display(),
-                                    orig_path.display()
-                                ));
-                            }
-                        }
-                    },
-                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(err) => reverse_errors.push(format!(
-                        "failed to inspect '{}': {err}",
-                        renamed_path.display()
-                    )),
-                }
-            }
+            let reverse_errors = revert_renamed_pairs(&renames);
             if reverse_errors.is_empty() {
                 return Err(record_err);
             }
@@ -1443,5 +1440,116 @@ mod tests {
 
         let s_none = find_species_typo_suggestion("UnrelatedCameraMakeModel123", &taxonomy);
         assert_eq!(s_none, None);
+    }
+
+    fn snapshot_with_operation(
+        op: crate::db::HardlinkOperation,
+        dest_existed: bool,
+    ) -> PreEditBundleSnapshot {
+        let decision = BundleDecision {
+            bundle_id: op.bundle_id.clone(),
+            burst_id: None,
+            detection_confidence: 0.9,
+            bbox_xyxy_norm: None,
+            top_predictions: vec![],
+            frame_confidence: 0.9,
+            final_confidence: 0.9,
+            classification: Classification::granular(AssetCategory::Bird, "Mallard"),
+            routing_tier: RoutingTier::ConfirmedSpecies,
+            is_user_override: false,
+            review_state: ReviewState::None,
+        };
+        PreEditBundleSnapshot {
+            bundle_id: op.bundle_id.clone(),
+            previous_decision: decision,
+            previous_category: "Bird".to_string(),
+            previous_species_slug: "Mallard".to_string(),
+            operations: vec![PreEditOpState { op, dest_existed }],
+        }
+    }
+
+    fn test_operation(
+        op_id: Option<i64>,
+        operation_type: &str,
+        source_path: PathBuf,
+        dest_path: PathBuf,
+    ) -> crate::db::HardlinkOperation {
+        crate::db::HardlinkOperation {
+            op_id,
+            run_id: "run-test".to_string(),
+            bundle_id: "b-rollback-test".to_string(),
+            source_path,
+            dest_path,
+            source_inode: 0,
+            status: "linked".to_string(),
+            operation_type: operation_type.to_string(),
+            executed_at: None,
+        }
+    }
+
+    #[test]
+    fn test_restore_disk_reports_inspection_error_for_non_not_found_source() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+        let blocked_parent = dir.join("not_a_directory");
+        fs::write(&blocked_parent, b"regular file").expect("write blocking file");
+        let original = blocked_parent.join("orig.jpg");
+        let renamed = dir.join("renamed.jpg");
+        fs::write(&renamed, b"renamed bytes").expect("write renamed file");
+
+        let snapshot = snapshot_with_operation(
+            test_operation(Some(1), "hardlink", original, dir.join("old.jpg")),
+            true,
+        );
+        let current = vec![test_operation(
+            Some(2),
+            "in_place_rename",
+            blocked_parent.join("orig.jpg"),
+            renamed.clone(),
+        )];
+
+        let err = snapshot
+            .restore_disk(&current)
+            .expect_err("non-NotFound source metadata error must be reported");
+        assert!(
+            err.to_string().contains("failed to inspect"),
+            "expected inspection error, got: {err}"
+        );
+        assert!(
+            renamed.exists(),
+            "renamed file must remain when inspection fails"
+        );
+    }
+
+    #[test]
+    fn test_restore_disk_reports_conflict_when_previous_destination_exists() {
+        let temp = tempfile::tempdir().expect("create tempdir");
+        let dir = temp.path();
+        let prev_path = dir.join("previous.jpg");
+        let curr_path = dir.join("current.jpg");
+        fs::write(&prev_path, b"previous contents").expect("write previous file");
+        fs::write(&curr_path, b"current contents").expect("write current file");
+
+        let snapshot = snapshot_with_operation(
+            test_operation(
+                Some(1),
+                "hardlink",
+                dir.join("source.jpg"),
+                prev_path.clone(),
+            ),
+            true,
+        );
+        let mut current = snapshot.operations[0].op.clone();
+        current.dest_path = curr_path.clone();
+
+        let err = snapshot
+            .restore_disk(&[current])
+            .expect_err("existing previous destination with different inode must conflict");
+        assert!(
+            err.to_string().contains("conflict"),
+            "expected conflict error, got: {err}"
+        );
+        assert_eq!(fs::read(&prev_path).unwrap(), b"previous contents");
+        assert_eq!(fs::read(&curr_path).unwrap(), b"current contents");
     }
 }

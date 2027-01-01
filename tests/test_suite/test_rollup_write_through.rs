@@ -1680,8 +1680,81 @@ fn test_import_child_manifest_failure_rolls_back_all_rows() {
         .is_some());
 }
 
+fn assert_restored_child_snapshot(
+    restored_dec: &avicull::types::BundleDecision,
+    restored_bundle: &avicull::types::AssetBundle,
+    before_dec: &avicull::types::BundleDecision,
+    before_bundle: &avicull::types::AssetBundle,
+) {
+    assert_eq!(
+        restored_dec.assigned_species_slug(),
+        before_dec.assigned_species_slug()
+    );
+    assert_eq!(restored_dec.routing_tier, before_dec.routing_tier);
+    assert_eq!(restored_dec.review_state, before_dec.review_state);
+    assert_eq!(
+        restored_dec.classification.category,
+        before_dec.classification.category
+    );
+    assert_eq!(restored_bundle.primary_image, before_bundle.primary_image);
+    assert_eq!(
+        restored_bundle.companion_images,
+        before_bundle.companion_images
+    );
+    assert_eq!(restored_bundle.sidecar_files, before_bundle.sidecar_files);
+}
+
+fn assert_restored_parent_snapshot(
+    restored_dec: &avicull::types::BundleDecision,
+    restored_bundle: &avicull::types::AssetBundle,
+    before_bundle: &avicull::types::AssetBundle,
+) {
+    assert_eq!(restored_dec.classification.category, AssetCategory::Scenery);
+    assert_eq!(restored_dec.assigned_species_slug(), "Mountain");
+    assert_eq!(restored_dec.routing_tier, RoutingTier::NeedsReview);
+    assert!((restored_dec.final_confidence - 0.33).abs() < 1e-6);
+    assert!(!restored_dec.has_user_override());
+    assert_eq!(restored_dec.review_state, ReviewState::None);
+    assert_eq!(restored_bundle.primary_image, before_bundle.primary_image);
+    assert_eq!(
+        restored_bundle.companion_images,
+        before_bundle.companion_images
+    );
+    assert_eq!(restored_bundle.sidecar_files, before_bundle.sidecar_files);
+}
+
+fn assert_parent_decision_rows_restored(parent_db: &ManifestDb, bundle_id: &str) {
+    let conn = parent_db.raw_conn().lock().unwrap();
+    for table in ["bundles", "bundle_decisions"] {
+        let row: (String, String, String, f64, i64, String) = conn
+            .query_row(
+                &format!(
+                    "SELECT category, assigned_species_slug, routing_tier, final_conf,
+                            is_user_override, review_state FROM {table} WHERE bundle_id = ?1"
+                ),
+                rusqlite::params![bundle_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row.0, "Scenery", "table {table} category");
+        assert_eq!(row.1, "Mountain", "table {table} slug");
+        assert_eq!(row.2, "NeedsReview", "table {table} tier");
+        assert!((row.3 - 0.33).abs() < 1e-6, "table {table} confidence");
+        assert_eq!(row.4, 0, "table {table} override");
+        assert_eq!(row.5, "none", "table {table} review state");
+    }
+}
+
 #[test]
-#[allow(clippy::cognitive_complexity)]
 fn test_rollup_undo_restores_divergent_parent_decision() {
     let (_temp, root, trip, parent_op_root, _child_op_root, parent_db_path, child_db_path) =
         setup_single_child_rollup(OrganizationMode::InPlaceRename, "Trip_Div", "IMG_9501.JPG");
@@ -1776,87 +1849,21 @@ fn test_rollup_undo_restores_divergent_parent_decision() {
         .get_bundle_by_id(&bundle_id)
         .unwrap()
         .unwrap();
-    assert_eq!(
-        restored_child_dec.assigned_species_slug(),
-        child_dec_before.assigned_species_slug()
-    );
-    assert_eq!(
-        restored_child_dec.routing_tier,
-        child_dec_before.routing_tier
-    );
-    assert_eq!(
-        restored_child_dec.review_state,
-        child_dec_before.review_state
-    );
-    assert_eq!(
-        restored_child_dec.classification.category,
-        child_dec_before.classification.category
-    );
-    assert_eq!(
-        restored_child_bundle.primary_image,
-        child_bundle_before.primary_image
-    );
-    assert_eq!(
-        restored_child_bundle.companion_images,
-        child_bundle_before.companion_images
-    );
-    assert_eq!(
-        restored_child_bundle.sidecar_files,
-        child_bundle_before.sidecar_files
+    assert_restored_child_snapshot(
+        &restored_child_dec,
+        &restored_child_bundle,
+        &child_dec_before,
+        &child_bundle_before,
     );
 
     let (restored_parent_dec, restored_parent_bundle) =
         parent_db.get_bundle_by_id(&bundle_id).unwrap().unwrap();
-    assert_eq!(
-        restored_parent_dec.classification.category,
-        AssetCategory::Scenery
+    assert_restored_parent_snapshot(
+        &restored_parent_dec,
+        &restored_parent_bundle,
+        &parent_bundle_before,
     );
-    assert_eq!(restored_parent_dec.assigned_species_slug(), "Mountain");
-    assert_eq!(restored_parent_dec.routing_tier, RoutingTier::NeedsReview);
-    assert!((restored_parent_dec.final_confidence - 0.33).abs() < 1e-6);
-    assert!(!restored_parent_dec.has_user_override());
-    assert_eq!(restored_parent_dec.review_state, ReviewState::None);
-    assert_eq!(
-        restored_parent_bundle.primary_image,
-        parent_bundle_before.primary_image
-    );
-    assert_eq!(
-        restored_parent_bundle.companion_images,
-        parent_bundle_before.companion_images
-    );
-    assert_eq!(
-        restored_parent_bundle.sidecar_files,
-        parent_bundle_before.sidecar_files
-    );
-
-    let conn = parent_db.raw_conn().lock().unwrap();
-    for table in ["bundles", "bundle_decisions"] {
-        let row: (String, String, String, f64, i64, String) = conn
-            .query_row(
-                &format!(
-                    "SELECT category, assigned_species_slug, routing_tier, final_conf,
-                            is_user_override, review_state FROM {table} WHERE bundle_id = ?1"
-                ),
-                rusqlite::params![bundle_id],
-                |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(1)?,
-                        r.get(2)?,
-                        r.get(3)?,
-                        r.get(4)?,
-                        r.get(5)?,
-                    ))
-                },
-            )
-            .unwrap();
-        assert_eq!(row.0, "Scenery", "table {table} category");
-        assert_eq!(row.1, "Mountain", "table {table} slug");
-        assert_eq!(row.2, "NeedsReview", "table {table} tier");
-        assert!((row.3 - 0.33).abs() < 1e-6, "table {table} confidence");
-        assert_eq!(row.4, 0, "table {table} override");
-        assert_eq!(row.5, "none", "table {table} review state");
-    }
+    assert_parent_decision_rows_restored(&parent_db, &bundle_id);
 }
 
 #[test]
@@ -1920,4 +1927,117 @@ fn test_rollup_standalone_undo_entry_sets_parent_specific_fields_none() {
     assert!(entry.previous_parent_decision.is_none());
     assert!(entry.previous_parent_category.is_none());
     assert!(entry.previous_parent_species_slug.is_none());
+}
+
+#[test]
+fn test_revert_edit_undo_entries_continues_after_entry_failure() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+    let trip = root.join("Trip_ContinueUndo");
+    fs::create_dir_all(&trip).unwrap();
+    let img_a = trip.join("IMG_9801.JPG");
+    let img_b = trip.join("IMG_9802.JPG");
+    fs::write(&img_a, b"image a").unwrap();
+    fs::write(&img_b, b"image b").unwrap();
+
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run(
+        "r-continue",
+        root,
+        root,
+        false,
+        r#"{"mode":"in_place_rename"}"#,
+    )
+    .unwrap();
+    for (bundle_id, stem, path) in [
+        ("b-continue-a", "IMG_9801", &img_a),
+        ("b-continue-b", "IMG_9802", &img_b),
+    ] {
+        let bundle = avicull::types::AssetBundle {
+            bundle_id: bundle_id.to_string(),
+            source_inode: fs::metadata(path).unwrap().ino(),
+            trip_folder_name: "Trip_ContinueUndo".to_string(),
+            original_stem: stem.to_string(),
+            primary_image: path.clone(),
+            companion_images: vec![],
+            sidecar_files: vec![],
+            capture_timestamp_ms: None,
+            gps_coords: None,
+            resolved_location_name: None,
+            relative_path: Some(PathBuf::from(format!("Trip_ContinueUndo/{stem}.JPG"))),
+        };
+        let dec = avicull::types::BundleDecision {
+            bundle_id: bundle_id.to_string(),
+            burst_id: None,
+            detection_confidence: 0.9,
+            bbox_xyxy_norm: None,
+            top_predictions: vec![],
+            frame_confidence: 0.9,
+            final_confidence: 0.9,
+            classification: avicull::types::Classification::granular(
+                AssetCategory::Bird,
+                "Mallard",
+            ),
+            routing_tier: RoutingTier::ConfirmedSpecies,
+            is_user_override: false,
+            review_state: ReviewState::None,
+        };
+        db.record_bundle("r-continue", &bundle, &dec).unwrap();
+    }
+
+    let opts = EditOptions {
+        no_prompt: true,
+        refresh_catalog: false,
+        propagate_burst: false,
+    };
+    let first = apply_bundle_correction_ext(
+        &db,
+        root,
+        OrganizationMode::InPlaceRename,
+        "Trip_ContinueUndo/IMG_9801.JPG",
+        "Bird",
+        "Painted Stork",
+        Some(root),
+        opts,
+    )
+    .expect("first correction must succeed");
+    let second = apply_bundle_correction_ext(
+        &db,
+        root,
+        OrganizationMode::InPlaceRename,
+        "Trip_ContinueUndo/IMG_9802.JPG",
+        "Bird",
+        "Mallard",
+        Some(root),
+        opts,
+    )
+    .expect("second correction must succeed");
+
+    let first_renamed = first.undo_entries[0].new_primary_path.clone();
+    let second_renamed = second.undo_entries[0].new_primary_path.clone();
+    fs::remove_file(&second_renamed).expect("remove second renamed file");
+    fs::write(&second_renamed, b"external replacement").expect("replace second renamed file");
+
+    let revert_err = revert_edit_undo_entries(&[
+        first.undo_entries[0].clone(),
+        second.undo_entries[0].clone(),
+    ])
+    .expect_err("failed entry must still surface an error");
+    assert!(
+        revert_err.to_string().to_lowercase().contains("inode"),
+        "unexpected revert error: {revert_err}"
+    );
+    assert!(
+        img_a.exists() && !first_renamed.exists(),
+        "earlier entry must still be reverted after later entry failure"
+    );
+    assert_eq!(
+        fs::read(&second_renamed).unwrap(),
+        b"external replacement",
+        "externally replaced file must remain untouched"
+    );
+    let (restored_first, _) = db.get_bundle_by_id("b-continue-a").unwrap().unwrap();
+    assert_eq!(restored_first.assigned_species_slug(), "Mallard");
+    assert!(!restored_first.has_user_override());
 }
