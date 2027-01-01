@@ -1073,6 +1073,224 @@ fn test_open_archive_flushes_dirty_previous_catalog_before_switching(cx: &mut Te
 }
 
 #[gpui::test]
+fn test_open_archive_refuses_switch_while_non_cancellable_action_running(cx: &mut TestAppContext) {
+    use avicull::cli_descriptors::CommandId;
+
+    let tmp_a = tempfile::tempdir().expect("tempdir a");
+    let tmp_b = tempfile::tempdir().expect("tempdir b");
+    seed_archive(tmp_a.path(), OrganizationMode::InPlace);
+    seed_archive(tmp_b.path(), OrganizationMode::InPlace);
+    let root_a = tmp_a.path().to_path_buf();
+    let root_b = tmp_b.path().to_path_buf();
+    let (window, mut vcx) = open_window_with_loaded_archive(cx, &root_a);
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            app.open_action_sheet(CommandId::CreateMockDataset, cx);
+            let (_done_tx, done_rx) = std::sync::mpsc::channel();
+            app.action_worker_done = Some(done_rx);
+            let sheet = app.action_sheet.as_mut().expect("create mock sheet");
+            sheet.running = true;
+            sheet.cancel = None;
+            app.toasts.clear();
+            app.open_archive(root_b.clone(), cx);
+        })
+        .expect("attempt archive switch");
+    window
+        .read_with(&vcx, |app, _| {
+            assert_eq!(
+                app.active_archive.as_deref(),
+                Some(root_a.as_path()),
+                "archive switch must be refused while non-cancellable worker runs"
+            );
+            assert!(!app.is_loading_archive);
+            assert_eq!(app.active_action_sheet, Some(CommandId::CreateMockDataset));
+            assert!(
+                app.action_sheet.as_ref().is_some_and(|sheet| sheet.running),
+                "sheet must remain open and running"
+            );
+            assert!(
+                app.action_worker_done.is_some(),
+                "live worker tracking must be preserved across refused switch"
+            );
+            assert!(
+                app.toasts.iter().any(|toast| {
+                    toast.level == ToastLevel::Warning
+                        && toast.message.to_lowercase().contains("non-cancellable")
+                }),
+                "switch refusal should explain the non-cancellable job: {:?}",
+                app.toasts
+            );
+        })
+        .expect("verify refused switch");
+}
+
+#[gpui::test]
+fn test_prepare_for_quit_non_cancellable_job_logs_neutral_state(cx: &mut TestAppContext) {
+    use avicull::cli_descriptors::CommandId;
+    use gpui::{size, VisualTestContext};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let window = cx.add_window(|window, cx| {
+        let app = AvicullApp::with_prefs(GuiPrefs::default(), false, cx);
+        let focus = app.focus_handle.clone();
+        window.focus(&focus, cx);
+        app
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.update(|window, _cx| {
+        window.resize(size(gpui::px(1280.0), gpui::px(820.0)));
+        window.refresh();
+    });
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::CreateMockDataset, cx);
+            let sheet = app.action_sheet.as_mut().expect("create mock sheet");
+            sheet.running = true;
+            sheet.cancel = None;
+            let shutdown = app.prepare_for_quit(cx);
+            shutdown.detach();
+        })
+        .expect("prepare quit with non-cancellable sheet");
+
+    window
+        .read_with(&vcx, |app, _| {
+            let sheet = app.action_sheet.as_ref().expect("sheet still tracked");
+            assert!(!sheet.running);
+            assert!(sheet.cancel.is_none());
+            assert!(
+                sheet
+                    .log_lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("still running")),
+                "quit should use neutral wording for non-cancellable work: {:?}",
+                sheet.log_lines
+            );
+            assert!(
+                !sheet
+                    .log_lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("cancelled")),
+                "quit must not claim a non-cancellable worker was cancelled: {:?}",
+                sheet.log_lines
+            );
+        })
+        .expect("verify neutral quit log");
+}
+
+#[gpui::test]
+fn test_prepare_for_quit_waits_for_tracked_live_worker_and_skips_catalog_render(
+    cx: &mut TestAppContext,
+) {
+    use avicull::cli_descriptors::CommandId;
+    use gpui::{size, VisualTestContext};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let root = tmp.path().to_path_buf();
+    let window = cx.add_window(|window, cx| {
+        let app = AvicullApp::with_prefs(GuiPrefs::default(), false, cx);
+        let focus = app.focus_handle.clone();
+        window.focus(&focus, cx);
+        app
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.update(|window, _cx| {
+        window.resize(size(gpui::px(1280.0), gpui::px(820.0)));
+        window.refresh();
+    });
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::CreateMockDataset, cx);
+            let sheet = app.action_sheet.as_mut().expect("create mock sheet");
+            sheet.running = true;
+            sheet.cancel = None;
+            app.action_worker_done = Some(done_rx);
+            app.html_sync.mark_dirty(root.clone());
+            let shutdown = app.prepare_for_quit(cx);
+            shutdown.detach();
+        })
+        .expect("prepare quit with live tracked worker");
+    // Keep the worker-done sender alive so the bounded wait times out.
+    let _keep_tx_alive = done_tx;
+    for _ in 0..20 {
+        vcx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        !root.join("catalog.html").exists(),
+        "prepare_for_quit must skip catalog rendering while a tracked worker is still live"
+    );
+    window
+        .read_with(&vcx, |app, _| {
+            let sheet = app.action_sheet.as_ref().expect("sheet retained");
+            assert!(!sheet.running);
+            assert!(app.action_worker_done.is_none());
+            assert!(
+                sheet
+                    .log_lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("still running")),
+                "neutral wording expected: {:?}",
+                sheet.log_lines
+            );
+        })
+        .expect("verify tracked worker state");
+}
+
+#[gpui::test]
+fn test_prefs_toggle_persists_through_background_writer_and_flush(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let prefs_path = tmp.path().join("nested").join("gui_state.json");
+    let window = cx.add_window(|_, cx| {
+        AvicullApp::with_prefs_file(GuiPrefs::default(), prefs_path.clone(), cx)
+    });
+    window
+        .update(cx, |app, _window, cx| {
+            assert!(app.prefs.left_sidebar_open);
+            app.toggle_sidebar(cx);
+            assert!(!app.prefs.left_sidebar_open);
+            app.flush_prefs_persistence();
+        })
+        .expect("toggle sidebar and flush prefs");
+    let persisted = GuiPrefs::load_from(&prefs_path);
+    assert!(
+        !persisted.left_sidebar_open,
+        "toggle_sidebar must persist through PrefsWriter"
+    );
+}
+
+#[gpui::test]
+fn test_open_html_catalog_missing_html_surfaces_async_warning(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let root = tmp.path().to_path_buf();
+    let (window, mut vcx) = open_window_with_loaded_archive(cx, &root);
+    assert!(!root.join("catalog.html").exists());
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            app.toasts.clear();
+            app.open_html_catalog(cx);
+        })
+        .expect("open html without catalog");
+    wait_until(&mut vcx, window, |app| {
+        app.toasts.iter().any(|toast| {
+            toast.level == ToastLevel::Warning && toast.message.contains("catalog.html not found")
+        })
+    });
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(!app.html_sync.is_dirty(&root));
+        })
+        .expect("verify clean dirty state");
+}
+
+#[gpui::test]
 fn test_prepare_for_quit_cancels_action_and_active_jobs_and_flushes_dirty_html(
     cx: &mut TestAppContext,
 ) {

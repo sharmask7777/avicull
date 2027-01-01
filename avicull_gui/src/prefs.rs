@@ -24,7 +24,8 @@ enum PrefsSaveCommand {
 
 /// Debounced background preference writer that keeps disk I/O off the UI thread.
 pub struct PrefsWriter {
-    tx: mpsc::Sender<PrefsSaveCommand>,
+    tx: Option<mpsc::Sender<PrefsSaveCommand>>,
+    path: PathBuf,
 }
 
 impl PrefsWriter {
@@ -38,25 +39,49 @@ impl PrefsWriter {
     }
 
     /// Spawns a background writer targeting `path`.
+    ///
+    /// If the writer thread cannot be spawned, saves fall back to synchronous `save_to` calls
+    /// instead of silently dropping persistence.
     #[must_use]
     pub fn spawn(path: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
-        let _ = thread::Builder::new()
+        let worker_path = path.clone();
+        let spawned = thread::Builder::new()
             .name("avicull-prefs".to_string())
-            .spawn(move || prefs_writer_loop(&path, &rx));
-        Self { tx }
+            .spawn(move || prefs_writer_loop(&worker_path, &rx))
+            .is_ok();
+        Self {
+            tx: spawned.then_some(tx),
+            path,
+        }
     }
 
-    /// Queues the latest preferences snapshot for a debounced background save.
+    /// Saves the latest preferences snapshot on the background writer (or synchronously as a
+    /// fallback if the background thread could not be spawned).
     pub fn request_save(&self, prefs: &GuiPrefs) {
-        let _ = self.tx.send(PrefsSaveCommand::Save(prefs.clone()));
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(PrefsSaveCommand::Save(prefs.clone()));
+        } else {
+            let _ = prefs.save_to(&self.path);
+        }
     }
 
-    /// Blocks until all previously queued saves have been written (off the UI thread).
+    /// Blocks up to [`PREFS_FLUSH_TIMEOUT`] for previously queued saves to finish.
     pub fn flush(&self) {
-        let (tx, rx) = mpsc::channel();
-        if self.tx.send(PrefsSaveCommand::Flush(tx)).is_ok() {
-            let _ = rx.recv_timeout(PREFS_FLUSH_TIMEOUT);
+        self.flush_timeout(PREFS_FLUSH_TIMEOUT);
+    }
+
+    /// Blocks up to `timeout` for previously queued saves to finish (off the UI thread).
+    pub fn flush_timeout(&self, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx.send(PrefsSaveCommand::Flush(reply_tx)).is_ok() {
+            let _ = reply_rx.recv_timeout(timeout);
         }
     }
 }

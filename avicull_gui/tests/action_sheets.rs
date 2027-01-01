@@ -657,6 +657,55 @@ fn test_cancel_during_scan_stops_and_resets_sheet_state(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn test_close_action_sheet_refuses_non_cancellable_running_job(cx: &mut TestAppContext) {
+    let (window, mut vcx) = build_test_app(cx);
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::CreateMockDataset, cx);
+            app.toasts.clear();
+            let (_done_tx, done_rx) = std::sync::mpsc::channel();
+            app.action_worker_done = Some(done_rx);
+            let sheet = app.action_sheet.as_mut().expect("create mock sheet");
+            sheet.running = true;
+            sheet.cancel = None;
+            app.close_action_sheet(cx);
+        })
+        .expect("try closing running non-cancellable sheet");
+    window
+        .read_with(&vcx, |app, _| {
+            assert_eq!(
+                app.active_action_sheet,
+                Some(CommandId::CreateMockDataset),
+                "must keep sheet open while a non-cancellable worker is live"
+            );
+            let sheet = app.action_sheet.as_ref().expect("sheet retained");
+            assert!(sheet.running, "running flag must stay set");
+            assert!(sheet.cancel.is_none());
+            assert!(
+                app.action_worker_done.is_some(),
+                "live worker tracking must be preserved across refused close"
+            );
+            assert!(
+                !sheet
+                    .log_lines
+                    .iter()
+                    .any(|line| line.to_lowercase().contains("cancelled")),
+                "refusal must not claim cancellation: {:?}",
+                sheet.log_lines
+            );
+            assert!(
+                app.toasts.iter().any(|toast| {
+                    toast.level == avicull_gui::app::ToastLevel::Warning
+                        && toast.message.to_lowercase().contains("non-cancellable")
+                }),
+                "refusal should explain the non-cancellable job: {:?}",
+                app.toasts
+            );
+        })
+        .expect("verify non-cancellable close refusal");
+}
+
+#[gpui::test]
 fn test_close_action_sheet_cancels_running_job(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().expect("tempdir");
     let input = tmp.path().join("trip");
@@ -695,6 +744,10 @@ fn test_close_action_sheet_cancels_running_job(cx: &mut TestAppContext) {
         .read_with(&vcx, |app, _| {
             assert!(app.action_sheet.is_none());
             assert!(app.active_action_sheet.is_none());
+            assert!(
+                app.action_worker_done.is_some(),
+                "cancelled worker must stay tracked until completion/quit"
+            );
         })
         .expect("sheet closed");
     // Let the cancelled worker finish without resurrecting sheet state.

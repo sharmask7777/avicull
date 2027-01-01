@@ -386,6 +386,57 @@ fn test_set_viewport_generation_never_lowers_generation() {
 }
 
 #[test]
+fn test_loupe_high_res_request_after_reset_and_generation_set_is_served() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previews_dir = tmp.path().join("avicull_catalog_files").join("previews");
+    std::fs::create_dir_all(&previews_dir).expect("mkdir previews");
+    let png_path = previews_dir.join("IMG_RESET.png");
+    write_tiny_png(&png_path, 8, 8);
+    let row = make_catalog_row("IMG_RESET", png_path);
+
+    let grid = TextureCache::with_budget_and_workers(DEFAULT_GRID_BUDGET_BYTES, 0);
+    let loupe = TextureCache::with_budget_and_workers(DEFAULT_LOUPE_BUDGET_BYTES, 0);
+
+    // First archive load aligns both caches to a shared monotonic generation.
+    grid.reset();
+    loupe.reset();
+    let first = grid.current_generation().max(loupe.current_generation());
+    grid.set_viewport_generation(first);
+    loupe.set_viewport_generation(first);
+
+    // Second archive load resets both; a stale grid generation update must never lower them.
+    grid.reset();
+    loupe.reset();
+    let second = grid.current_generation().max(loupe.current_generation());
+    grid.set_viewport_generation(0);
+    assert_eq!(
+        grid.current_generation(),
+        second,
+        "setting generation 0 after reset must not lower the cache high-water mark"
+    );
+    loupe.set_viewport_generation(second);
+
+    loupe.request(
+        "loupe:IMG_RESET".to_string(),
+        row,
+        tmp.path().to_path_buf(),
+        true,
+        second,
+    );
+    assert_eq!(loupe.stats().cancelled_count, 0);
+    assert!(
+        loupe.process_next_job(),
+        "high-res loupe job must be queued after reset + generation sync"
+    );
+    let decoded = loupe
+        .get("loupe:IMG_RESET")
+        .expect("high-res loupe job must decode and serve");
+    assert_eq!(decoded.width, 8);
+    assert_eq!(decoded.height, 8);
+    assert!(loupe.take_dirty());
+}
+
+#[test]
 fn test_overbudget_decode_is_negatively_cached_without_dirty_or_retry() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let previews_dir = tmp.path().join("avicull_catalog_files").join("previews");

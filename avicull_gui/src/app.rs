@@ -965,12 +965,14 @@ pub struct AvicullApp {
     html_debounce_gen: u64,
     review_diff_version: u64,
     action_job_gen: u64,
-    action_worker_done: Option<mpsc::Receiver<()>>,
+    /// Receiver signaled by the active action-sheet worker thread when it exits.
+    pub action_worker_done: Option<mpsc::Receiver<()>>,
     html_sync_retries: HashMap<PathBuf, u32>,
     db_writer: mpsc::Sender<DbWriteJob>,
     pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>,
     persist_prefs: bool,
     prefs_writer: Option<Arc<PrefsWriter>>,
+    is_quitting: bool,
 }
 
 impl AvicullApp {
@@ -983,16 +985,33 @@ impl AvicullApp {
     ///
     /// Headless tests pass `persist = false` to avoid modifying user preferences on disk.
     pub fn with_prefs(prefs: GuiPrefs, persist: bool, cx: &mut Context<Self>) -> Self {
-        let commands = all_command_descriptors();
-        let palette = CommandPalette::new(&commands);
-        let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
-        let pending_dirty_roots = Arc::new(Mutex::new(PendingDirtyRoots::default()));
-        let db_writer = spawn_db_writer(Arc::clone(&pending_dirty_roots));
         let prefs_writer = if persist {
             PrefsWriter::spawn_default().map(Arc::new)
         } else {
             None
         };
+        Self::with_prefs_and_writer(prefs, persist, prefs_writer, cx)
+    }
+
+    /// Constructs a root shell persisting preferences to an explicit file path.
+    ///
+    /// Used by headless wiring tests and embedders that need an isolated prefs file.
+    pub fn with_prefs_file(prefs: GuiPrefs, prefs_path: PathBuf, cx: &mut Context<Self>) -> Self {
+        let prefs_writer = Some(Arc::new(PrefsWriter::spawn(prefs_path)));
+        Self::with_prefs_and_writer(prefs, true, prefs_writer, cx)
+    }
+
+    fn with_prefs_and_writer(
+        prefs: GuiPrefs,
+        persist: bool,
+        prefs_writer: Option<Arc<PrefsWriter>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let commands = all_command_descriptors();
+        let palette = CommandPalette::new(&commands);
+        let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
+        let pending_dirty_roots = Arc::new(Mutex::new(PendingDirtyRoots::default()));
+        let db_writer = spawn_db_writer(Arc::clone(&pending_dirty_roots));
 
         let tax_task = cx
             .background_executor()
@@ -1067,6 +1086,7 @@ impl AvicullApp {
             pending_dirty_roots,
             persist_prefs: persist,
             prefs_writer,
+            is_quitting: false,
         }
     }
 
@@ -1084,6 +1104,19 @@ impl AvicullApp {
     /// switching archives. Uses a monotonically increasing generation counter so slower
     /// superseded archive loads never overwrite a newer selection.
     pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self
+            .action_sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.running && sheet.cancel.is_none())
+        {
+            self.push_toast(
+                ToastLevel::Warning,
+                "Cannot switch archives while a non-cancellable job is still running",
+                None,
+                cx,
+            );
+            return;
+        }
         self.reset_operation_state();
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let req_gen = self.archive_load_gen;
@@ -1113,6 +1146,9 @@ impl AvicullApp {
         cx.spawn(async move |this, cx| {
             let (result, failed_flush) = load_task.await;
             let _ = this.update(cx, |app, cx| {
+                if app.is_quitting {
+                    return;
+                }
                 for (root, _err) in &failed_flush {
                     app.html_sync.mark_dirty(root.clone());
                 }
@@ -1153,20 +1189,26 @@ impl AvicullApp {
         if let Some(job) = self.active_job.take() {
             job.cancel.cancel();
         }
-        self.invalidate_action_sheet_job("Cancelled during archive switch");
+        self.invalidate_action_sheet_job(
+            "Cancelled during archive switch",
+            "Archive switch while a job is still running",
+        );
     }
 
-    fn invalidate_action_sheet_job(&mut self, reason: &str) {
+    fn invalidate_action_sheet_job(&mut self, cancel_reason: &str, live_reason: &str) {
         self.action_job_gen = self.action_job_gen.wrapping_add(1);
-        self.action_worker_done = None;
         if let Some(sheet) = self.action_sheet.as_mut() {
             if let Some(token) = sheet.cancel.take() {
                 token.cancel();
-            }
-            if sheet.running {
+                if sheet.running {
+                    sheet.running = false;
+                    sheet.progress = None;
+                    sheet.push_log(cancel_reason.to_string());
+                }
+            } else if sheet.running {
                 sheet.running = false;
                 sheet.progress = None;
-                sheet.push_log(reason.to_string());
+                sheet.push_log(live_reason.to_string());
             }
         }
     }
@@ -2201,11 +2243,29 @@ impl AvicullApp {
         cx.notify();
     }
 
-    /// Closes any open action sheet modal, cancelling any running worker and invalidating its
-    /// completion so stale updates never touch a later sheet or archive.
+    /// Closes any open action sheet modal, cancelling any cancellable running worker and
+    /// invalidating its completion so stale updates never touch a later sheet or archive.
+    ///
+    /// Refuses while a non-cancellable worker is still running so it remains tracked.
     pub fn close_action_sheet(&mut self, cx: &mut Context<Self>) {
+        if self
+            .action_sheet
+            .as_ref()
+            .is_some_and(|sheet| sheet.running && sheet.cancel.is_none())
+        {
+            self.push_toast(
+                ToastLevel::Warning,
+                "Cannot close this sheet while a non-cancellable job is still running",
+                None,
+                cx,
+            );
+            return;
+        }
         if self.action_sheet.as_ref().is_some_and(|s| s.running) {
-            self.invalidate_action_sheet_job("Closed sheet; cancelled running job");
+            self.invalidate_action_sheet_job(
+                "Closed sheet; cancelled running job",
+                "Closed sheet while job is still running",
+            );
         }
         self.active_action_sheet = None;
         self.action_sheet = None;
@@ -2520,8 +2580,10 @@ impl AvicullApp {
             Ok(c) => c,
             Err(err) => {
                 let msg = err.to_string();
-                self.invalidate_action_sheet_job("Validation error; cleared running state");
                 if let Some(sheet) = self.action_sheet.as_mut() {
+                    sheet.running = false;
+                    sheet.cancel = None;
+                    sheet.progress = None;
                     sheet.push_log(format!("Validation error: {msg}"));
                     sheet.last_result = Some(Err(msg));
                 }
@@ -2750,6 +2812,9 @@ impl AvicullApp {
     }
 
     fn absorb_dirty_and_reschedule(&mut self, cx: &mut Context<Self>) {
+        if self.is_quitting {
+            return;
+        }
         let absorbed = self.absorb_pending_dirty_roots();
         if absorbed > 0 {
             self.schedule_debounced_html_sync(cx);
@@ -3665,10 +3730,16 @@ impl AvicullApp {
     }
 
     fn schedule_debounced_html_sync(&mut self, cx: &mut Context<Self>) {
+        if self.is_quitting {
+            return;
+        }
         self.schedule_html_sync_in(HTML_SYNC_DEBOUNCE, cx);
     }
 
     fn schedule_html_sync_in(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        if self.is_quitting {
+            return;
+        }
         self.html_debounce_gen = self.html_debounce_gen.wrapping_add(1);
         let gen = self.html_debounce_gen;
         cx.spawn(async move |this, cx| {
@@ -3984,8 +4055,11 @@ impl AvicullApp {
 
     fn save_prefs_if_enabled(&self) {
         if self.persist_prefs {
-            if let Some(writer) = &self.prefs_writer {
-                writer.request_save(&self.prefs);
+            match &self.prefs_writer {
+                Some(writer) => writer.request_save(&self.prefs),
+                None => {
+                    let _ = self.prefs.save();
+                }
             }
         }
     }
@@ -4000,9 +4074,13 @@ impl AvicullApp {
     /// Cancels active jobs and returns a background shutdown task that drains/flushes dirty
     /// catalogs and preferences before process exit. Safe for `on_app_quit` to await.
     pub fn prepare_for_quit(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        self.is_quitting = true;
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let worker_done = self.action_worker_done.take();
-        self.invalidate_action_sheet_job("Cancelled for application quit");
+        self.invalidate_action_sheet_job(
+            "Cancelled for application quit",
+            "Application quit while a job is still running",
+        );
         if let Some(job) = self.active_job.take() {
             job.cancel.cancel();
         }
@@ -4015,8 +4093,11 @@ impl AvicullApp {
             let wait_budget = QUIT_SHUTDOWN_BUDGET / 3;
             let mut worker_still_running = false;
             if let Some(done_rx) = worker_done {
-                if done_rx.recv_timeout(wait_budget).is_err() {
-                    worker_still_running = true;
+                match done_rx.recv_timeout(wait_budget) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        worker_still_running = true;
+                    }
                 }
             }
             if let Some(rx) = barrier_rx {
@@ -4034,7 +4115,10 @@ impl AvicullApp {
             }
             dirty_roots.sort();
             if let Some(writer) = prefs_writer {
-                writer.flush();
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    writer.flush_timeout(remaining);
+                }
             }
             if worker_still_running {
                 // Never render catalogs against a manifest a live worker may still mutate.
