@@ -101,64 +101,6 @@ pub fn is_dataless_file(path: &Path) -> bool {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_flags_indicate_dataless_only_matches_sf_dataless_bit() {
-        assert!(!flags_indicate_dataless(0));
-        assert!(flags_indicate_dataless(SF_DATALESS));
-        assert!(flags_indicate_dataless(SF_DATALESS | 0x0000_0002));
-        assert!(!flags_indicate_dataless(0x0000_0002));
-        assert!(!flags_indicate_dataless(0x8000_0000));
-        assert!(!flags_indicate_dataless(SF_DATALESS - 1));
-    }
-
-    #[test]
-    fn test_is_dataless_metadata_probe_checks_symlink_target_flags() {
-        use std::cell::Cell;
-
-        let target_called = Cell::new(false);
-        assert!(is_dataless_with_metadata_probe(
-            || Some((SF_DATALESS, false)),
-            || {
-                target_called.set(true);
-                None
-            },
-        ));
-        assert!(!target_called.get());
-
-        assert!(is_dataless_with_metadata_probe(
-            || Some((0, true)),
-            || Some(SF_DATALESS),
-        ));
-        assert!(!is_dataless_with_metadata_probe(
-            || Some((0, true)),
-            || Some(0),
-        ));
-
-        let target_called_regular = Cell::new(false);
-        assert!(!is_dataless_with_metadata_probe(
-            || Some((0, false)),
-            || {
-                target_called_regular.set(true);
-                Some(SF_DATALESS)
-            },
-        ));
-        assert!(!target_called_regular.get());
-
-        assert!(!is_dataless_with_metadata_probe(
-            || None,
-            || Some(SF_DATALESS)
-        ));
-        assert!(!is_dataless_with_metadata_probe(
-            || Some((0, true)),
-            || None
-        ));
-    }
-}
-
 /// Atomically writes `bytes` to `path` via a sibling temporary file and atomic rename.
 ///
 /// Creates missing parent directories if needed, writes all bytes to a temporary file inside
@@ -1587,5 +1529,63 @@ pub struct RenderCatalogConfig {
 impl<'a> From<&'a RenderCatalogConfig> for std::borrow::Cow<'a, RenderCatalogConfig> {
     fn from(config: &'a RenderCatalogConfig) -> Self {
         std::borrow::Cow::Borrowed(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_flags_indicate_dataless_only_matches_sf_dataless_bit() {
+        assert!(!flags_indicate_dataless(0));
+        assert!(flags_indicate_dataless(SF_DATALESS));
+        assert!(flags_indicate_dataless(SF_DATALESS | 0x0000_0002));
+        assert!(!flags_indicate_dataless(0x0000_0002));
+        assert!(!flags_indicate_dataless(0x8000_0000));
+        assert!(!flags_indicate_dataless(SF_DATALESS - 1));
+    }
+
+    #[test]
+    fn test_is_dataless_metadata_probe_checks_symlink_target_flags() {
+        use std::cell::Cell;
+
+        let target_called = Cell::new(false);
+        assert!(is_dataless_with_metadata_probe(
+            || Some((SF_DATALESS, false)),
+            || {
+                target_called.set(true);
+                None
+            },
+        ));
+        assert!(!target_called.get());
+
+        assert!(is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || Some(SF_DATALESS),
+        ));
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || Some(0),
+        ));
+
+        let target_called_regular = Cell::new(false);
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, false)),
+            || {
+                target_called_regular.set(true);
+                Some(SF_DATALESS)
+            },
+        ));
+        assert!(!target_called_regular.get());
+
+        assert!(!is_dataless_with_metadata_probe(
+            || None,
+            || Some(SF_DATALESS)
+        ));
+        assert!(!is_dataless_with_metadata_probe(
+            || Some((0, true)),
+            || None
+        ));
     }
 }
