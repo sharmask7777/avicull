@@ -30,6 +30,8 @@ mod test_catalog_files_dir;
 mod test_catalog_html_generation;
 mod test_catalog_multi_taxa;
 mod test_catalog_portability;
+mod test_catalog_previews;
+mod test_catalog_service;
 mod test_catalog_snapshot;
 mod test_chunk_processing;
 mod test_classification_db;

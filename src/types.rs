@@ -34,10 +34,22 @@ pub const PHOTOS_LIBRARY_SUFFIX: &str = ".photoslibrary";
 /// Darwin BSD `st_flags` bit marking an unhydrated macOS FileProvider / iCloud Drive dataless placeholder.
 pub const SF_DATALESS: u32 = 0x4000_0000;
 
+/// Checks whether BSD `st_flags` contain the Darwin [`SF_DATALESS`] bit.
+///
+/// Pure metadata-flag helper kept narrow so the flag contract can be verified without
+/// requiring privileged `chflags` writes in tests.
+#[cfg(any(target_os = "macos", test))]
+#[must_use]
+pub(crate) const fn flags_indicate_dataless(flags: u32) -> bool {
+    (flags & SF_DATALESS) != 0
+}
+
 /// Checks whether a path refers to an unhydrated dataless placeholder on macOS FileProvider.
 ///
 /// Inspects BSD `st_flags` via `std::fs::symlink_metadata` without opening the file descriptor,
-/// preventing blocking cloud hydration faults during archive pre-scans.
+/// preventing blocking cloud hydration faults during archive pre-scans. Symlinks are never
+/// opened either: when the link itself is not flagged, its target metadata is inspected via
+/// `std::fs::metadata` so a symlink to an `SF_DATALESS` placeholder still reports `true`.
 ///
 /// # Arguments
 /// * `path` - Filesystem path to inspect.
@@ -50,12 +62,38 @@ pub fn is_dataless_file(path: &Path) -> bool {
     #[cfg(target_os = "macos")]
     {
         use std::os::darwin::fs::MetadataExt;
-        if let Ok(meta) = std::fs::symlink_metadata(path) {
-            return (meta.st_flags() & SF_DATALESS) != 0;
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return false;
+        };
+        if flags_indicate_dataless(meta.st_flags()) {
+            return true;
         }
+        if meta.file_type().is_symlink() {
+            return std::fs::metadata(path)
+                .is_ok_and(|target| flags_indicate_dataless(target.st_flags()));
+        }
+        false
     }
-    let _ = path;
-    false
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_flags_indicate_dataless_only_matches_sf_dataless_bit() {
+        assert!(!flags_indicate_dataless(0));
+        assert!(flags_indicate_dataless(SF_DATALESS));
+        assert!(flags_indicate_dataless(SF_DATALESS | 0x0000_0002));
+        assert!(!flags_indicate_dataless(0x0000_0002));
+        assert!(!flags_indicate_dataless(0x8000_0000));
+        assert!(!flags_indicate_dataless(SF_DATALESS - 1));
+    }
 }
 
 /// Atomically writes `bytes` to `path` via a sibling temporary file and atomic rename.
