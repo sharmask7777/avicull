@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use avicull::catalog::service::CatalogRow;
 use avicull::types::{AssetCategory, ReviewState, RoutingTier};
 use avicull_gui::os_open::open_url;
-use avicull_gui::prefs::GuiPrefs;
+use avicull_gui::prefs::{GuiPrefs, PrefsWriter};
 use avicull_gui::texture_cache::{
     CachedImage, TextureCache, DEFAULT_GRID_BUDGET_BYTES, DEFAULT_LOUPE_BUDGET_BYTES,
 };
@@ -258,6 +258,38 @@ fn test_prefs_roundtrip_and_corrupt_file_falls_back_to_defaults() {
 }
 
 #[test]
+fn test_prefs_background_writer_coalesces_and_flushes() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let prefs_path = tmp.path().join("nested").join("gui_state.json");
+    let writer = PrefsWriter::spawn(prefs_path.clone());
+
+    let first = GuiPrefs {
+        left_sidebar_open: false,
+        ..GuiPrefs::default()
+    };
+    writer.request_save(&first);
+
+    let mut second = first.clone();
+    second.right_inspector_open = false;
+    second.recent_archives = vec![PathBuf::from("/Volumes/Photos/TripB")];
+    writer.request_save(&second);
+
+    writer.flush();
+    let loaded = GuiPrefs::load_from(&prefs_path);
+    assert_eq!(loaded, second, "flush must persist the latest queued prefs");
+
+    let mut third = second.clone();
+    third.thumb_size = 240.0;
+    writer.request_save(&third);
+    writer.flush();
+    assert_eq!(
+        GuiPrefs::load_from(&prefs_path),
+        third,
+        "subsequent flush must persist newer prefs"
+    );
+}
+
+#[test]
 fn test_theme_palettes_have_distinct_light_and_dark_surfaces() {
     let light = ThemePalette::for_appearance(false);
     let dark = ThemePalette::for_appearance(true);
@@ -322,4 +354,83 @@ fn test_negative_cache_suppresses_repeated_misses_and_clears() {
         1,
     );
     assert!(cache.process_next_job());
+}
+
+#[test]
+fn test_set_viewport_generation_never_lowers_generation() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previews_dir = tmp.path().join("avicull_catalog_files").join("previews");
+    std::fs::create_dir_all(&previews_dir).expect("mkdir previews");
+    let png_path = previews_dir.join("IMG_MONOTONIC.png");
+    write_tiny_png(&png_path, 6, 4);
+    let row = make_catalog_row("IMG_MONOTONIC", png_path);
+
+    let cache = TextureCache::with_budget_and_workers(DEFAULT_GRID_BUDGET_BYTES, 0);
+    cache.set_viewport_generation(5);
+    cache.set_viewport_generation(2);
+
+    // Generation 4 is stale relative to the monotonic high-water mark of 5.
+    cache.request(
+        "stale-after-lower".to_string(),
+        row,
+        tmp.path().to_path_buf(),
+        false,
+        4,
+    );
+    assert_eq!(
+        cache.stats().cancelled_count,
+        1,
+        "lowering generation must not make previously stale requests current"
+    );
+    assert!(!cache.process_next_job());
+}
+
+#[test]
+fn test_overbudget_decode_is_negatively_cached_without_dirty_or_retry() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previews_dir = tmp.path().join("avicull_catalog_files").join("previews");
+    std::fs::create_dir_all(&previews_dir).expect("mkdir previews");
+    let png_path = previews_dir.join("IMG_OVERSIZE.png");
+    write_tiny_png(&png_path, 8, 8);
+    let row = make_catalog_row("IMG_OVERSIZE", png_path);
+
+    // 16-byte budget cannot hold an 8x8 RGBA decode (256 bytes).
+    let cache = TextureCache::with_budget_and_workers(16, 0);
+    cache.set_viewport_generation(1);
+    let _ = cache.take_dirty();
+    cache.request(
+        "grid:IMG_OVERSIZE".to_string(),
+        row.clone(),
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    assert!(cache.process_next_job());
+
+    let stats = cache.stats();
+    assert_eq!(stats.entry_count, 0);
+    assert_eq!(stats.bytes_used, 0);
+    assert_eq!(
+        stats.negative_count, 1,
+        "over-budget decoded image must be recorded in the negative cache"
+    );
+    assert!(
+        cache.is_negatively_cached("grid:IMG_OVERSIZE"),
+        "over-budget key must be suppressed after failed insert"
+    );
+    assert!(
+        !cache.take_dirty(),
+        "failed over-budget insert must not mark cache dirty"
+    );
+
+    // Subsequent request for the same key must not enqueue another decode.
+    cache.request(
+        "grid:IMG_OVERSIZE".to_string(),
+        row,
+        tmp.path().to_path_buf(),
+        false,
+        1,
+    );
+    assert!(!cache.process_next_job());
+    assert_eq!(cache.stats().negative_count, 1);
 }

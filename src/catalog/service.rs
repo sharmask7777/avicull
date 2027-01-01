@@ -89,13 +89,15 @@ pub struct CatalogRow {
 }
 
 impl CatalogRow {
-    /// Returns the active primary path, preferring `current_path` when it exists on disk.
+    /// Returns the active primary path (`current_path` when set, else `primary_image`).
+    ///
+    /// This is a pure path accessor and never performs filesystem metadata checks.
     #[must_use]
     pub fn active_primary_path(&self) -> &Path {
-        if self.current_path.exists() {
-            &self.current_path
-        } else {
+        if self.current_path.as_os_str().is_empty() {
             &self.primary_image
+        } else {
+            &self.current_path
         }
     }
 

@@ -987,6 +987,149 @@ fn test_pending_dirty_roots_queue_is_bounded_and_never_drops_newest_on_overflow(
 }
 
 #[gpui::test]
+fn test_archive_reload_preserves_monotonic_viewport_generation_and_loupe_request(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let root = tmp.path().to_path_buf();
+    let (window, mut vcx) = open_window_with_loaded_archive(cx, &root);
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            app.set_active_view(ActiveView::SpeciesTally, cx);
+            app.grid.bump_viewport_if_changed(0..1, &app.grid_cache);
+            let before_gen = app.grid.viewport_generation;
+            assert!(before_gen > 0, "viewport bump must advance generation");
+            app.open_archive(root.clone(), cx);
+        })
+        .expect("start reload");
+    wait_until(&mut vcx, window, |app| {
+        !app.is_loading_archive && app.snapshot.is_some()
+    });
+
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(
+                app.grid.viewport_generation >= 1,
+                "reload must not reset viewport_generation below previous generation"
+            );
+            let snap = app.snapshot.as_ref().expect("snapshot");
+            let row = snap.rows[0].clone();
+            let cancelled_before = app.loupe_cache.stats().cancelled_count;
+            app.loupe_cache.request(
+                format!("loupe:{}", row.bundle_id),
+                row,
+                snap.archive_root.clone(),
+                true,
+                app.grid.viewport_generation,
+            );
+            assert_eq!(
+                app.loupe_cache.stats().cancelled_count,
+                cancelled_before,
+                "loupe high-res request after archive reset must not be rejected as stale"
+            );
+        })
+        .expect("verify generation after reload");
+}
+
+#[gpui::test]
+fn test_open_archive_flushes_dirty_previous_catalog_before_switching(cx: &mut TestAppContext) {
+    let tmp_a = tempfile::tempdir().expect("tempdir a");
+    let tmp_b = tempfile::tempdir().expect("tempdir b");
+    seed_archive(tmp_a.path(), OrganizationMode::InPlace);
+    seed_archive(tmp_b.path(), OrganizationMode::InPlace);
+    let root_a = tmp_a.path().to_path_buf();
+    let root_b = tmp_b.path().to_path_buf();
+    let (window, mut vcx) = open_window_with_loaded_archive(cx, &root_a);
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            app.validate_active_bundle(false, cx);
+        })
+        .expect("validate in A");
+    wait_until(&mut vcx, window, |app| app.html_sync.is_dirty(&root_a));
+
+    window
+        .update(&mut vcx, |app, _w, cx| {
+            app.open_archive(root_b.clone(), cx);
+        })
+        .expect("switch to B");
+    wait_until(&mut vcx, window, |app| {
+        app.active_archive.as_deref() == Some(root_b.as_path()) && !app.is_loading_archive
+    });
+    assert!(
+        root_a.join("catalog.html").exists(),
+        "dirty catalog for archive A must be flushed before switching to B"
+    );
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(
+                !app.html_sync.is_dirty(&root_a),
+                "successful pre-switch flush must clear archive A dirty state"
+            );
+        })
+        .expect("verify A dirty cleared");
+}
+
+#[gpui::test]
+fn test_prepare_for_quit_cancels_action_and_active_jobs_and_flushes_dirty_html(
+    cx: &mut TestAppContext,
+) {
+    use avicull::cli_descriptors::CommandId;
+    use avicull::types::CancelToken;
+    use gpui::{size, VisualTestContext};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_archive(tmp.path(), OrganizationMode::InPlace);
+    let root = tmp.path().to_path_buf();
+    let window = cx.add_window(|window, cx| {
+        let app = AvicullApp::with_prefs(GuiPrefs::default(), false, cx);
+        let focus = app.focus_handle.clone();
+        window.focus(&focus, cx);
+        app
+    });
+    let mut vcx = VisualTestContext::from_window(window.into(), cx);
+    vcx.update(|window, _cx| {
+        window.resize(size(gpui::px(1280.0), gpui::px(820.0)));
+        window.refresh();
+    });
+
+    let sheet_token = CancelToken::new();
+    let job_token = CancelToken::new();
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.running = true;
+            sheet.cancel = Some(sheet_token.clone());
+            app.active_job = Some(ActiveJob {
+                label: "Hydrating".to_string(),
+                stage: "hydrate".to_string(),
+                current: 0,
+                total: Some(1),
+                message: String::new(),
+                cancel: job_token.clone(),
+            });
+            app.html_sync.mark_dirty(root.clone());
+            let shutdown = app.prepare_for_quit(cx);
+            shutdown.detach();
+            assert!(
+                app.action_sheet
+                    .as_ref()
+                    .is_some_and(|s| !s.running && s.cancel.is_none()),
+                "prepare_for_quit must clear running/cancel action-sheet state"
+            );
+            assert!(app.active_job.is_none());
+        })
+        .expect("prepare quit");
+    assert!(sheet_token.is_cancelled());
+    assert!(job_token.is_cancelled());
+
+    wait_until(&mut vcx, window, |_app| root.join("catalog.html").exists());
+}
+
+#[gpui::test]
 fn test_sticky_operation_flags_reset_on_open_and_preserve_active_job_safety(
     cx: &mut TestAppContext,
 ) {

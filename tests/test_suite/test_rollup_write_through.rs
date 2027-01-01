@@ -148,6 +148,7 @@ fn test_rollup_correct_in_place_writes_child_and_parent_and_survives_organize_al
         validate: false,
         mode: Some(OrganizationMode::InPlace),
         propagate_burst: false,
+        no_prompt: true,
     }))
     .expect("CLI correct on parent rollup must succeed");
 

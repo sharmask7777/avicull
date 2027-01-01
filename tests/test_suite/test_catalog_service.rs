@@ -110,3 +110,31 @@ fn test_catalog_snapshot_locality_handles_symlinked_active_paths() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+fn test_catalog_row_active_primary_path_is_pure_path_selection() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("archive");
+    fs::create_dir_all(&root).unwrap();
+    let primary = root.join("IMG_0100.JPG");
+    fs::write(&primary, b"image bytes").unwrap();
+    seed_archive(&root, vec![bundle_for("b-pure", primary.clone())]);
+
+    let snapshot = CatalogSnapshot::load(&root, Some(OrganizationMode::InPlace)).unwrap();
+    let mut row = snapshot.rows[0].clone();
+    row.current_path = root.join("renamed_active.JPG");
+    row.primary_image = primary;
+
+    assert_eq!(
+        row.active_primary_path(),
+        row.current_path.as_path(),
+        "CatalogRow::active_primary_path must prefer current_path without stat-ing the filesystem"
+    );
+
+    row.current_path = std::path::PathBuf::new();
+    assert_eq!(
+        row.active_primary_path(),
+        row.primary_image.as_path(),
+        "empty current_path falls back to primary_image"
+    );
+}

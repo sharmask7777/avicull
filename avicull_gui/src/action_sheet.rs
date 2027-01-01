@@ -29,7 +29,6 @@ use gpui::{
 };
 
 use crate::app::{append_printable_key, AvicullApp};
-use crate::os_open;
 use crate::theme::ThemePalette;
 
 /// Maximum number of log lines retained inside the action sheet ring buffer.
@@ -88,6 +87,12 @@ pub fn should_reload_after_command(id: CommandId, values: &BTreeMap<String, Stri
     }
     let dry_run = values.get("dry_run").is_some_and(|v| v == "true");
     !(dry_run && matches!(id, CommandId::Organize | CommandId::CompactPreviews))
+}
+
+/// Returns `true` when a running invocation of `id` honors cooperative cancellation.
+#[must_use]
+pub const fn command_supports_cancellation(id: CommandId) -> bool {
+    !matches!(id, CommandId::CreateMockDataset | CommandId::Help)
 }
 
 /// Maps a command descriptor and its current form values to a plain-English safety badge label.
@@ -174,6 +179,8 @@ pub struct ActionSheetState {
     pub clean_confirm_pending: bool,
     /// Whether a background execution is currently running.
     pub running: bool,
+    /// Whether the active command honors cooperative cancellation at safe points.
+    pub cancellable: bool,
     /// Latest progress event emitted by the running command.
     pub progress: Option<ActionProgress>,
     /// Bounded ring buffer of progress and status log lines.
@@ -217,6 +224,7 @@ impl ActionSheetState {
             run_options,
             clean_confirm_pending: false,
             running: false,
+            cancellable: command_supports_cancellation(desc.id),
             progress: None,
             log_lines: VecDeque::new(),
             last_result: None,
@@ -254,6 +262,9 @@ impl ActionSheetState {
         let val = value.into();
         if desc.check_only && key == "check" {
             self.values.insert("check".to_string(), "true".to_string());
+        } else if key == "no_prompt" {
+            self.values
+                .insert("no_prompt".to_string(), "true".to_string());
         } else if val.is_empty() {
             self.values.remove(key);
         } else {
@@ -268,6 +279,12 @@ impl ActionSheetState {
     /// Toggles a boolean flag value and updates the CLI preview.
     pub fn toggle_bool(&mut self, key: &str, desc: &CommandDescriptor) {
         if desc.check_only && key == "check" {
+            return;
+        }
+        if key == "no_prompt" {
+            self.values
+                .insert("no_prompt".to_string(), "true".to_string());
+            self.refresh_preview();
             return;
         }
         let next = !is_truthy(self.values.get(key).map_or("", String::as_str));
@@ -317,11 +334,18 @@ impl ActionSheetState {
         self.log_lines.push_back(line.into());
     }
 
-    /// Signals cooperative cancellation if a command is currently executing.
+    /// Signals cooperative cancellation if a cancellable command is currently executing.
     pub fn request_cancel(&mut self) {
-        if let Some(token) = &self.cancel {
-            token.cancel();
-            self.push_log("Cancellation requested…");
+        if !self.cancellable {
+            self.push_log("Cannot cancel this command once started.");
+            return;
+        }
+        match &self.cancel {
+            Some(token) => {
+                token.cancel();
+                self.push_log("Cancellation requested…");
+            }
+            None => self.push_log("Cannot cancel: no active cancellable job."),
         }
     }
 
@@ -411,6 +435,9 @@ fn default_values_for(
     }
     if desc.check_only {
         values.insert("check".to_string(), "true".to_string());
+    }
+    if desc.fields.iter().any(|f| f.key == "no_prompt") {
+        values.insert("no_prompt".to_string(), "true".to_string());
     }
     values
 }
@@ -517,7 +544,7 @@ fn build_shared_options(values: &BTreeMap<String, String>) -> Result<SharedOrgan
         default_lon: parse_f64(values, "default_lon")?,
         models_dir: parse_path(values, "models_dir"),
         threads: parse_usize(values, "threads")?,
-        no_prompt: parse_bool(values, "no_prompt"),
+        no_prompt: true,
         verbose: parse_bool(values, "verbose"),
         update_region_cache: parse_bool(values, "update_region_cache"),
     })
@@ -596,6 +623,7 @@ pub fn build_cli_command(id: CommandId, values: &BTreeMap<String, String>) -> Re
             mode: parse_org_mode(values),
             propagate_burst: parse_bool(values, "propagate_burst"),
             validate: parse_bool(values, "validate"),
+            no_prompt: true,
         }),
         CommandId::Location => Commands::Location(LocationArgs {
             io: build_archive_io(values),
@@ -978,7 +1006,7 @@ pub fn render_action_sheet(
                                 .flex_row()
                                 .items_center()
                                 .gap_2()
-                                .when(sheet.running, |el| {
+                                .when(sheet.running && sheet.cancel.is_some(), |el| {
                                     el.child(action_button(
                                         "action-sheet-cancel",
                                         "Cancel",
@@ -1402,12 +1430,10 @@ fn render_update_panel(
             palette,
             false,
             cx.listener(|this, _ev, _window, cx| {
-                if let Err(err) = os_open::open_url(GITHUB_RELEASES_URL) {
-                    if let Some(s) = this.action_sheet.as_mut() {
-                        s.push_log(format!("Failed to open browser: {err}"));
-                    }
-                    cx.notify();
+                if let Some(s) = this.action_sheet.as_mut() {
+                    s.push_log("Opening GitHub Releases in browser…");
                 }
+                this.open_external_url(GITHUB_RELEASES_URL.to_string(), cx);
             }),
         ))
 }
@@ -1512,34 +1538,39 @@ fn render_report_panel(
                                 let rx = cx.prompt_for_new_path(&start_dir, Some(&suggested));
                                 let content = raw_save.clone();
                                 cx.spawn(async move |this, cx| {
-                                    if let Ok(Ok(Some(dest))) = rx.await {
-                                        let write_res = avicull::types::write_file_atomically(
-                                            &dest,
+                                    let Ok(Ok(Some(dest))) = rx.await else {
+                                        return;
+                                    };
+                                    let dest_for_write = dest.clone();
+                                    let write_task = cx.background_executor().spawn(async move {
+                                        avicull::types::write_file_atomically(
+                                            &dest_for_write,
                                             content.as_bytes(),
                                         )
-                                        .map_err(|e| e.to_string());
-                                        let _ = this.update(cx, |app, cx| {
-                                            if let Some(s) = app.action_sheet.as_mut() {
-                                                match write_res {
-                                                    Ok(()) => {
-                                                        let msg = format!(
-                                                            "Saved report to '{}'",
-                                                            dest.display()
-                                                        );
-                                                        s.push_log(msg.clone());
-                                                        s.last_result = Some(Ok(msg));
-                                                    }
-                                                    Err(err) => {
-                                                        let msg =
-                                                            format!("Failed to save report: {err}");
-                                                        s.push_log(msg.clone());
-                                                        s.last_result = Some(Err(msg));
-                                                    }
+                                        .map_err(|e| e.to_string())
+                                    });
+                                    let write_res = write_task.await;
+                                    let _ = this.update(cx, |app, cx| {
+                                        if let Some(s) = app.action_sheet.as_mut() {
+                                            match write_res {
+                                                Ok(()) => {
+                                                    let msg = format!(
+                                                        "Saved report to '{}'",
+                                                        dest.display()
+                                                    );
+                                                    s.push_log(msg.clone());
+                                                    s.last_result = Some(Ok(msg));
                                                 }
-                                                cx.notify();
+                                                Err(err) => {
+                                                    let msg =
+                                                        format!("Failed to save report: {err}");
+                                                    s.push_log(msg.clone());
+                                                    s.last_result = Some(Err(msg));
+                                                }
                                             }
-                                        });
-                                    }
+                                            cx.notify();
+                                        }
+                                    });
                                 })
                                 .detach();
                             }),

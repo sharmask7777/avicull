@@ -894,6 +894,7 @@ pub avicull::cli::CorrectArgs::category: alloc::string::String
 pub avicull::cli::CorrectArgs::file: alloc::string::String
 pub avicull::cli::CorrectArgs::io: avicull::ArchiveIoArgs
 pub avicull::cli::CorrectArgs::mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::cli::CorrectArgs::no_prompt: bool
 pub avicull::cli::CorrectArgs::propagate_burst: bool
 pub avicull::cli::CorrectArgs::species: alloc::string::String
 pub avicull::cli::CorrectArgs::validate: bool
@@ -4971,6 +4972,7 @@ pub avicull::CorrectArgs::category: alloc::string::String
 pub avicull::CorrectArgs::file: alloc::string::String
 pub avicull::CorrectArgs::io: avicull::ArchiveIoArgs
 pub avicull::CorrectArgs::mode: core::option::Option<avicull::OrganizationMode>
+pub avicull::CorrectArgs::no_prompt: bool
 pub avicull::CorrectArgs::propagate_burst: bool
 pub avicull::CorrectArgs::species: alloc::string::String
 pub avicull::CorrectArgs::validate: bool

@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use avicull::catalog::resolve_manifest_db_path;
@@ -46,9 +46,9 @@ use crate::catalog_grid::{render_catalog_grid, CatalogGridState, StatusFilter};
 use crate::help_view::{render_help_view, HelpViewState};
 use crate::inspector::{render_inspector, InspectorState};
 use crate::loupe::render_loupe;
-use crate::os_open::{open_path_in_default_app, reveal_in_finder};
+use crate::os_open::{open_path_in_default_app, open_url, reveal_in_finder};
 use crate::palette::{render_palette_overlay, CommandPalette, PaletteItem, PaletteItemKind};
-use crate::prefs::GuiPrefs;
+use crate::prefs::{GuiPrefs, PrefsWriter};
 use crate::secondary_views::{
     render_evicted_files_view, render_locations_view, render_review_diff_view,
     render_species_tally_view, EvictedFilesState, LocationTargetScope, LocationsState,
@@ -223,6 +223,8 @@ type LocationBatchResult = (Vec<(String, LocationOutcome)>, Option<String>);
 
 /// Maximum number of distinct dirty catalog roots tracked before the coldest root is evicted.
 pub const MAX_PENDING_DIRTY_ROOTS: usize = 64;
+/// Bounded time budget for best-effort shutdown cleanup inside GPUI's quit window.
+const QUIT_SHUTDOWN_BUDGET: Duration = Duration::from_millis(180);
 
 /// Bounded FIFO queue of worker-recorded dirty catalog roots awaiting UI acknowledgment.
 #[derive(Debug, Default)]
@@ -320,6 +322,31 @@ impl CombinedUndoOutcome {
         }
         failures
     }
+}
+
+fn render_catalog_root(root: &std::path::Path) -> std::result::Result<(), String> {
+    let cfg = RenderCatalogConfig {
+        input: root.to_path_buf(),
+        output_file: None,
+        trip_name: None,
+        mode: None,
+        no_thumbnails: false,
+    };
+    avicull::organizer::render_catalog_standalone(&cfg)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn render_catalog_roots(roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    let mut rendered = Vec::with_capacity(roots.len());
+    let mut failed = Vec::new();
+    for root in roots {
+        match render_catalog_root(root) {
+            Ok(()) => rendered.push(root.clone()),
+            Err(err) => failed.push((root.clone(), err)),
+        }
+    }
+    (rendered, failed)
 }
 
 /// Computes bounded exponential backoff for failed background HTML regeneration retries.
@@ -487,7 +514,7 @@ enum DbWriteJob {
         reply: mpsc::Sender<DiffApplyOutcome>,
     },
     FlushBarrier {
-        reply: mpsc::SyncSender<()>,
+        reply: mpsc::Sender<()>,
     },
 }
 
@@ -937,10 +964,13 @@ pub struct AvicullApp {
     archive_load_gen: u64,
     html_debounce_gen: u64,
     review_diff_version: u64,
+    action_job_gen: u64,
+    action_worker_done: Option<mpsc::Receiver<()>>,
     html_sync_retries: HashMap<PathBuf, u32>,
     db_writer: mpsc::Sender<DbWriteJob>,
     pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>,
     persist_prefs: bool,
+    prefs_writer: Option<Arc<PrefsWriter>>,
 }
 
 impl AvicullApp {
@@ -958,6 +988,11 @@ impl AvicullApp {
         let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
         let pending_dirty_roots = Arc::new(Mutex::new(PendingDirtyRoots::default()));
         let db_writer = spawn_db_writer(Arc::clone(&pending_dirty_roots));
+        let prefs_writer = if persist {
+            PrefsWriter::spawn_default().map(Arc::new)
+        } else {
+            None
+        };
 
         let tax_task = cx
             .background_executor()
@@ -1025,54 +1060,91 @@ impl AvicullApp {
             archive_load_gen: 0,
             html_debounce_gen: 0,
             review_diff_version: 0,
+            action_job_gen: 0,
+            action_worker_done: None,
             html_sync_retries: HashMap::new(),
             db_writer,
             pending_dirty_roots,
             persist_prefs: persist,
+            prefs_writer,
         }
+    }
+
+    fn send_db_barrier(&self) -> Option<mpsc::Receiver<()>> {
+        let (tx, rx) = mpsc::channel();
+        self.db_writer
+            .send(DbWriteJob::FlushBarrier { reply: tx })
+            .ok()
+            .map(|()| rx)
     }
 
     /// Loads an archive snapshot asynchronously off the UI thread via [`CatalogSnapshot::load`].
     ///
-    /// Flushes any dirty HTML catalogs synchronously before switching archives. Uses a
-    /// monotonically increasing generation counter so slower superseded archive loads never
-    /// overwrite a newer selection.
+    /// Drains pending DB writes and flushes any dirty HTML catalogs on a background task before
+    /// switching archives. Uses a monotonically increasing generation counter so slower
+    /// superseded archive loads never overwrite a newer selection.
     pub fn open_archive(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.drain_db_writer();
-        if self.html_sync.dirty_count() > 0 {
-            if let Err(err) = self.flush_html_now() {
-                self.push_toast(
-                    ToastLevel::Error,
-                    "Failed to flush HTML before switching archives",
-                    Some(err.to_string()),
-                    cx,
-                );
-            }
-        }
         self.reset_operation_state();
         self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
         let req_gen = self.archive_load_gen;
         self.is_loading_archive = true;
+        let barrier_rx = self.send_db_barrier();
+        let mut dirty_roots = self.html_sync.take_due(Duration::ZERO);
+        let pending_dirty_roots = Arc::clone(&self.pending_dirty_roots);
         let bg_path = path.clone();
-        let load_task = cx
-            .background_executor()
-            .spawn(async move { CatalogSnapshot::load(&bg_path, None).map_err(|e| e.to_string()) });
+        let load_task = cx.background_executor().spawn(async move {
+            if let Some(rx) = barrier_rx {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
+            }
+            if let Ok(mut guard) = pending_dirty_roots.lock() {
+                for root in guard.take() {
+                    if !dirty_roots.contains(&root) {
+                        dirty_roots.push(root);
+                    }
+                }
+            }
+            dirty_roots.sort();
+            let (_rendered, failed_flush) = render_catalog_roots(&dirty_roots);
+            let result = CatalogSnapshot::load(&bg_path, None).map_err(|e| e.to_string());
+            (result, failed_flush)
+        });
         cx.notify();
 
         cx.spawn(async move |this, cx| {
-            let result = load_task.await;
+            let (result, failed_flush) = load_task.await;
             let _ = this.update(cx, |app, cx| {
+                for (root, _err) in &failed_flush {
+                    app.html_sync.mark_dirty(root.clone());
+                }
+                if !failed_flush.is_empty() {
+                    app.schedule_debounced_html_sync(cx);
+                }
+                if !failed_flush.is_empty() && app.archive_load_gen == req_gen {
+                    let detail = failed_flush
+                        .iter()
+                        .map(|(root, err)| format!("{}: {err}", root.display()))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    app.push_toast(
+                        ToastLevel::Error,
+                        "Failed to flush HTML before switching archives",
+                        Some(detail),
+                        cx,
+                    );
+                }
                 if app.archive_load_gen != req_gen {
+                    app.absorb_dirty_and_reschedule(cx);
                     return;
                 }
                 app.apply_archive_load_result(path, result, cx);
+                app.absorb_dirty_and_reschedule(cx);
             });
         })
         .detach();
     }
 
     /// Clears operation flags that could otherwise wedge controls across archive switches or
-    /// failed loads. Cancels any active job and drops stale pending state.
+    /// failed loads. Cancels any active job, action-sheet worker, and drops stale pending state.
     fn reset_operation_state(&mut self) {
         self.review_diff.is_loading = false;
         self.review_diff.is_applying = false;
@@ -1080,6 +1152,22 @@ impl AvicullApp {
         self.evicted.is_hydrating = false;
         if let Some(job) = self.active_job.take() {
             job.cancel.cancel();
+        }
+        self.invalidate_action_sheet_job("Cancelled during archive switch");
+    }
+
+    fn invalidate_action_sheet_job(&mut self, reason: &str) {
+        self.action_job_gen = self.action_job_gen.wrapping_add(1);
+        self.action_worker_done = None;
+        if let Some(sheet) = self.action_sheet.as_mut() {
+            if let Some(token) = sheet.cancel.take() {
+                token.cancel();
+            }
+            if sheet.running {
+                sheet.running = false;
+                sheet.progress = None;
+                sheet.push_log(reason.to_string());
+            }
         }
     }
 
@@ -1097,12 +1185,15 @@ impl AvicullApp {
                 let mode = mode_badge_label(snap.mode);
                 self.grid_cache.reset();
                 self.loupe_cache.reset();
+                let generation = self
+                    .grid_cache
+                    .current_generation()
+                    .max(self.loupe_cache.current_generation());
+                self.grid_cache.set_viewport_generation(generation);
+                self.loupe_cache.set_viewport_generation(generation);
                 self.grid = CatalogGridState::default();
+                self.grid.viewport_generation = generation;
                 self.grid.recompute(&snap);
-                self.grid_cache
-                    .set_viewport_generation(self.grid.viewport_generation);
-                self.loupe_cache
-                    .set_viewport_generation(self.grid.viewport_generation);
                 self.inspector = InspectorState::default();
                 self.species_tally = SpeciesTallyState::default();
                 self.review_diff = ReviewDiffState::default();
@@ -2110,16 +2201,11 @@ impl AvicullApp {
         cx.notify();
     }
 
-    /// Closes any open action sheet modal unless a background job is currently running.
+    /// Closes any open action sheet modal, cancelling any running worker and invalidating its
+    /// completion so stale updates never touch a later sheet or archive.
     pub fn close_action_sheet(&mut self, cx: &mut Context<Self>) {
         if self.action_sheet.as_ref().is_some_and(|s| s.running) {
-            self.push_toast(
-                ToastLevel::Warning,
-                "Cancel the running job before closing this sheet",
-                None,
-                cx,
-            );
-            return;
+            self.invalidate_action_sheet_job("Closed sheet; cancelled running job");
         }
         self.active_action_sheet = None;
         self.action_sheet = None;
@@ -2186,12 +2272,15 @@ impl AvicullApp {
         }
 
         let values = sheet.values.clone();
+        let cancellable = sheet.cancellable;
         let cancel = CancelToken::new();
+        self.action_job_gen = self.action_job_gen.wrapping_add(1);
+        let job_gen = self.action_job_gen;
         sheet.running = true;
         sheet.clean_confirm_pending = false;
         sheet.last_result = None;
         sheet.progress = None;
-        sheet.cancel = Some(cancel.clone());
+        sheet.cancel = cancellable.then(|| cancel.clone());
         sheet.push_log(format!("Starting: {}", sheet.cli_preview));
         let target_archive = values
             .get("input")
@@ -2202,9 +2291,22 @@ impl AvicullApp {
         if cmd_id == CommandId::Update {
             let (tx, rx) =
                 mpsc::channel::<std::result::Result<avicull::update::UpdateCheckResult, String>>();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            self.action_worker_done = Some(done_rx);
+            let worker_cancel = cancel.clone();
             std::thread::spawn(move || {
-                let res =
-                    check_latest_release_readonly(avicull::APP_VERSION).map_err(|e| e.to_string());
+                let res = if worker_cancel.is_cancelled() {
+                    Err("Update cancelled".to_string())
+                } else {
+                    let check = check_latest_release_readonly(avicull::APP_VERSION)
+                        .map_err(|e| e.to_string());
+                    if worker_cancel.is_cancelled() {
+                        Err("Update cancelled".to_string())
+                    } else {
+                        check
+                    }
+                };
+                let _ = done_tx.send(());
                 let _ = tx.send(res);
             });
             cx.notify();
@@ -2212,6 +2314,10 @@ impl AvicullApp {
                 match rx.try_recv() {
                     Ok(res) => {
                         let _ = this.update(cx, |app, cx| {
+                            if app.action_job_gen != job_gen {
+                                return;
+                            }
+                            app.action_worker_done = None;
                             if let Some(s) = app.action_sheet.as_mut() {
                                 if s.command_id == CommandId::Update {
                                     s.running = false;
@@ -2247,6 +2353,10 @@ impl AvicullApp {
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let _ = this.update(cx, |app, cx| {
+                            if app.action_job_gen != job_gen {
+                                return;
+                            }
+                            app.action_worker_done = None;
                             if let Some(s) = app.action_sheet.as_mut() {
                                 if s.command_id == CommandId::Update {
                                     s.running = false;
@@ -2285,14 +2395,26 @@ impl AvicullApp {
             let (tx, rx) = mpsc::channel::<
                 std::result::Result<(Vec<ReportTableRow>, String, usize), String>,
             >();
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            self.action_worker_done = Some(done_rx);
+            let worker_cancel = cancel.clone();
             std::thread::spawn(move || {
                 let outcome = (|| -> anyhow::Result<(Vec<ReportTableRow>, String, usize)> {
+                    if worker_cancel.is_cancelled() {
+                        anyhow::bail!("Report cancelled");
+                    }
                     let db = ManifestDb::open(&db_path)?;
                     let resolved_run = match run_id_opt {
                         Some(id) => Some(id),
                         None => db.get_latest_run_id()?,
                     };
+                    if worker_cancel.is_cancelled() {
+                        anyhow::bail!("Report cancelled");
+                    }
                     let cached = db.get_all_bundles(resolved_run.as_deref())?;
+                    if worker_cancel.is_cancelled() {
+                        anyhow::bail!("Report cancelled");
+                    }
                     let raw = render_report(&cached, &format)?;
                     let mut stats: std::collections::BTreeMap<String, (usize, f32)> =
                         std::collections::BTreeMap::new();
@@ -2320,9 +2442,13 @@ impl AvicullApp {
                         crate::action_sheet::ReportSortColumn::Count,
                         false,
                     );
+                    if worker_cancel.is_cancelled() {
+                        anyhow::bail!("Report cancelled");
+                    }
                     Ok((rows, raw, cached.len()))
                 })()
                 .map_err(|e| e.to_string());
+                let _ = done_tx.send(());
                 let _ = tx.send(outcome);
             });
             cx.notify();
@@ -2330,6 +2456,10 @@ impl AvicullApp {
                 match rx.try_recv() {
                     Ok(res) => {
                         let _ = this.update(cx, |app, cx| {
+                            if app.action_job_gen != job_gen {
+                                return;
+                            }
+                            app.action_worker_done = None;
                             if let Some(s) = app.action_sheet.as_mut() {
                                 if s.command_id == CommandId::Report {
                                     s.running = false;
@@ -2359,6 +2489,10 @@ impl AvicullApp {
                     Err(mpsc::TryRecvError::Empty) => {}
                     Err(mpsc::TryRecvError::Disconnected) => {
                         let _ = this.update(cx, |app, cx| {
+                            if app.action_job_gen != job_gen {
+                                return;
+                            }
+                            app.action_worker_done = None;
                             if let Some(s) = app.action_sheet.as_mut() {
                                 if s.command_id == CommandId::Report {
                                     s.running = false;
@@ -2386,10 +2520,11 @@ impl AvicullApp {
             Ok(c) => c,
             Err(err) => {
                 let msg = err.to_string();
-                sheet.running = false;
-                sheet.cancel = None;
-                sheet.push_log(format!("Validation error: {msg}"));
-                sheet.last_result = Some(Err(msg));
+                self.invalidate_action_sheet_job("Validation error; cleared running state");
+                if let Some(sheet) = self.action_sheet.as_mut() {
+                    sheet.push_log(format!("Validation error: {msg}"));
+                    sheet.last_result = Some(Err(msg));
+                }
                 cx.notify();
                 return;
             }
@@ -2401,14 +2536,17 @@ impl AvicullApp {
         }
 
         let (tx, rx) = mpsc::channel::<ActionMsg>();
+        let (done_tx, done_rx) = mpsc::channel::<()>();
+        self.action_worker_done = Some(done_rx);
         let tx_prog = tx.clone();
-        let bg_cancel = cancel.clone();
+        let bg_cancel = cancellable.then(|| cancel.clone());
         std::thread::spawn(move || {
             let sink: ProgressSink = Arc::new(move |ev: &ProgressEvent| {
                 let _ = tx_prog.send(ActionMsg::Progress(ev.clone()));
             });
-            let result = run_command_with_progress(cmd, Some(&sink), Some(&bg_cancel))
+            let result = run_command_with_progress(cmd, Some(&sink), bg_cancel.as_ref())
                 .map_err(|e| e.to_string());
+            let _ = done_tx.send(());
             let _ = tx.send(ActionMsg::Done(result));
         });
 
@@ -2430,6 +2568,10 @@ impl AvicullApp {
                 }
                 if !batch.is_empty() {
                     let _ = this.update(cx, |app, cx| {
+                        if app.action_job_gen != job_gen {
+                            finished = true;
+                            return;
+                        }
                         for msg in batch {
                             match msg {
                                 ActionMsg::Progress(ev) => {
@@ -2445,6 +2587,7 @@ impl AvicullApp {
                                 }
                                 ActionMsg::Done(res) => {
                                     finished = true;
+                                    app.action_worker_done = None;
                                     if let Some(s) = app.action_sheet.as_mut() {
                                         s.running = false;
                                         s.cancel = None;
@@ -2483,6 +2626,10 @@ impl AvicullApp {
                 if disconnected && !finished {
                     finished = true;
                     let _ = this.update(cx, |app, cx| {
+                        if app.action_job_gen != job_gen {
+                            return;
+                        }
+                        app.action_worker_done = None;
                         if let Some(s) = app.action_sheet.as_mut() {
                             s.running = false;
                             s.cancel = None;
@@ -2552,12 +2699,7 @@ impl AvicullApp {
     /// then absorbs any dirty catalog roots (including parent-rollup child roots) recorded
     /// immediately on commit by the worker thread.
     pub fn drain_db_writer(&mut self) {
-        let (tx, rx) = mpsc::sync_channel(0);
-        if self
-            .db_writer
-            .send(DbWriteJob::FlushBarrier { reply: tx })
-            .is_ok()
-        {
+        if let Some(rx) = self.send_db_barrier() {
             let _ = rx.recv_timeout(Duration::from_secs(10));
         }
         self.absorb_pending_dirty_roots();
@@ -2616,7 +2758,8 @@ impl AvicullApp {
 
     /// Synchronously flushes all dirty HTML catalog roots to disk after draining pending DB writes.
     ///
-    /// Called on `Open HTML ↗`, archive switch, and app quit.
+    /// Explicit synchronous helper for tests and imperative callers; interactive UI click
+    /// handlers and `on_app_quit` use the background orchestration instead.
     ///
     /// # Errors
     /// Returns the first error encountered while regenerating any dirty root.
@@ -2754,6 +2897,24 @@ impl AvicullApp {
         self.inspector
             .focus_species_input(active_row, self.taxonomy.as_deref());
         cx.notify();
+    }
+
+    /// Opens an external URL in the default browser off the UI thread and reports failures asynchronously.
+    pub fn open_external_url(&mut self, url: String, cx: &mut Context<Self>) {
+        let task = cx
+            .background_executor()
+            .spawn(async move { open_url(&url).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    if let Some(s) = app.action_sheet.as_mut() {
+                        s.push_log(format!("Failed to open browser: {err}"));
+                    }
+                    app.push_toast(ToastLevel::Error, "Could not open browser", Some(err), cx);
+                });
+            }
+        })
+        .detach();
     }
 
     /// Reveals `path` in macOS Finder off the UI thread.
@@ -3682,56 +3843,63 @@ impl AvicullApp {
             self.push_toast(ToastLevel::Warning, "No archive open", None, cx);
             return;
         };
-        // Ensure any in-flight DB writes have committed before checking dirty roots.
-        self.drain_db_writer();
-        let needs_flush = self.html_sync.is_dirty(&root);
+        let initially_dirty = self.html_sync.is_dirty(&root);
         // Clear dirty before spawning so concurrent edits during rendering remain dirty.
-        if needs_flush {
+        if initially_dirty {
             self.html_sync.clear_dirty(&root);
         }
-        let html_path = root.join("catalog.html");
-        let bg_root = root.clone();
-        let bg_html = html_path;
-
-        let task = cx.background_executor().spawn(async move {
-            if needs_flush {
-                let cfg = RenderCatalogConfig {
-                    input: bg_root,
-                    output_file: None,
-                    trip_name: None,
-                    mode: None,
-                    no_thumbnails: false,
-                };
-                if let Err(err) = avicull::organizer::render_catalog_standalone(&cfg) {
-                    return Err((
-                        "Failed to refresh catalog.html".to_string(),
-                        err.to_string(),
-                        ToastLevel::Error,
-                        true,
-                    ));
-                }
+        let barrier_rx = self.send_db_barrier();
+        let gate = cx.background_executor().spawn(async move {
+            if let Some(rx) = barrier_rx {
+                let _ = rx.recv_timeout(Duration::from_secs(10));
             }
-            if !bg_html.exists() {
-                return Err((
-                    "catalog.html not found — run Render Catalog first".to_string(),
-                    bg_html.display().to_string(),
-                    ToastLevel::Warning,
-                    false,
-                ));
-            }
-            if let Err(err) = open_path_in_default_app(&bg_html) {
-                return Err((
-                    "Could not open catalog.html".to_string(),
-                    err.to_string(),
-                    ToastLevel::Error,
-                    false,
-                ));
-            }
-            Ok(())
         });
 
         cx.spawn(async move |this, cx| {
-            if let Err((msg, detail, level, restore_dirty)) = task.await {
+            gate.await;
+            let Ok(needs_flush) = this.update(cx, |app, _cx| {
+                app.absorb_pending_dirty_roots();
+                let mut needs = initially_dirty;
+                if app.html_sync.is_dirty(&root) {
+                    needs = true;
+                    app.html_sync.clear_dirty(&root);
+                }
+                needs
+            }) else {
+                return;
+            };
+            let bg_root = root.clone();
+            let open_task = cx.background_executor().spawn(async move {
+                if needs_flush {
+                    if let Err(err) = render_catalog_root(&bg_root) {
+                        return Err((
+                            "Failed to refresh catalog.html".to_string(),
+                            err,
+                            ToastLevel::Error,
+                            true,
+                        ));
+                    }
+                }
+                let html_path = bg_root.join("catalog.html");
+                if !html_path.exists() {
+                    return Err((
+                        "catalog.html not found — run Render Catalog first".to_string(),
+                        html_path.display().to_string(),
+                        ToastLevel::Warning,
+                        false,
+                    ));
+                }
+                if let Err(err) = open_path_in_default_app(&html_path) {
+                    return Err((
+                        "Could not open catalog.html".to_string(),
+                        err.to_string(),
+                        ToastLevel::Error,
+                        false,
+                    ));
+                }
+                Ok(())
+            });
+            if let Err((msg, detail, level, restore_dirty)) = open_task.await {
                 let _ = this.update(cx, |app, cx| {
                     if restore_dirty {
                         app.html_sync.mark_dirty(root);
@@ -3816,8 +3984,69 @@ impl AvicullApp {
 
     fn save_prefs_if_enabled(&self) {
         if self.persist_prefs {
-            let _ = self.prefs.save();
+            if let Some(writer) = &self.prefs_writer {
+                writer.request_save(&self.prefs);
+            }
         }
+    }
+
+    /// Waits bounded for queued preference saves to finish (call off the UI thread or in tests).
+    pub fn flush_prefs_persistence(&self) {
+        if let Some(writer) = &self.prefs_writer {
+            writer.flush();
+        }
+    }
+
+    /// Cancels active jobs and returns a background shutdown task that drains/flushes dirty
+    /// catalogs and preferences before process exit. Safe for `on_app_quit` to await.
+    pub fn prepare_for_quit(&mut self, cx: &mut Context<Self>) -> gpui::Task<()> {
+        self.archive_load_gen = self.archive_load_gen.wrapping_add(1);
+        let worker_done = self.action_worker_done.take();
+        self.invalidate_action_sheet_job("Cancelled for application quit");
+        if let Some(job) = self.active_job.take() {
+            job.cancel.cancel();
+        }
+        let prefs_writer = self.prefs_writer.clone();
+        let pending_dirty_roots = Arc::clone(&self.pending_dirty_roots);
+        let mut dirty_roots = self.html_sync.take_due(Duration::ZERO);
+        let barrier_rx = self.send_db_barrier();
+        cx.background_executor().spawn(async move {
+            let deadline = Instant::now() + QUIT_SHUTDOWN_BUDGET;
+            let wait_budget = QUIT_SHUTDOWN_BUDGET / 3;
+            let mut worker_still_running = false;
+            if let Some(done_rx) = worker_done {
+                if done_rx.recv_timeout(wait_budget).is_err() {
+                    worker_still_running = true;
+                }
+            }
+            if let Some(rx) = barrier_rx {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    let _ = rx.recv_timeout(remaining);
+                }
+            }
+            if let Ok(mut guard) = pending_dirty_roots.lock() {
+                for root in guard.take() {
+                    if !dirty_roots.contains(&root) {
+                        dirty_roots.push(root);
+                    }
+                }
+            }
+            dirty_roots.sort();
+            if let Some(writer) = prefs_writer {
+                writer.flush();
+            }
+            if worker_still_running {
+                // Never render catalogs against a manifest a live worker may still mutate.
+                return;
+            }
+            for root in &dirty_roots {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let _ = render_catalog_root(root);
+            }
+        })
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {

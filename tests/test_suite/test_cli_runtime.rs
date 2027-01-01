@@ -354,6 +354,7 @@ fn test_correct_command_requires_an_existing_manifest() {
         mode: None,
         propagate_burst: false,
         validate: false,
+        no_prompt: false,
     }));
 
     let error = result.expect_err("correct without a manifest must fail");

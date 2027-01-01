@@ -509,6 +509,224 @@ fn test_dry_run_command_skips_archive_reload() {
 }
 
 #[test]
+fn test_gui_generated_commands_force_no_prompt() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("input".to_string(), "/tmp/trip".to_string());
+    values.insert("no_prompt".to_string(), "false".to_string());
+
+    match build_cli_command(CommandId::Organize, &values).expect("organize builds") {
+        avicull::cli::Commands::Organize(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI organize invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+    match build_cli_command(CommandId::OrganizeAll, &values).expect("organize-all builds") {
+        avicull::cli::Commands::OrganizeAll(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI organize-all invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+    match build_cli_command(CommandId::Reclassify, &values).expect("reclassify builds") {
+        avicull::cli::Commands::Reclassify(args) => {
+            assert!(
+                args.shared.no_prompt,
+                "GUI reclassify invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+
+    let desc = all_command_descriptors()
+        .into_iter()
+        .find(|d| d.id == CommandId::Organize)
+        .expect("organize descriptor");
+    let state = ActionSheetState::new(&desc, None, None);
+    assert_eq!(
+        state.values.get("no_prompt").map(String::as_str),
+        Some("true"),
+        "action sheet values must default no_prompt to true"
+    );
+}
+
+#[test]
+fn test_gui_correct_command_forces_no_prompt() {
+    let mut values = std::collections::BTreeMap::new();
+    values.insert("input".to_string(), "/tmp/trip".to_string());
+    values.insert("file".to_string(), "DSC_0001".to_string());
+    values.insert("species".to_string(), "Painted Stork".to_string());
+    values.insert("no_prompt".to_string(), "false".to_string());
+    match build_cli_command(CommandId::Correct, &values).expect("correct builds") {
+        avicull::cli::Commands::Correct(args) => {
+            assert!(
+                args.no_prompt,
+                "GUI correct invocation must force no_prompt=true"
+            );
+        }
+        other => panic!("unexpected command variant: {other:?}"),
+    }
+}
+
+#[test]
+fn test_non_cancellable_command_hides_cancel_and_reports_cannot_cancel() {
+    let desc = all_command_descriptors()
+        .into_iter()
+        .find(|d| d.id == CommandId::CreateMockDataset)
+        .expect("create-mock-dataset descriptor");
+    let mut state = ActionSheetState::new(&desc, None, None);
+    assert!(!state.cancellable);
+    state.running = true;
+    state.request_cancel();
+    assert!(state.cancel.is_none());
+    assert!(
+        state
+            .log_lines
+            .iter()
+            .any(|line| line.contains("Cannot cancel")),
+        "non-cancellable command must honestly report Cannot cancel: {:?}",
+        state.log_lines
+    );
+    assert!(
+        !state
+            .log_lines
+            .iter()
+            .any(|line| line.contains("Cancellation requested")),
+        "non-cancellable command must not claim cancellation was requested"
+    );
+}
+
+#[gpui::test]
+fn test_cancel_during_scan_stops_and_resets_sheet_state(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let input = tmp.path().join("trip");
+    std::fs::create_dir_all(&input).expect("mkdir input");
+    // Many files keep the scan stage busy long enough for cancellation to be observed after it.
+    for idx in 0..4000 {
+        std::fs::write(input.join(format!("IMG_{idx:05}.JPG")), b"x").expect("write scan file");
+    }
+    let (window, mut vcx) = build_test_app(cx);
+
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", input.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+            let sheet = app.action_sheet.as_mut().expect("scan sheet running");
+            assert!(sheet.running);
+            assert!(sheet.cancel.is_some());
+            assert!(sheet.cancellable);
+            sheet.request_cancel();
+        })
+        .expect("start and cancel scan");
+
+    wait_until(&mut vcx, window, |app| {
+        app.action_sheet
+            .as_ref()
+            .is_some_and(|s| !s.running && s.last_result.is_some())
+    });
+    window
+        .read_with(&vcx, |app, _cx| {
+            let sheet = app.action_sheet.as_ref().expect("scan sheet");
+            assert!(
+                sheet.cancel.is_none(),
+                "cancel token must clear when cancelled job completes"
+            );
+            assert!(
+                matches!(&sheet.last_result, Some(Err(msg)) if msg.to_lowercase().contains("cancel")),
+                "cancelled scan must surface a cancellation error: {:?}",
+                sheet.last_result
+            );
+            assert!(
+                !sheet.running,
+                "running flag must clear after cancellation"
+            );
+        })
+        .expect("verify cancelled scan state");
+}
+
+#[gpui::test]
+fn test_close_action_sheet_cancels_running_job(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let input = tmp.path().join("trip");
+    std::fs::create_dir_all(&input).expect("mkdir input");
+    for idx in 0..2000 {
+        std::fs::write(input.join(format!("IMG_{idx:05}.JPG")), b"x").expect("write scan file");
+    }
+    let (window, mut vcx) = build_test_app(cx);
+
+    let token = window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Scan, cx);
+            let desc = app
+                .commands
+                .iter()
+                .find(|d| d.id == CommandId::Scan)
+                .expect("scan descriptor")
+                .clone();
+            let sheet = app.action_sheet.as_mut().expect("scan sheet");
+            sheet.set_field("input", input.to_string_lossy().as_ref(), &desc);
+            app.run_active_action_sheet(cx);
+            let token = app
+                .action_sheet
+                .as_ref()
+                .and_then(|s| s.cancel.clone())
+                .expect("running scan token");
+            app.close_action_sheet(cx);
+            token
+        })
+        .expect("start and close scan");
+    assert!(
+        token.is_cancelled(),
+        "closing a running action sheet must cancel the worker token"
+    );
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(app.action_sheet.is_none());
+            assert!(app.active_action_sheet.is_none());
+        })
+        .expect("sheet closed");
+    // Let the cancelled worker finish without resurrecting sheet state.
+    vcx.run_until_parked();
+    std::thread::sleep(Duration::from_millis(50));
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |app, _| {
+            assert!(app.action_sheet.is_none());
+        })
+        .expect("stale completion ignored");
+}
+
+#[gpui::test]
+fn test_open_external_url_reports_invalid_scheme_asynchronously(cx: &mut TestAppContext) {
+    let (window, mut vcx) = build_test_app(cx);
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.open_action_sheet(CommandId::Update, cx);
+            app.open_external_url("file:///etc/passwd".to_string(), cx);
+        })
+        .expect("open invalid url");
+    wait_until(&mut vcx, window, |app| {
+        app.action_sheet.as_ref().is_some_and(|s| {
+            s.log_lines
+                .iter()
+                .any(|line| line.contains("Failed to open browser"))
+        })
+    });
+}
+
+#[test]
 fn test_clean_toggle_bool_resets_confirm_pending() {
     let desc = all_command_descriptors()
         .into_iter()

@@ -398,7 +398,11 @@ impl CatalogGridState {
             return false;
         }
         self.last_visible_range = Some(visible_rows);
-        self.viewport_generation = self.viewport_generation.wrapping_add(1);
+        let baseline = self
+            .viewport_generation
+            .max(cache.current_generation())
+            .saturating_add(1);
+        self.viewport_generation = baseline;
         cache.set_viewport_generation(self.viewport_generation);
         true
     }

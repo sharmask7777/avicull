@@ -316,11 +316,15 @@ impl SharedState {
             return;
         }
 
-        {
+        let inserted = {
             let mut lru = self.lru.lock().unwrap_or_else(|e| e.into_inner());
-            lru.insert(job.key.clone(), cached);
+            lru.insert(job.key.clone(), cached)
+        };
+        if inserted {
+            self.dirty.store(true, Ordering::Release);
+        } else {
+            self.record_negative(job.key.clone());
         }
-        self.dirty.store(true, Ordering::Release);
         self.finish_in_flight(&job.key, job.generation);
     }
 
@@ -389,14 +393,26 @@ impl TextureCache {
         Self { shared, workers }
     }
 
-    /// Advances or sets the active viewport generation, immediately pruning stale queued jobs.
+    /// Returns the current monotonic viewport generation for this cache.
+    #[must_use]
+    pub fn current_generation(&self) -> u64 {
+        self.shared.current_generation.load(Ordering::Acquire)
+    }
+
+    /// Advances or sets the active viewport generation without ever lowering it.
+    ///
+    /// The cache keeps a monotonic high-water mark so that late or stale callers can never
+    /// make older in-flight generations current again. Stale queued/in-flight jobs are pruned
+    /// immediately against the effective (maximum) generation.
     pub fn set_viewport_generation(&self, generation: u64) {
         let mut queue = self.shared.queue.lock().unwrap_or_else(|e| e.into_inner());
-        self.shared
+        let effective = self
+            .shared
             .current_generation
-            .store(generation, Ordering::Release);
+            .fetch_max(generation, Ordering::AcqRel)
+            .max(generation);
         let before = queue.pending.len();
-        queue.pending.retain(|job| job.generation >= generation);
+        queue.pending.retain(|job| job.generation >= effective);
         let pruned = before.saturating_sub(queue.pending.len()) as u64;
         if pruned > 0 {
             self.shared
@@ -405,7 +421,7 @@ impl TextureCache {
         }
         queue
             .in_flight
-            .retain(|_, &mut existing_gen| existing_gen >= generation);
+            .retain(|_, &mut existing_gen| existing_gen >= effective);
     }
 
     /// Enqueues a preview load/decode request for `key` tagged with viewport `generation`.

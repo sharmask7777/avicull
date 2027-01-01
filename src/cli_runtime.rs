@@ -718,17 +718,23 @@ fn run_correct(
     };
 
     check_cancelled(cancel, "Correct")?;
+    let edit_options = crate::organizer::EditOptions {
+        no_prompt: args.no_prompt,
+        refresh_catalog: true,
+        propagate_burst: args.propagate_burst,
+    };
     let results = if args.validate {
-        crate::organizer::apply_bundle_validation(
+        crate::organizer::apply_bundle_validation_ext(
             &db,
             &operating_root,
             mode,
             &args.file,
             args.io.input.as_deref(),
-            args.propagate_burst,
+            edit_options,
         )?
+        .updated
     } else {
-        crate::organizer::apply_bundle_correction_with_category(
+        crate::organizer::apply_bundle_correction_ext(
             &db,
             &operating_root,
             mode,
@@ -736,8 +742,9 @@ fn run_correct(
             &args.category,
             &args.species,
             args.io.input.as_deref(),
-            args.propagate_burst,
+            edit_options,
         )?
+        .updated
     };
     emit_progress(progress, "correct", 1, Some(1), "Applied correction", false);
     check_cancelled(cancel, "Correct")?;

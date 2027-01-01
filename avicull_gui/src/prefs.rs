@@ -4,11 +4,89 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// Debounce window coalescing rapid preference toggles on the background writer.
+const PREFS_DEBOUNCE: Duration = Duration::from_millis(75);
+/// Maximum time a flush waits for the background writer to acknowledge.
+const PREFS_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
+
+enum PrefsSaveCommand {
+    Save(GuiPrefs),
+    Flush(mpsc::Sender<()>),
+}
+
+/// Debounced background preference writer that keeps disk I/O off the UI thread.
+pub struct PrefsWriter {
+    tx: mpsc::Sender<PrefsSaveCommand>,
+}
+
+impl PrefsWriter {
+    /// Spawns a background writer for the canonical macOS preferences path.
+    ///
+    /// Returns `None` when `$HOME` is unset or empty.
+    #[must_use]
+    pub fn spawn_default() -> Option<Self> {
+        let path = GuiPrefs::default_path().ok()?;
+        Some(Self::spawn(path))
+    }
+
+    /// Spawns a background writer targeting `path`.
+    #[must_use]
+    pub fn spawn(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let _ = thread::Builder::new()
+            .name("avicull-prefs".to_string())
+            .spawn(move || prefs_writer_loop(&path, &rx));
+        Self { tx }
+    }
+
+    /// Queues the latest preferences snapshot for a debounced background save.
+    pub fn request_save(&self, prefs: &GuiPrefs) {
+        let _ = self.tx.send(PrefsSaveCommand::Save(prefs.clone()));
+    }
+
+    /// Blocks until all previously queued saves have been written (off the UI thread).
+    pub fn flush(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.tx.send(PrefsSaveCommand::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(PREFS_FLUSH_TIMEOUT);
+        }
+    }
+}
+
+fn prefs_writer_loop(path: &Path, rx: &mpsc::Receiver<PrefsSaveCommand>) {
+    while let Ok(first) = rx.recv() {
+        let mut latest = None;
+        let mut flushes = Vec::new();
+        match first {
+            PrefsSaveCommand::Save(prefs) => latest = Some(prefs),
+            PrefsSaveCommand::Flush(tx) => flushes.push(tx),
+        }
+        if latest.is_some() {
+            thread::sleep(PREFS_DEBOUNCE);
+            loop {
+                match rx.try_recv() {
+                    Ok(PrefsSaveCommand::Save(prefs)) => latest = Some(prefs),
+                    Ok(PrefsSaveCommand::Flush(tx)) => flushes.push(tx),
+                    Err(mpsc::TryRecvError::Empty | mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        }
+        if let Some(prefs) = latest {
+            let _ = prefs.save_to(path);
+        }
+        for tx in flushes {
+            let _ = tx.send(());
+        }
+    }
+}
 
 /// Persisted UI layout and session preferences for `avicull_gui`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
