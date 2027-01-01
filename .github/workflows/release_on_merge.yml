@@ -47,10 +47,12 @@ jobs:
             echo "Bumping version in Cargo.toml to $VERSION ($TAG)"
             sed -i.bak -E "s/^version = \".*\"/version = \"$VERSION\"/" Cargo.toml && rm -f Cargo.toml.bak
             cargo check --quiet
+            cargo update --manifest-path avicull_gui/Cargo.toml -p avicull
+            (cd avicull_gui && cargo tree --locked -p avicull --depth 0)
 
             git config user.name "github-actions[bot]"
             git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add Cargo.toml Cargo.lock
+            git add Cargo.toml Cargo.lock avicull_gui/Cargo.lock
             git commit -m "chore(release): bump version to $TAG [skip ci]"
             git push origin HEAD:main
           fi

@@ -1,3 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+
 use std::path::PathBuf;
 
 use avicull::cli_descriptors::CommandId;

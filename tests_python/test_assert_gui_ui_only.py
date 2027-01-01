@@ -11,31 +11,78 @@ from pathlib import Path
 import pytest
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "assert_gui_ui_only.py"
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 
-def _dep(name: str, kind: object) -> dict[str, object]:
-    return {"name": name, "kind": kind}
+def _dep(
+    name: str,
+    kind: object,
+    *,
+    path: str | None = None,
+    source: str | None = CRATES_IO_SOURCE,
+    **extra: object,
+) -> dict[str, object]:
+    dep: dict[str, object] = {"name": name, "kind": kind, "path": path, "source": source}
+    dep.update(extra)
+    return dep
+
+
+def _make_manifest(tmp_path: Path, extra: str = "") -> Path:
+    gui_dir = tmp_path / "repo" / "avicull_gui"
+    gui_dir.mkdir(parents=True, exist_ok=True)
+    manifest = gui_dir / "Cargo.toml"
+    manifest.write_text(
+        "[package]\nname = 'avicull_gui'\n" + extra,
+        encoding="utf-8",
+    )
+    return manifest
 
 
 def _metadata(
-    normal: Iterable[str] = (),
+    manifest: Path,
+    normal: Iterable[str] | None = None,
     *,
     dev: Iterable[str] = (),
     build: Iterable[str] = (),
-    kind: object = "normal",
+    dep_overrides: dict[str, dict[str, object]] | None = None,
     include_other_package: bool = False,
 ) -> dict[str, object]:
-    deps: list[object] = [_dep(name, kind) for name in normal]
-    deps.extend(_dep(name, "dev") for name in dev)
-    deps.extend(_dep(name, "build") for name in build)
-    packages: list[object] = [{"name": "avicull_gui", "source": None, "dependencies": deps}]
+    overrides = dep_overrides or {}
+    normal_names = ["gpui", "avicull"] if normal is None else list(normal)
+    deps: list[object] = []
+    for name in normal_names:
+        if name in overrides:
+            deps.append(overrides[name])
+        elif name == "avicull":
+            deps.append(
+                _dep(
+                    "avicull",
+                    None,
+                    path=str(manifest.parent.parent),
+                    source=None,
+                )
+            )
+        else:
+            deps.append(_dep(name, None))
+    deps.extend(overrides.get(name, _dep(name, "dev")) for name in dev)
+    deps.extend(overrides.get(name, _dep(name, "build")) for name in build)
+    packages: list[object] = [
+        {
+            "name": "avicull_gui",
+            "source": None,
+            "manifest_path": str(manifest),
+            "dependencies": deps,
+        }
+    ]
     if include_other_package:
-        packages.append(
+        packages.insert(
+            0,
             {
                 "name": "avicull",
-                "source": "registry+https://github.com/rust-lang/crates.io-index",
+                "source": None,
+                "manifest_path": str(manifest.parent.parent / "Cargo.toml"),
                 "dependencies": [_dep("rusqlite", "normal")],
-            }
+            },
         )
     return {"packages": packages}
 
@@ -64,15 +111,14 @@ def test_allowed_ui_deps_pass(
 ) -> None:
     from scripts.assert_gui_ui_only import main
 
-    manifest = tmp_path / "Cargo.toml"
-    manifest.write_text("[package]\nname = 'avicull_gui'\n", encoding="utf-8")
+    manifest = _make_manifest(tmp_path)
     recorded: list[list[str]] = []
     _install_fake_metadata(
         monkeypatch,
         _metadata(
+            manifest,
             ["gpui", "avicull", "anyhow", "serde", "serde_json", "image"],
-            dev=["tempfile"],
-            build=["cc"],
+            dev=["tempfile", "gpui"],
             include_other_package=True,
         ),
         recorded,
@@ -95,20 +141,21 @@ def test_allowed_ui_deps_pass(
     ]
 
 
-def test_allowed_ui_deps_with_gpui_platform_passes(
+def test_allowed_ui_deps_with_gpui_platform_and_sparse_source_passes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     from scripts.assert_gui_ui_only import main
 
-    manifest = tmp_path / "Cargo.toml"
-    manifest.write_text("[package]\nname = 'avicull_gui'\n", encoding="utf-8")
+    manifest = _make_manifest(tmp_path)
+    sparse = "sparse+https://index.crates.io/"
     _install_fake_metadata(
         monkeypatch,
         _metadata(
+            manifest,
             ["gpui", "gpui_platform", "avicull", "anyhow", "serde", "serde_json", "image"],
-            kind=None,
+            dep_overrides={"gpui_platform": _dep("gpui_platform", "normal", source=sparse)},
         ),
     )
 
@@ -119,24 +166,248 @@ def test_allowed_ui_deps_with_gpui_platform_passes(
 
 
 @pytest.mark.parametrize("forbidden", ["rusqlite", "walkdir", "rayon", "clap"])
-def test_forbidden_functional_dep_fails(
+@pytest.mark.parametrize("kind", ["normal", "dev", "build"])
+def test_forbidden_functional_dep_fails_in_every_kind(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     forbidden: str,
+    kind: str,
 ) -> None:
     from scripts.assert_gui_ui_only import main
 
-    manifest = tmp_path / "Cargo.toml"
-    manifest.write_text("[package]\nname = 'avicull_gui'\n", encoding="utf-8")
-    _install_fake_metadata(
-        monkeypatch,
-        _metadata(["gpui", "avicull", "anyhow", forbidden]),
-    )
+    manifest = _make_manifest(tmp_path)
+    normal = ["gpui", "avicull"]
+    kwargs: dict[str, object] = {}
+    if kind == "normal":
+        normal.append(forbidden)
+    elif kind == "dev":
+        kwargs["dev"] = [forbidden]
+    else:
+        kwargs["build"] = [forbidden]
+    _install_fake_metadata(monkeypatch, _metadata(manifest, normal, **kwargs))
 
     assert main(["--manifest-path", str(manifest)]) == 1
     captured = capsys.readouterr()
     assert forbidden in captured.err
+    assert "forbidden functional crate" in captured.err
+
+
+def test_unlisted_dev_dependency_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(monkeypatch, _metadata(manifest, dev=["rand"]))
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "rand (dev): dependency not in dev allowlist" in captured.err
+
+
+def test_build_dependency_must_be_allowed_normal_dep(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(monkeypatch, _metadata(manifest, build=["cc"]))
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    capture = capsys.readouterr()
+    assert "cc (build): dependency not in build allowlist" in capture.err
+
+
+def test_path_dependency_aliased_to_allowed_name_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    evil = tmp_path / "evil-gpui"
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={"gpui": _dep("gpui", "normal", path=str(evil), source=None)},
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "gpui (normal): path dependencies are not allowed" in captured.err
+
+
+def test_dev_path_dependency_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            dev=["tempfile"],
+            dep_overrides={
+                "tempfile": _dep(
+                    "tempfile", "dev", path=str(tmp_path / "evil-tempfile"), source=None
+                )
+            },
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "tempfile (dev): path dependencies are not allowed" in captured.err
+
+
+def test_forbidden_dep_renamed_to_allowed_alias_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={
+                "gpui": _dep("rusqlite", "normal", rename="gpui"),
+            },
+        ),
+    )
+    # The overridden entry replaces the allowed `gpui`; no functional crate can
+    # hide behind an allowed alias because cargo metadata reports the real name.
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "rusqlite (normal): forbidden functional crate" in captured.err
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("git+https://github.com/example/gpui?rev=deadbeef", "must come from crates.io registry"),
+        (None, "must come from crates.io registry"),
+    ],
+)
+def test_non_crates_io_source_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: str | None,
+    expected: str,
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={"gpui": _dep("gpui", "normal", source=source)},
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    assert expected in capsys.readouterr().err
+
+
+def test_avicull_path_dependency_must_point_to_repo_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={"avicull": _dep("avicull", "normal", path=str(tmp_path / "evil"))},
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "avicull (normal): must be a path dependency on" in captured.err
+
+
+def test_avicull_registry_dependency_without_path_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={"avicull": _dep("avicull", "normal", path=None, source=None)},
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert "avicull (normal): must be a path dependency on" in captured.err
+
+
+@pytest.mark.parametrize("override", ["[patch.crates-io]", "[replace]"])
+def test_patch_or_replace_override_in_manifest_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    override: str,
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path, f"\n{override}\ngpui = {{ path = '../evil' }}\n")
+    _install_fake_metadata(monkeypatch, _metadata(manifest))
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    captured = capsys.readouterr()
+    assert override in captured.err
+    assert "not allowed" in captured.err
+
+
+def test_unknown_dependency_kind_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts.assert_gui_ui_only import main
+
+    manifest = _make_manifest(tmp_path)
+    _install_fake_metadata(
+        monkeypatch,
+        _metadata(
+            manifest,
+            ["gpui", "avicull"],
+            dep_overrides={"gpui": _dep("gpui", "weird")},
+        ),
+    )
+
+    assert main(["--manifest-path", str(manifest)]) == 1
+    assert "gpui (weird): unknown dependency kind" in capsys.readouterr().err
 
 
 def test_missing_manifest_exits_2(
@@ -159,28 +430,85 @@ def test_missing_manifest_exits_2(
     assert str(missing) in completed.stderr
 
 
-def test_metadata_validation_errors() -> None:
-    from scripts.assert_gui_ui_only import normal_dependency_names
+def test_manifest_selection_works_from_nested_cwd(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import assert_gui_ui_only as module
 
+    manifest = _make_manifest(tmp_path)
+    metadata = _metadata(manifest, ["gpui", "avicull"])
+    # A second source-less package appears first in metadata; selection must
+    # use the requested manifest path rather than grabbing the first package.
+    metadata["packages"].insert(
+        0,
+        {
+            "name": "unrelated",
+            "source": None,
+            "manifest_path": str(tmp_path / "unrelated" / "Cargo.toml"),
+            "dependencies": [_dep("rusqlite", "normal")],
+        },
+    )
+    metadata["packages"].insert(0, "skip-non-dict-package")
+    metadata["packages"].insert(1, {"name": "no_manifest", "source": None})
+    nested = manifest.parent / "nested"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+    _install_fake_metadata(monkeypatch, metadata)
+
+    assert module.main(["--manifest-path", "../Cargo.toml"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_metadata_validation_errors(tmp_path: Path) -> None:
+    from scripts.assert_gui_ui_only import declared_dependencies
+
+    manifest = _make_manifest(tmp_path)
     with pytest.raises(TypeError, match="packages list"):
-        normal_dependency_names({})
+        declared_dependencies({}, manifest)
 
     with pytest.raises(TypeError, match="dependencies list"):
-        normal_dependency_names({"packages": [{"name": "avicull_gui", "source": None}]})
+        declared_dependencies(
+            {
+                "packages": [
+                    {
+                        "name": "avicull_gui",
+                        "source": None,
+                        "manifest_path": str(manifest),
+                    }
+                ]
+            },
+            manifest,
+        )
 
-    with pytest.raises(ValueError, match="root package"):
-        normal_dependency_names({"packages": [{"name": "ext", "source": "registry+foo"}]})
+    with pytest.raises(ValueError, match="no package for manifest"):
+        declared_dependencies(
+            {"packages": [{"name": "ext", "source": None, "manifest_path": "/elsewhere"}]},
+            manifest,
+        )
 
-    non_dict_pkg = {
+
+def test_non_dict_deps_and_malformed_names_are_skipped(tmp_path: Path) -> None:
+    from scripts.assert_gui_ui_only import declared_dependencies
+
+    manifest = _make_manifest(tmp_path)
+    metadata = {
         "packages": [
             {
                 "name": "avicull_gui",
                 "source": None,
-                "dependencies": ["skip", _dep("gpui", "normal")],
+                "manifest_path": str(manifest),
+                "dependencies": [
+                    "skip",
+                    {"name": 123},
+                    _dep("gpui", "normal"),
+                ],
             }
         ]
     }
-    assert normal_dependency_names(non_dict_pkg) == frozenset({"gpui"})
+    deps = declared_dependencies(metadata, manifest)
+    assert [(dep.name, dep.kind) for dep in deps] == [("gpui", "normal")]
 
 
 def test_default_manifest_path_used(
@@ -189,6 +517,8 @@ def test_default_manifest_path_used(
     from scripts.assert_gui_ui_only import DEFAULT_MANIFEST_PATH, main
 
     recorded: list[list[str]] = []
-    _install_fake_metadata(monkeypatch, _metadata(["gpui", "avicull"]), recorded)
+    metadata = _metadata(DEFAULT_MANIFEST_PATH, ["gpui", "avicull"])
+    _install_fake_metadata(monkeypatch, metadata, recorded)
+    assert DEFAULT_MANIFEST_PATH.is_file()
     assert main([]) == 0
     assert recorded[0][-1] == str(DEFAULT_MANIFEST_PATH)

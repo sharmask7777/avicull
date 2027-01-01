@@ -1,4 +1,5 @@
-//! Descriptor-driven CLI action sheets for all 14 active non-help `avicull` commands.
+//! Descriptor-driven CLI action sheets for all 14 active non-help `avicull` commands
+//! (the 15th active command, `help`, routes to the Help Guide).
 //!
 //! Every form, default value, help string, safety badge, and shell-quoted CLI preview is derived
 //! directly from [`avicull::cli_descriptors`]. Zero CLI flag schemas are duplicated here, and

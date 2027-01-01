@@ -202,25 +202,25 @@ When submitting a pull request:
 ### `avicull_gui` Desktop App Workspace
 The pure-UI GPUI desktop shell lives in its own standalone Cargo workspace (`avicull_gui/`). See [`avicull_gui/README.md`](avicull_gui/README.md) for architecture boundaries and shortcuts.
 ```bash
-# Enforce pure-UI normal dependency boundary
+# Enforce pure-UI dependency boundary across all dependency kinds/provenance
 python3 scripts/assert_gui_ui_only.py
 
-# Format, Clippy (enforces avicull_gui/clippy.toml), and #[gpui::test] suite
-(cd avicull_gui && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test)
+# Format, Clippy (enforces avicull_gui/clippy.toml + crate lint floor), and #[gpui::test] suite
+(cd avicull_gui && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked)
 
-# Build and package target/Avicull.app
+# Build and package target/Avicull.app (Info.plist lint + codesign verify; optional notarization)
 ./scripts/bundle_gui_app.sh
 ```
 
 ### Continuous Integration Sanity Checks
-Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-15`), running formatting, Clippy, the stage 3a compiler-grade lints (`lint-and-format` job, `AVICULL_REQUIRE_LINTS=1`), Rust tests (`cargo test --locked`), Python/gazetteer checks, `cargo build --release --locked`, and the `avicull-gui` job (`scripts/assert_gui_ui_only.py`, `avicull_gui` fmt/clippy/tests, and deterministic fixture HTML parity).
+Every PR targeting `main` is gated by [`.github/workflows/pr_checks.yml`](.github/workflows/pr_checks.yml) on macOS Apple Silicon (`macos-15`) jobs: `lint-and-format` (`cargo fmt --check`, `cargo check --all-targets`, `cargo clippy --all-targets --all-features -- -D warnings`, stage 3a compiler-grade lints with `AVICULL_REQUIRE_LINTS=1`, `cargo deny check`, and rustdoc), `test-rust` (`cargo llvm-cov nextest --ignore-filename-regex 'src/main\.rs' --fail-under-lines 84.1 --fail-under-regions 78.6 --fail-under-functions 79.8 --lib --test test_suite --test test_mock_directory_structure_e2e --test-threads=2`), `python-and-gazetteer` (`./scripts/verify_python.sh`), `playwright-e2e` (Playwright suite + fixture archive parity), `build-sanity` (`cargo build --release --locked`), and `avicull-gui` (`scripts/assert_gui_ui_only.py`, `avicull_gui` fmt/clippy `--locked`/tests `--locked`, debug bundle plist/codesign smoke, and deterministic fixture plus GUI-edited HTML parity).
 
 ### Automated Releases on Merge to `main` (Recommended)
-[`.github/workflows/release_on_merge.yml`](.github/workflows/release_on_merge.yml) automatically extracts `version` from `Cargo.toml`, auto-increments the patch version if tag `v${VERSION}` exists, builds on `macos-14`, packages `avicull-v${VERSION}-aarch64-apple-darwin.tar.gz` with its `.sha256`, and publishes a GitHub Release.
+[`.github/workflows/release_on_merge.yml`](.github/workflows/release_on_merge.yml) automatically extracts `version` from `Cargo.toml`, auto-increments the patch version if tag `v${VERSION}` exists, refreshes `Cargo.lock` and `avicull_gui/Cargo.lock` (via `cargo update --manifest-path avicull_gui/Cargo.toml -p avicull`), builds on `macos-15`, packages `avicull-v${VERSION}-aarch64-apple-darwin.tar.gz` with its `.sha256`, and publishes a GitHub Release.
 
 ### Manual Release Process
 1. Run `./.githooks/pre-push`.
-2. Bump `version` in `Cargo.toml` and run `cargo build --release`.
+2. Bump `version` in `Cargo.toml`, run `cargo update --manifest-path avicull_gui/Cargo.toml -p avicull`, and run `cargo build --release --locked`.
 3. Package and tag:
    ```bash
    VERSION="X.Y.Z"

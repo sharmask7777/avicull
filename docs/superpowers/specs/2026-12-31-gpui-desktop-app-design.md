@@ -3,7 +3,7 @@
 **Date:** 2026-12-31  
 **Status:** Approved  
 **Target Platform:** macOS Apple Silicon (same primary target as `avicull` CLI)  
-**Tracked Follow-Up Issues:** [#115](https://github.com/sharmask7777/avicull/issues/115) (`mount`/`unmount` WebDAV backend), [#116](https://github.com/shaleensharma/avicull/issues/116) (`Avicull.app` vs. CLI self-update strategy)
+**Tracked Follow-Up Issues:** [#115](https://github.com/sharmask7777/avicull/issues/115) (`mount`/`unmount` WebDAV backend), [#116](https://github.com/sharmask7777/avicull/issues/116) (`Avicull.app` vs. CLI self-update strategy)
 
 ## 1. Intent & Why
 
@@ -16,7 +16,7 @@ This project adds a native macOS desktop application built with **GPUI** that:
 ## 2. Goals, Non-Goals & Anti-Goals
 
 ### Goals
-- **Complete active CLI parity (14 in-process subcommands):** `scan`, `organize`, `organize-all`, `render-catalog`, `compact-previews`, `reclassify`, `relink`, `clean`, `report`, `models`, `update` (check-only in v1), `correct`, `location`, `help`, and `create-mock-dataset`.
+- **Complete active CLI parity (15 active subcommands: 14 action sheets plus the Help Guide for `help`):** `scan`, `organize`, `organize-all`, `render-catalog`, `compact-previews`, `reclassify`, `relink`, `clean`, `report`, `models`, `update` (check-only in v1), `correct`, `location`, `help`, and `create-mock-dataset`.
 - **Zero-memorization UX:** Every action card, mode selector, and flag carries a concise plain-English explanation; every action sheet shows a read-only equivalent CLI command preview for transparency and learning.
 - **Native catalog alongside `catalog.html`:** Reads `manifest.sqlite` and on-disk previews directly while keeping `catalog.html` working and synchronized.
 - **Instant implicit writes:** Confirming a species correction, validation, or location change writes straight to SQLite and performs the active mode's disk operation (`in-place` = DB only; `in-place-rename` = transactional rename; `hierarchy` = hard-link relocation) immediately.
@@ -26,8 +26,8 @@ This project adds a native macOS desktop application built with **GPUI** that:
 - **Shared business logic invariant (CLI & GUI use one core):** Every functional operation — including parent rollup write-through (`correct`, `validate`, `location`), `preview_reclassify`, `scan`, `organize`, `organize-all`, `render-catalog`, `relink`, `clean`, `report`, `compact-previews`, `models`, `update` check, `hydrate_dataless_files`, taxonomy search, undo snapshot reversal, and preview resolution — lives exclusively in the `avicull` library crate. Both `avicull` CLI (`src/cli_runtime.rs`) and `avicull_gui` call the exact same functions, so fixing parent rollup write-through fixes CLI flows too.
 - **Pure-UI shell invariant (`avicull_gui/`):** `avicull_gui/` implements **strictly UI-specific logic only** (GPUI views, layout, theme tokens, keyboard/mouse handling, scroll virtualization, decoded GPU texture/LRU cache, window/sidebar preferences persistence, and invoking `avicull::*`). Zero functional/domain logic, zero SQL, and zero archive filesystem mutation live in `avicull_gui/`.
 - **Static enforcement in CI:** Enforce the pure-UI boundary automatically via:
-  1. A **GUI dependency firewall** (`scripts/assert_gui_ui_only.py`, mirroring `scripts/assert_crate_module_edges.py`) forbidding `avicull_gui/Cargo.toml` from depending on functional crates (`rusqlite`, `walkdir`, `blake3`, `nom-exif`, `kamadak-exif`, `rayon`, `opendal`, `dav-server`, `webp`, `toml`, etc.).
-  2. **`avicull_gui/clippy.toml` `disallowed-methods` / `disallowed-types`** denying direct archive filesystem mutations (`std::fs::rename`, `std::fs::hard_link`, `std::fs::remove_file`, `std::fs::remove_dir`, `std::fs::remove_dir_all`, `std::fs::copy`), SQLite access, and arbitrary `std::process::Command::new` calls (with Finder/browser reveal delegated via a single tiny OS-open helper or `avicull` utility).
+  1. A **GUI dependency firewall** (`scripts/assert_gui_ui_only.py`, mirroring `scripts/assert_crate_module_edges.py`) forbidding `avicull_gui/Cargo.toml` from depending on functional crates (`rusqlite`, `walkdir`, `blake3`, `nom-exif`, `kamadak-exif`, `rayon`, `opendal`, `dav-server`, `webp`, `toml`, `clap`, `tokio`, etc.) in every dependency kind (normal, dev, build), while rejecting path/git sources except the repository-root `avicull` path dependency and `[patch]`/`[replace]` overrides.
+  2. **`avicull_gui/clippy.toml` `disallowed-methods` / `disallowed-types`** denying direct archive filesystem mutations (`std::fs::rename`, `std::fs::hard_link`, `std::fs::remove_file`, `std::fs::remove_dir`, `std::fs::remove_dir_all`, `std::fs::copy`, `std::fs::write`, `std::fs::create_dir`, `std::fs::create_dir_all`, `std::fs::set_permissions`, `std::fs::OpenOptions::open`, `std::fs::File::create`, `std::os::unix::fs::symlink`, `std::os::unix::fs::hard_link`), SQLite access, and arbitrary `std::process::Command::new` calls (with Finder/browser reveal delegated via a single tiny OS-open helper or `avicull` utility), plus crate-level `unsafe_code`, `unwrap_used`, `expect_used`, `panic`, and `todo` denials for production code.
   3. **Single-source-of-truth command registry test:** A compile/unit check tying every active `avicull::cli::Commands` variant and `clap::CommandFactory` flag metadata directly to the GUI's command descriptors so CLI flags and UI forms can never silently drift.
 - **Shift-left automated UI & integration tests in CI + final multimodal UAT:** Exercise UI interactions, state transitions, write-through consistency, and visual rendering continuously in CI, ending development with a comprehensive multimodal UAT across every interaction and UX state.
 
@@ -35,7 +35,7 @@ This project adds a native macOS desktop application built with **GPUI** that:
 - Removing, replacing, or breaking the `avicull` CLI binary.
 - Replacing `catalog.html` (the portable zero-dependency HTML view stays supported and synchronized).
 - Completing the stubbed WebDAV `mount`/`unmount` server backend in v1 (deferred to [#115](https://github.com/sharmask7777/avicull/issues/115)).
-- Replacing the running GUI binary via `perform_self_update(false)` (check-only in v1; tracked in [#116](https://github.com/shaleensharma/avicull/issues/116)).
+- Replacing the running GUI binary via `perform_self_update(false)` (check-only in v1; tracked in [#116](https://github.com/sharmask7777/avicull/issues/116)).
 - Cross-platform Linux/Windows GUI support in v1 (macOS Apple Silicon first; keep shared view models platform-neutral where clean).
 - Editing image pixels, RAW development, or adding non-CLI DAM features (ratings, albums, face tagging, cloud sync accounts).
 - Rewriting Python ML inference (YOLO11/BioCLIP) in Rust — continue using the existing `avicull` engine runner.
@@ -57,7 +57,7 @@ This project adds a native macOS desktop application built with **GPUI** that:
 - **`mount` / `unmount` deferred:** Do not build out the stubbed WebDAV server in v1; tracked in [#115](https://github.com/sharmask7777/avicull/issues/115).
 - **Shared-core & pure-UI invariant:** All functional/business logic (including parent rollup write-through for **both** CLI and GUI) lives in `avicull`. `avicull_gui/` holds strictly UI-specific logic only, statically enforced in CI (dependency firewall + `clippy` disallowed methods + CLI descriptor exhaustiveness check).
 - **Parent rollup write-through:** Edits inside an `organize-all` parent archive write through to the owning child manifest + child files + parent manifest, maintaining consistency and human overrides — fixing both CLI and GUI flows.
-- **`update` check-only in v1:** Never self-replace the GUI binary with the CLI tarball; tracked in [#116](https://github.com/shaleensharma/avicull/issues/116).
+- **`update` check-only in v1:** Never self-replace the GUI binary with the CLI tarball; tracked in [#116](https://github.com/sharmask7777/avicull/issues/116).
 - **Shift-left UI/integration tests in CI:** Move UI and integration verification into automated CI checks as early as possible.
 - **Detailed multimodal UAT at end of development:** Visually and interactively verify every interaction and every UX state before completion.
 - **Anti-goals above:** Low bugs, low memory, high polish, fast image loading, minimal indirection.
@@ -146,8 +146,8 @@ Only pure UI lives in **`avicull_gui/`**:
 4. **`texture_cache`:** GPUI decoded GPU texture/image LRU cache (default 256 MB grid + small loupe cap) with background worker dispatch and viewport-generation cancellation; asks `avicull` for preview bytes only.
 
 ### Static Enforcement of the Pure-UI Boundary
-1. **`scripts/assert_gui_ui_only.py` (CI gate, mirroring `scripts/assert_crate_module_edges.py`):** Pins `avicull_gui/Cargo.toml` dependencies to an explicit UI/runtime allowlist (`gpui`, `avicull`, `serde`, `serde_json`, `anyhow`, `image` only if needed for RGBA decode of bytes from `avicull`, etc.) and fails CI immediately if any functional crate (`rusqlite`, `walkdir`, `blake3`, `nom-exif`, `kamadak-exif`, `rayon`, `opendal`, `dav-server`, `webp`, `toml`, `clap`, etc.) is added.
-2. **`avicull_gui/clippy.toml` (`disallowed-methods` / `disallowed-types`):** Denies `std::fs::rename`, `std::fs::hard_link`, `std::fs::remove_file`, `std::fs::remove_dir`, `std::fs::remove_dir_all`, `std::fs::copy`, `std::fs::write` outside the single prefs helper, and `std::process::Command::new` outside the single macOS `open`/`open -R` helper — enforced with `cargo clippy --all-targets -- -D warnings` in CI.
+1. **`scripts/assert_gui_ui_only.py` (CI gate, mirroring `scripts/assert_crate_module_edges.py`):** Pins `avicull_gui/Cargo.toml` dependencies to an explicit UI/runtime allowlist (`gpui`, `avicull`, `serde`, `serde_json`, `anyhow`, `image` only if needed for RGBA decode of bytes from `avicull`, etc.) across normal and build dependencies, allows `tempfile` as a dev-only utility, requires the `avicull` dependency to be a path dependency on the repository root crate, requires every other dependency (normal, build, or dev) to come from crates.io, and fails CI immediately if any functional crate (`rusqlite`, `walkdir`, `blake3`, `nom-exif`, `kamadak-exif`, `rayon`, `opendal`, `dav-server`, `webp`, `toml`, `clap`, etc.) is added in any dependency kind or hidden behind a `[patch]`/`[replace]` override.
+2. **`avicull_gui/clippy.toml` (`disallowed-methods` / `disallowed-types`):** Denies `std::fs::rename`, `std::fs::hard_link`, `std::fs::remove_file`, `std::fs::remove_dir`, `std::fs::remove_dir_all`, `std::fs::copy`, `std::fs::write`, `std::fs::create_dir`, `std::fs::create_dir_all`, `std::fs::set_permissions`, `std::fs::OpenOptions::open`, `std::fs::File::create`, `std::os::unix::fs::symlink`, `std::os::unix::fs::hard_link` (with narrow function-level exceptions for the prefs helper), and `std::process::Command::new` outside the single macOS `open`/`open -R` helper — enforced with `cargo clippy --locked --all-targets -- -D warnings` in CI.
 3. **Zero-duplication command contract:** Tests assert every active `avicull::cli::Commands` variant and its `clap` flags match `avicull`'s exported command descriptors 1:1, and `avicull_gui` renders strictly from those descriptors without hardcoding duplicate flag schemas.
 
 ## 6. Workspace Layout & UI Flows (Hybrid A + C)
@@ -246,7 +246,7 @@ Most UI and integration verification runs **automatically in CI** before manual 
    - Non-interactive `correct` & deferred HTML refresh tests, shared catalog service/filter/sort/burst tests, taxonomy search tests, preview byte resolver (`SF_DATALESS` never opened) tests, `hydrate_dataless_files`, `run_id` listing, `reclassify --db` resolution, and command descriptor exhaustiveness + `Cli::try_parse_from` round-trips.
    - `avicull_lints` + `lib.public-api.txt` baseline + `assert_crate_module_edges.py`.
 2. **Shift-left `avicull_gui` static guardrails + headless GPUI tests (new CI job):**
-   - **Pure-UI static enforcement:** Run `uv run python scripts/assert_gui_ui_only.py` (dependency firewall forbidding functional crates) and `cargo clippy --all-targets -- -D warnings` (enforcing `avicull_gui/clippy.toml` `disallowed-methods` / `disallowed-types`).
+   - **Pure-UI static enforcement:** Run `python3 scripts/assert_gui_ui_only.py` (dependency firewall forbidding functional crates) and `cargo clippy --locked --all-targets -- -D warnings` (enforcing `avicull_gui/clippy.toml` `disallowed-methods` / `disallowed-types`).
    - **GPUI headless UI tests (`#[gpui::test]` / `TestAppContext`):** Exercise real view entities & event dispatch on temporary fixture archives — no display server required:
      - Archive open, empty state, corrupt/missing manifest error state.
      - Search, status pills, category pills, sort order, multi-select (`Shift`/`⌘`), and `⌘K` palette filtering.
@@ -256,7 +256,7 @@ Most UI and integration verification runs **automatically in CI** before manual 
      - Action sheet form state rendered from `avicull` command descriptors, validation errors, `Reset Defaults`, live progress bar updates, and cooperative cancellation.
      - Debounced `catalog.html` sync verifying edits appear in rendered HTML parity check (`validate_archive_parity.py`).
      - `texture_cache` tests: LRU byte-budget eviction and scroll-generation cancellation.
-3. **CI gating:** Add a dedicated `avicull-gui` CI workflow/stage running `assert_gui_ui_only.py`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` (including `#[gpui::test]` suite), and headless fixture parity checks (macOS Apple Silicon runner for Metal/GPUI compile & tests, keeping the core CLI CI fast and isolated).
+3. **CI gating:** Add a dedicated `avicull-gui` CI workflow/stage running `assert_gui_ui_only.py`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (including `#[gpui::test]` suite), a debug app-bundle/plist/codesign smoke check, and headless fixture parity checks including a GUI-edited archive validated by `scripts/validate_archive_parity.py` (macOS Apple Silicon runner for Metal/GPUI compile & tests, keeping the core CLI CI fast and isolated).
 
 ## 10. Final Multimodal UAT Plan (End of Development)
 

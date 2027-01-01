@@ -1,3 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 

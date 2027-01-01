@@ -1,3 +1,11 @@
+#![allow(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::todo
+)]
+
 use std::path::{Path, PathBuf};
 
 use avicull::db::{ChildSyncRecord, ManifestDb};

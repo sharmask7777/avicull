@@ -8,6 +8,14 @@ disallowed-methods = [
     { path = "std::fs::remove_dir", reason = "Archive mutations must go through avicull core" },
     { path = "std::fs::remove_dir_all", reason = "Archive mutations must go through avicull core" },
     { path = "std::fs::copy", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::write", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::create_dir", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::create_dir_all", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::set_permissions", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::OpenOptions::open", reason = "Archive mutations must go through avicull core" },
+    { path = "std::fs::File::create", reason = "Archive mutations must go through avicull core" },
+    { path = "std::os::unix::fs::symlink", reason = "Archive mutations must go through avicull core" },
+    { path = "std::os::unix::fs::hard_link", allow-invalid = true, reason = "Archive mutations must go through avicull core (std::fs::hard_link covers the reachable API)" },
     { path = "std::process::Command::new", reason = "Subprocess execution must go through avicull core" },
 ]
 
