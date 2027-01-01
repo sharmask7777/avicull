@@ -3,6 +3,7 @@ set -euo pipefail
 # Package the pure-UI GPUI desktop shell as a macOS app bundle at target/Avicull.app.
 # Usage: ./scripts/bundle_gui_app.sh [--icon /path/to/AppIcon.icns] [--output /path/to/Avicull.app] [--debug] [--target <triple>]
 # Env: AVICULL_CODESIGN_IDENTITY (default: "-" ad-hoc), AVICULL_NOTARIZATION_PROFILE (optional notarytool keychain profile)
+# Target: explicit --target <triple> or CARGO_BUILD_TARGET (build.target in .cargo/config.toml is not read)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 GUI_DIR="${ROOT_DIR}/avicull_gui"
@@ -44,7 +45,7 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     -h|--help)
-      sed -n '3,5p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '3,6p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)

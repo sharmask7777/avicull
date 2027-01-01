@@ -6,7 +6,7 @@
     clippy::todo
 )]
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use avicull::db::ManifestDb;
@@ -150,17 +150,77 @@ fn seed_parity_archive(root: &Path) {
     db.complete_run("gui-parity-run").expect("complete run");
 }
 
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn canonicalize_with_missing_tail(path: &Path) -> PathBuf {
+    let mut missing = Vec::new();
+    let mut cursor = path.to_path_buf();
+    loop {
+        if let Ok(canonical) = std::fs::canonicalize(&cursor) {
+            let mut resolved = canonical;
+            for part in missing.iter().rev() {
+                resolved.push(part);
+            }
+            return resolved;
+        }
+        match cursor.file_name() {
+            Some(name) => {
+                missing.push(name.to_os_string());
+                cursor.pop();
+            }
+            None => return path.to_path_buf(),
+        }
+    }
+}
+
+fn resolve_parity_output(
+    requested: &Path,
+    repo_root: &Path,
+    temp_root: &Path,
+) -> Result<PathBuf, String> {
+    let absolute = if requested.is_absolute() {
+        requested.to_path_buf()
+    } else {
+        repo_root.join(requested)
+    };
+    let resolved = canonicalize_with_missing_tail(&normalize_lexically(&absolute));
+    let allowed_target = canonicalize_with_missing_tail(&repo_root.join("target"));
+    let allowed_temp = canonicalize_with_missing_tail(temp_root);
+    let in_target = resolved != allowed_target && resolved.starts_with(&allowed_target);
+    let in_temp = resolved != allowed_temp && resolved.starts_with(&allowed_temp);
+    if in_target || in_temp {
+        Ok(resolved)
+    } else {
+        Err(format!(
+            "refusing AVICULL_GUI_PARITY_OUTPUT={} because resolved path {} is not inside {} or {}",
+            requested.display(),
+            resolved.display(),
+            allowed_target.display(),
+            allowed_temp.display()
+        ))
+    }
+}
+
 fn parity_output_root() -> (PathBuf, Option<tempfile::TempDir>) {
     if let Some(raw) = std::env::var_os("AVICULL_GUI_PARITY_OUTPUT") {
+        let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root");
         let requested = PathBuf::from(raw);
-        let root = if requested.is_absolute() {
-            requested
-        } else {
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .parent()
-                .expect("repo root")
-                .join(requested)
-        };
+        let root = resolve_parity_output(&requested, repo_root, &std::env::temp_dir())
+            .expect("AVICULL_GUI_PARITY_OUTPUT must stay inside target/ or a temp directory");
         if root.exists() {
             std::fs::remove_dir_all(&root).expect("clean parity output");
         }
@@ -194,6 +254,35 @@ fn wait_until<F>(
         .read_with(vcx, |app, _cx| predicate(app))
         .expect("read app");
     assert!(done, "timed out waiting for async condition");
+}
+
+#[test]
+fn test_parity_output_guard_allows_only_target_or_temp_descendants() {
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    let temp = tempfile::tempdir().expect("tempdir");
+
+    let repo_output = resolve_parity_output(
+        Path::new("target/e2e-fixtures/gui_parity_archive"),
+        repo_root,
+        temp.path(),
+    )
+    .expect("repo target descendant should be allowed");
+    assert!(repo_output.ends_with("target/e2e-fixtures/gui_parity_archive"));
+
+    let temp_output = resolve_parity_output(&temp.path().join("probe"), repo_root, temp.path())
+        .expect("temp descendant should be allowed");
+    assert!(temp_output.ends_with("probe"));
+
+    assert!(
+        resolve_parity_output(Path::new("/etc/avicull-guard"), repo_root, temp.path()).is_err()
+    );
+    assert!(resolve_parity_output(Path::new("target"), repo_root, temp.path()).is_err());
+    assert!(resolve_parity_output(temp.path(), repo_root, temp.path()).is_err());
+    assert!(
+        resolve_parity_output(Path::new("target/../outside-repo"), repo_root, temp.path()).is_err()
+    );
 }
 
 #[gpui::test]

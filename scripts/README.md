@@ -33,7 +33,7 @@ python3 scripts/assert_gui_ui_only.py [--manifest-path avicull_gui/Cargo.toml]
 ```
 
 ### `bundle_gui_app.sh`
-Builds `avicull_gui` with `--locked` and packages it as a macOS `.app` bundle (defaulting to `target/Avicull.app` with `CFBundleIdentifier` `com.avicull.desktop`, version read from root `Cargo.toml`, and optional `AppIcon.icns`). Resolves the built binary from `cargo metadata` `target_directory` (honoring `CARGO_TARGET_DIR` and `--target`/`CARGO_BUILD_TARGET`), validates the generated `Info.plist` with `plutil -lint`, ad-hoc signs with `codesign --force --deep --sign -` and verifies `codesign --verify --deep --strict --verbose=2`. Set `AVICULL_CODESIGN_IDENTITY` for Developer ID signing (adds hardened runtime/timestamp) and `AVICULL_NOTARIZATION_PROFILE` to submit with `xcrun notarytool ... --wait` and `xcrun stapler staple`.
+Builds `avicull_gui` with `--locked` and packages it as a macOS `.app` bundle (defaulting to `target/Avicull.app` with `CFBundleIdentifier` `com.avicull.desktop`, version read from root `Cargo.toml`, and optional `AppIcon.icns`). Resolves the built binary from `cargo metadata` `target_directory` (honoring `CARGO_TARGET_DIR` and explicit `--target`/`CARGO_BUILD_TARGET`; `build.target` in `.cargo/config.toml` is not read), validates the generated `Info.plist` with `plutil -lint`, ad-hoc signs with `codesign --force --deep --sign -` and verifies `codesign --verify --deep --strict --verbose=2`. Set `AVICULL_CODESIGN_IDENTITY` for Developer ID signing (adds hardened runtime/timestamp) and `AVICULL_NOTARIZATION_PROFILE` to submit with `xcrun notarytool ... --wait` and `xcrun stapler staple`.
 ```bash
 ./scripts/bundle_gui_app.sh [--icon /path/to/AppIcon.icns] [--output /path/to/Avicull.app] [--debug] [--target <triple>]
 ```

@@ -371,7 +371,10 @@ def test_avicull_registry_dependency_without_path_fails(
     assert "avicull (normal): must be a path dependency on" in captured.err
 
 
-@pytest.mark.parametrize("override", ["[patch.crates-io]", "[replace]"])
+@pytest.mark.parametrize(
+    "override",
+    ["[patch.crates-io]", "[replace]", "[ patch.crates-io ]", "[ replace ]"],
+)
 def test_patch_or_replace_override_in_manifest_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

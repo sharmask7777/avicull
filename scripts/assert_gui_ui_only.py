@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -74,6 +75,11 @@ CRATES_IO_SOURCES: frozenset[str] = frozenset(
 )
 
 KNOWN_DEPENDENCY_KINDS: frozenset[str] = frozenset({"normal", "dev", "build"})
+
+# Matches TOML table headers with optional internal whitespace: ``[patch]``,
+# ``[ patch.crates-io ]``, ``[replace]``, etc. Python 3.10 is supported by this
+# repository, so stdlib ``tomllib`` (3.11+) is unavailable.
+MANIFEST_OVERRIDE_RE = re.compile(r"^\[\s*(?:patch|replace)\b")
 
 DEFAULT_MANIFEST_PATH: Path = Path(__file__).resolve().parent.parent / "avicull_gui" / "Cargo.toml"
 
@@ -179,8 +185,8 @@ def manifest_override_violations(manifest_path: Path) -> list[str]:
     """Return violations for ``[patch]``/``[replace]`` dependency overrides."""
     violations: list[str] = []
     for raw_line in manifest_path.read_text(encoding="utf-8").splitlines():
-        line = raw_line.split("#", 1)[0].strip()
-        if line.startswith(("[patch", "[replace")):
+        line = raw_line.strip()
+        if MANIFEST_OVERRIDE_RE.match(line):
             violations.append(
                 f"{manifest_path}: manifest override {line} is not allowed "
                 "(crates.io replacements must not point at path/git sources)"
