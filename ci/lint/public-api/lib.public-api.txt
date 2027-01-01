@@ -2405,6 +2405,8 @@ pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_confidence: f32
 pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
 pub avicull::organizer::reclassify::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
 pub avicull::organizer::reclassify::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::matches_live(&self, &avicull::BundleDecision) -> bool
 impl core::clone::Clone for avicull::ReclassifyDiffRow
 pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
 impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
@@ -2677,6 +2679,8 @@ pub avicull::organizer::ReclassifyDiffRow::proposed_confidence: f32
 pub avicull::organizer::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
 pub avicull::organizer::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
 pub avicull::organizer::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::matches_live(&self, &avicull::BundleDecision) -> bool
 impl core::clone::Clone for avicull::ReclassifyDiffRow
 pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
 impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
@@ -2945,6 +2949,8 @@ pub avicull::reclassify::ReclassifyDiffRow::proposed_confidence: f32
 pub avicull::reclassify::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
 pub avicull::reclassify::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
 pub avicull::reclassify::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::matches_live(&self, &avicull::BundleDecision) -> bool
 impl core::clone::Clone for avicull::ReclassifyDiffRow
 pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
 impl core::cmp::PartialEq for avicull::ReclassifyDiffRow
@@ -5660,6 +5666,8 @@ pub avicull::ReclassifyDiffRow::proposed_confidence: f32
 pub avicull::ReclassifyDiffRow::proposed_species_slug: alloc::string::String
 pub avicull::ReclassifyDiffRow::proposed_tier: avicull::RoutingTier
 pub avicull::ReclassifyDiffRow::relative_path: core::option::Option<alloc::string::String>
+impl avicull::ReclassifyDiffRow
+pub fn avicull::ReclassifyDiffRow::matches_live(&self, &avicull::BundleDecision) -> bool
 impl core::clone::Clone for avicull::ReclassifyDiffRow
 pub fn avicull::ReclassifyDiffRow::clone(&self) -> Self
 impl core::cmp::PartialEq for avicull::ReclassifyDiffRow

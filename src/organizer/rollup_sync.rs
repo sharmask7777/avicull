@@ -171,7 +171,8 @@ pub struct UndoRevertFailure {
 /// the entries that actually changed on disk or in SQLite.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UndoRevertReport {
-    /// Deduplicated catalog roots touched by entries that actually changed state.
+    /// Deduplicated catalog roots whose disk or SQLite state was mutated, including manifests
+    /// partially mutated by an entry that later failed.
     pub dirty_roots: Vec<PathBuf>,
     /// Zero-based indices of entries that reverted successfully (ascending order).
     pub reverted_indices: Vec<usize>,
@@ -541,14 +542,22 @@ fn revert_failed_parent_sync_entry(entry: &BundleUndoEntry) -> Result<()> {
 
                 match child_mode {
                     OrganizationMode::InPlaceRename => {
-                        if let Err(err) = revert_inplace_rename_entry(&child_db, entry) {
+                        if let Err(err) =
+                            revert_inplace_rename_entry(&child_db, entry, &mut Vec::new(), None)
+                        {
                             errors.push(format!(
                                 "child disk revert (in-place rename) failed: {err:#}"
                             ));
                         }
                     }
                     OrganizationMode::HierarchicalHardlinkHierarchy => {
-                        if let Err(err) = revert_hierarchy_entry(&child_db, entry, &child_root) {
+                        if let Err(err) = revert_hierarchy_entry(
+                            &child_db,
+                            entry,
+                            &child_root,
+                            &mut Vec::new(),
+                            None,
+                        ) {
                             errors.push(format!("child disk revert (hierarchy) failed: {err:#}"));
                         }
                     }
@@ -590,9 +599,13 @@ fn revert_failed_parent_sync_entry(entry: &BundleUndoEntry) -> Result<()> {
                     .unwrap_or_else(|| resolve_operating_root(parent_path));
 
                 if parent_mode == OrganizationMode::HierarchicalHardlinkHierarchy {
-                    if let Err(err) =
-                        revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry)
-                    {
+                    if let Err(err) = revert_parent_mirrored_hardlinks(
+                        &parent_db,
+                        &parent_root,
+                        entry,
+                        &mut Vec::new(),
+                        None,
+                    ) {
                         errors.push(format!("parent hardlink revert failed: {err:#}"));
                     }
                 }
@@ -1685,7 +1698,18 @@ fn verify_and_prepare_move(current: &Path, expected_inode: u64, restore_to: &Pat
     Ok(())
 }
 
-fn revert_inplace_rename_entry(db: &ManifestDb, entry: &BundleUndoEntry) -> Result<()> {
+fn mark_dirty_root(dirty_roots: &mut Vec<PathBuf>, root: Option<&Path>) {
+    if let Some(root) = root {
+        push_unique_root(dirty_roots, root.to_path_buf());
+    }
+}
+
+fn revert_inplace_rename_entry(
+    db: &ManifestDb,
+    entry: &BundleUndoEntry,
+    dirty_roots: &mut Vec<PathBuf>,
+    dirty_root: Option<&Path>,
+) -> Result<()> {
     if entry.new_primary_path == entry.previous_primary_path {
         return Ok(());
     }
@@ -1743,6 +1767,7 @@ fn revert_inplace_rename_entry(db: &ManifestDb, entry: &BundleUndoEntry) -> Resu
             entry.previous_primary_path.display()
         )
     })?;
+    mark_dirty_root(dirty_roots, dirty_root);
 
     for (op_id, cur, restore, _) in batch_ops {
         if cur != entry.new_primary_path && cur != restore && fs::symlink_metadata(&cur).is_ok() {
@@ -1756,6 +1781,7 @@ fn revert_inplace_rename_entry(db: &ManifestDb, entry: &BundleUndoEntry) -> Resu
                     restore.display()
                 )
             })?;
+            mark_dirty_root(dirty_roots, dirty_root);
         }
         db.update_operation_status(op_id, "reverted")?;
     }
@@ -1767,6 +1793,8 @@ fn revert_hierarchy_entry(
     db: &ManifestDb,
     entry: &BundleUndoEntry,
     operating_root: &Path,
+    dirty_roots: &mut Vec<PathBuf>,
+    dirty_root: Option<&Path>,
 ) -> Result<()> {
     if entry.new_primary_path == entry.previous_primary_path {
         return Ok(());
@@ -1820,6 +1848,7 @@ fn revert_hierarchy_entry(
             entry.previous_primary_path.display()
         )
     })?;
+    mark_dirty_root(dirty_roots, dirty_root);
 
     for (op_id, cur, restore, _) in to_move {
         if cur != entry.new_primary_path && cur != restore && fs::symlink_metadata(&cur).is_ok() {
@@ -1830,6 +1859,7 @@ fn revert_hierarchy_entry(
                     restore.display()
                 )
             })?;
+            mark_dirty_root(dirty_roots, dirty_root);
         }
         db.update_operation_dest(op_id, &restore)?;
     }
@@ -1847,6 +1877,8 @@ fn revert_parent_mirrored_hardlinks(
     parent_db: &ManifestDb,
     parent_root: &Path,
     entry: &BundleUndoEntry,
+    dirty_roots: &mut Vec<PathBuf>,
+    dirty_root: Option<&Path>,
 ) -> Result<()> {
     let can_root = fs::canonicalize(parent_root).ok();
     let eff_root = can_root.as_deref().unwrap_or(parent_root);
@@ -1891,6 +1923,7 @@ fn revert_parent_mirrored_hardlinks(
             prune.insert(p.to_path_buf());
         }
         fs::rename(&cur, &restore)?;
+        mark_dirty_root(dirty_roots, dirty_root);
         parent_db.update_operation_dest(op_id, &restore)?;
     }
     prune_empty_hierarchy_dirs(parent_root, prune);
@@ -1925,10 +1958,19 @@ fn revert_single_edit_undo_entry(
             .unwrap_or_else(|| resolve_operating_root(child_path));
 
         match child_mode {
-            OrganizationMode::InPlaceRename => revert_inplace_rename_entry(&child_db, entry)?,
-            OrganizationMode::HierarchicalHardlinkHierarchy => {
-                revert_hierarchy_entry(&child_db, entry, &child_root)?;
-            }
+            OrganizationMode::InPlaceRename => revert_inplace_rename_entry(
+                &child_db,
+                entry,
+                dirty_roots,
+                Some(child_root.as_path()),
+            )?,
+            OrganizationMode::HierarchicalHardlinkHierarchy => revert_hierarchy_entry(
+                &child_db,
+                entry,
+                &child_root,
+                dirty_roots,
+                Some(child_root.as_path()),
+            )?,
             OrganizationMode::InPlace => {}
         }
 
@@ -1938,10 +1980,10 @@ fn revert_single_edit_undo_entry(
             &entry.previous_species_slug,
             &entry.previous_decision,
         )?;
+        push_unique_root(dirty_roots, child_root.clone());
         if let Some(prev_child_bundle) = &entry.previous_child_bundle {
             child_db.update_bundle_json(&entry.bundle_id, prev_child_bundle)?;
         }
-        push_unique_root(dirty_roots, child_root);
     }
 
     if let Some(parent_path) = &entry.parent_manifest_path {
@@ -1959,16 +2001,29 @@ fn revert_single_edit_undo_entry(
 
         if entry.child_manifest_path.is_none() {
             match parent_mode {
-                OrganizationMode::InPlaceRename => {
-                    revert_inplace_rename_entry(&parent_db, entry)?;
-                }
-                OrganizationMode::HierarchicalHardlinkHierarchy => {
-                    revert_hierarchy_entry(&parent_db, entry, &parent_root)?;
-                }
+                OrganizationMode::InPlaceRename => revert_inplace_rename_entry(
+                    &parent_db,
+                    entry,
+                    dirty_roots,
+                    Some(parent_root.as_path()),
+                )?,
+                OrganizationMode::HierarchicalHardlinkHierarchy => revert_hierarchy_entry(
+                    &parent_db,
+                    entry,
+                    &parent_root,
+                    dirty_roots,
+                    Some(parent_root.as_path()),
+                )?,
                 OrganizationMode::InPlace => {}
             }
         } else if parent_mode == OrganizationMode::HierarchicalHardlinkHierarchy {
-            revert_parent_mirrored_hardlinks(&parent_db, &parent_root, entry)?;
+            revert_parent_mirrored_hardlinks(
+                &parent_db,
+                &parent_root,
+                entry,
+                dirty_roots,
+                Some(parent_root.as_path()),
+            )?;
         }
 
         let (parent_decision, parent_category, parent_species_slug) = entry.parent_restore_state();
@@ -1978,10 +2033,10 @@ fn revert_single_edit_undo_entry(
             parent_species_slug,
             parent_decision,
         )?;
+        push_unique_root(dirty_roots, parent_root.clone());
         if let Some(prev_parent_bundle) = &entry.previous_parent_bundle {
             parent_db.update_bundle_json(&entry.bundle_id, prev_parent_bundle)?;
         }
-        push_unique_root(dirty_roots, parent_root);
     } else if entry.child_manifest_path.is_none() {
         let mode = entry.parent_mode.unwrap_or(OrganizationMode::InPlace);
         if mode == OrganizationMode::InPlaceRename

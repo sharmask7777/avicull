@@ -885,6 +885,63 @@ fn test_stale_review_diff_skips_conflicting_row_and_preserves_newer_override(
 }
 
 #[gpui::test]
+fn test_review_diff_preview_completing_after_in_flight_edit_is_marked_stale(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_review_diff_archive(tmp.path());
+    let root = tmp.path().to_path_buf();
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| this.open_archive(root.clone(), cx))
+        .expect("open archive");
+    wait_until(&mut vcx, window, |this| this.snapshot.is_some());
+
+    let version_before = window
+        .read_with(&vcx, |this, _| this.review_diff_version())
+        .expect("read version");
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.set_active_view(ActiveView::ReviewDiff, cx);
+            this.load_review_diff_preview(cx);
+            let version_after_start = this.review_diff_version();
+            let snap = this.snapshot.clone().expect("snapshot");
+            let pos = this
+                .grid
+                .filtered_indices
+                .iter()
+                .position(|&idx| snap.rows[idx].bundle_id == "b-change-1")
+                .expect("b-change-1 visible");
+            this.grid.select_single(pos, &snap);
+            this.apply_species_correction("Bird", "Wood Duck", false, cx);
+            assert!(
+                this.review_diff_version() > version_after_start,
+                "starting a human edit must bump the preview version"
+            );
+            assert!(this.review_diff_version() > version_before);
+        })
+        .expect("start preview then edit in flight");
+
+    wait_until(&mut vcx, window, |this| {
+        !this.review_diff.is_loading && !this.undo_stack.is_empty()
+    });
+    window
+        .read_with(&vcx, |this, _| {
+            assert!(
+                this.review_diff.stale,
+                "preview computed before an in-flight human edit must be flagged stale"
+            );
+            assert!(
+                this.review_diff.selected_to_apply.is_empty(),
+                "stale in-flight preview must not leave selections active"
+            );
+        })
+        .expect("verify race preview stale");
+}
+
+#[gpui::test]
 fn test_review_diff_apply_failure_leaves_html_sync_clean(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().expect("tempdir");
     seed_review_diff_archive(tmp.path());

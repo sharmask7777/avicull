@@ -7,7 +7,10 @@ use avicull::types::{
     AssetBundle, AssetCategory, BundleDecision, Classification, OrganizationMode, ReviewState,
     RoutingTier, SpeciesPrediction, CATALOG_FILES_DIR,
 };
-use avicull_gui::app::{ActiveJob, ActiveView, AvicullApp, ToastLevel, HTML_SYNC_DEBOUNCE};
+use avicull_gui::app::{
+    ActiveJob, ActiveView, AvicullApp, PendingDirtyRoots, ToastLevel, HTML_SYNC_DEBOUNCE,
+    MAX_PENDING_DIRTY_ROOTS,
+};
 use avicull_gui::catalog_grid::StatusFilter;
 use avicull_gui::prefs::GuiPrefs;
 use gpui::{size, TestAppContext, VisualTestContext};
@@ -589,6 +592,11 @@ fn test_pending_dirty_roots_do_not_replay_on_drain_or_archive_switch(cx: &mut Te
 
     window
         .update(&mut vcx, |app, _w, _cx| {
+            assert_eq!(
+                app.pending_dirty_root_count(),
+                0,
+                "completion handler must acknowledge worker dirty roots"
+            );
             let due = app.html_sync.take_due(Duration::ZERO);
             assert!(due.contains(&root_a), "root A should be due: {due:?}");
             assert!(!app.html_sync.is_dirty(&root_a));
@@ -599,6 +607,7 @@ fn test_pending_dirty_roots_do_not_replay_on_drain_or_archive_switch(cx: &mut Te
                 !app.html_sync.is_dirty(&root_a),
                 "drain_db_writer must not replay previously rendered dirty roots"
             );
+            assert_eq!(app.pending_dirty_root_count(), 0);
             assert_eq!(app.html_sync.dirty_count(), 0);
         })
         .expect("drain after debounce");
@@ -937,6 +946,44 @@ fn test_open_html_render_failure_restores_dirty_state(cx: &mut TestAppContext) {
             );
         })
         .expect("verify dirty restored");
+}
+
+#[test]
+fn test_pending_dirty_roots_queue_is_bounded_and_never_drops_newest_on_overflow() {
+    let mut queue = PendingDirtyRoots::default();
+    for idx in 0..MAX_PENDING_DIRTY_ROOTS {
+        queue.record(&[PathBuf::from(format!("/archive-{idx}"))]);
+    }
+    assert_eq!(queue.len(), MAX_PENDING_DIRTY_ROOTS);
+    assert!(!queue.is_empty());
+
+    let newest = PathBuf::from("/archive-newest");
+    queue.record(std::slice::from_ref(&newest));
+    assert_eq!(
+        queue.len(),
+        MAX_PENDING_DIRTY_ROOTS,
+        "queue must stay bounded at capacity"
+    );
+
+    let taken = queue.take();
+    assert_eq!(taken.len(), MAX_PENDING_DIRTY_ROOTS);
+    assert!(
+        taken.contains(&newest),
+        "newest dirty root must never be silently dropped on overflow"
+    );
+    assert!(
+        !taken.iter().any(|root| root == Path::new("/archive-0")),
+        "oldest cold root is evicted instead of the new root"
+    );
+    assert!(
+        taken.iter().any(|root| root == Path::new("/archive-1")),
+        "remaining recent roots stay queued"
+    );
+    assert_eq!(queue.len(), 0);
+    assert!(queue.is_empty());
+
+    queue.record(&[PathBuf::from("/dup"), PathBuf::from("/dup")]);
+    assert_eq!(queue.len(), 1, "duplicate roots must coalesce");
 }
 
 #[gpui::test]

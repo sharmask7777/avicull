@@ -2074,6 +2074,105 @@ fn test_revert_edit_undo_entries_continues_after_entry_failure() {
 }
 
 #[test]
+fn test_revert_edit_report_records_dirty_root_when_manifest_restore_fails_after_rename() {
+    let temp = tempdir().expect("create tempdir");
+    let root = temp.path();
+    let trip = root.join("Trip_PartialDirty");
+    fs::create_dir_all(&trip).unwrap();
+    let img = trip.join("IMG_9901.JPG");
+    fs::write(&img, b"image payload").unwrap();
+
+    let db_path = root.join(CATALOG_FILES_DIR).join("manifest.sqlite");
+    let db = ManifestDb::open_or_create(&db_path).unwrap();
+    db.record_run(
+        "r-partial-dirty",
+        root,
+        root,
+        false,
+        r#"{"mode":"in_place_rename"}"#,
+    )
+    .unwrap();
+    let bundle = avicull::types::AssetBundle {
+        bundle_id: "b-partial-dirty".to_string(),
+        source_inode: fs::metadata(&img).unwrap().ino(),
+        trip_folder_name: "Trip_PartialDirty".to_string(),
+        original_stem: "IMG_9901".to_string(),
+        primary_image: img.clone(),
+        companion_images: vec![],
+        sidecar_files: vec![],
+        capture_timestamp_ms: None,
+        gps_coords: None,
+        resolved_location_name: None,
+        relative_path: Some(PathBuf::from("Trip_PartialDirty/IMG_9901.JPG")),
+    };
+    let decision = avicull::types::BundleDecision {
+        bundle_id: "b-partial-dirty".to_string(),
+        burst_id: None,
+        detection_confidence: 0.9,
+        bbox_xyxy_norm: None,
+        top_predictions: vec![],
+        frame_confidence: 0.9,
+        final_confidence: 0.9,
+        classification: avicull::types::Classification::granular(AssetCategory::Bird, "Mallard"),
+        routing_tier: RoutingTier::ConfirmedSpecies,
+        is_user_override: false,
+        review_state: ReviewState::None,
+    };
+    db.record_bundle("r-partial-dirty", &bundle, &decision)
+        .unwrap();
+    drop(db);
+
+    let db = ManifestDb::open(&db_path).unwrap();
+    let outcome = apply_bundle_correction_ext(
+        &db,
+        root,
+        OrganizationMode::InPlaceRename,
+        "Trip_PartialDirty/IMG_9901.JPG",
+        "Bird",
+        "Painted Stork",
+        Some(root),
+        EditOptions {
+            no_prompt: true,
+            refresh_catalog: false,
+            propagate_burst: false,
+        },
+    )
+    .expect("correction must succeed");
+    let renamed = outcome.undo_entries[0].new_primary_path.clone();
+    assert!(renamed.exists());
+
+    // Force the manifest decision restore to fail after the disk rename has already reverted.
+    let conn = rusqlite::Connection::open(&db_path).expect("open sqlite");
+    conn.execute_batch(
+        "CREATE TRIGGER fail_bundle_restore BEFORE UPDATE ON bundles \
+         BEGIN SELECT RAISE(ABORT, 'restore blocked'); END;",
+    )
+    .expect("create failing trigger");
+    drop(conn);
+
+    let report = revert_edit_undo_entries_report(&outcome.undo_entries);
+    assert!(
+        report.reverted_indices.is_empty(),
+        "entry must not be reported fully reverted when DB restore fails"
+    );
+    assert_eq!(report.failures.len(), 1);
+    assert!(
+        report.failures[0].message.contains("restore blocked"),
+        "unexpected failure: {}",
+        report.failures[0].message
+    );
+    assert!(
+        img.exists() && !renamed.exists(),
+        "disk rename must have completed before manifest restore failed"
+    );
+    assert!(
+        report.dirty_roots.iter().any(|r| r == root),
+        "dirty root must be recorded for a partially mutated entry: {:?}",
+        report.dirty_roots
+    );
+}
+
+#[test]
 fn test_directory_location_refresh_catalog_regenerates_child_and_parent() {
     let (_temp, _root, trip, parent_op_root, child_op_root, parent_db_path, _child_db_path) =
         setup_single_child_rollup(OrganizationMode::InPlace, "Trip_Refresh", "IMG_3201.JPG");

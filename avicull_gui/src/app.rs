@@ -221,7 +221,47 @@ pub struct ViewCounts {
 
 type LocationBatchResult = (Vec<(String, LocationOutcome)>, Option<String>);
 
-const MAX_PENDING_DIRTY_ROOTS: usize = 64;
+/// Maximum number of distinct dirty catalog roots tracked before the coldest root is evicted.
+pub const MAX_PENDING_DIRTY_ROOTS: usize = 64;
+
+/// Bounded FIFO queue of worker-recorded dirty catalog roots awaiting UI acknowledgment.
+#[derive(Debug, Default)]
+pub struct PendingDirtyRoots {
+    roots: Vec<PathBuf>,
+}
+
+impl PendingDirtyRoots {
+    /// Records deduplicated dirty roots, evicting the coldest entry on overflow so newly dirty
+    /// catalogs are never dropped.
+    pub fn record(&mut self, roots: &[PathBuf]) {
+        for root in roots {
+            if root.as_os_str().is_empty() || self.roots.iter().any(|existing| existing == root) {
+                continue;
+            }
+            if self.roots.len() >= MAX_PENDING_DIRTY_ROOTS {
+                self.roots.remove(0);
+            }
+            self.roots.push(root.clone());
+        }
+    }
+
+    /// Atomically removes and returns all queued roots.
+    pub fn take(&mut self) -> Vec<PathBuf> {
+        std::mem::take(&mut self.roots)
+    }
+
+    /// Number of queued dirty roots.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.roots.len()
+    }
+
+    /// Returns `true` when no dirty roots are queued.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.roots.is_empty()
+    }
+}
 const MAX_HTML_SYNC_RETRY_DELAY: Duration = Duration::from_secs(32);
 
 #[derive(Debug, Clone)]
@@ -451,22 +491,16 @@ enum DbWriteJob {
     },
 }
 
-fn record_dirty_roots(pending: &Arc<Mutex<Vec<PathBuf>>>, roots: &[PathBuf]) {
+fn record_dirty_roots(pending: &Arc<Mutex<PendingDirtyRoots>>, roots: &[PathBuf]) {
     if roots.is_empty() {
         return;
     }
     if let Ok(mut guard) = pending.lock() {
-        for root in roots {
-            if !guard.iter().any(|existing| existing == root)
-                && guard.len() < MAX_PENDING_DIRTY_ROOTS
-            {
-                guard.push(root.clone());
-            }
-        }
+        guard.record(roots);
     }
 }
 
-fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sender<DbWriteJob> {
+fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>) -> mpsc::Sender<DbWriteJob> {
     let (tx, rx) = mpsc::channel::<DbWriteJob>();
     let _ = thread::Builder::new()
         .name("avicull-db-writer".to_string())
@@ -793,20 +827,7 @@ fn spawn_db_writer(pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>) -> mpsc::Sende
                                         }
                                     };
                                     let (live_decision, _) = live;
-                                    let live_category =
-                                        avicull::organizer::resolve_category_for_decision(
-                                            &live_decision,
-                                        );
-                                    let live_slug =
-                                        live_decision.assigned_species_slug().to_string();
-                                    let live_tier = live_decision.routing_tier;
-                                    let live_confidence = live_decision.final_confidence;
-                                    let changed_since_preview = live_decision.is_human_reviewed()
-                                        || live_category != row.current_category
-                                        || live_slug != row.current_species_slug
-                                        || live_tier != row.current_tier
-                                        || (live_confidence - row.current_confidence).abs() > 1e-4;
-                                    if changed_since_preview {
+                                    if !row.matches_live(&live_decision) {
                                         result.skipped.push(DiffSkip {
                                             bundle_id: row.bundle_id,
                                             reason: "row changed since preview".to_string(),
@@ -915,9 +936,10 @@ pub struct AvicullApp {
     next_toast_id: u64,
     archive_load_gen: u64,
     html_debounce_gen: u64,
+    review_diff_version: u64,
     html_sync_retries: HashMap<PathBuf, u32>,
     db_writer: mpsc::Sender<DbWriteJob>,
-    pending_dirty_roots: Arc<Mutex<Vec<PathBuf>>>,
+    pending_dirty_roots: Arc<Mutex<PendingDirtyRoots>>,
     persist_prefs: bool,
 }
 
@@ -934,7 +956,7 @@ impl AvicullApp {
         let commands = all_command_descriptors();
         let palette = CommandPalette::new(&commands);
         let sidebar_width = prefs.left_width.clamp(200.0, 240.0);
-        let pending_dirty_roots = Arc::new(Mutex::new(Vec::new()));
+        let pending_dirty_roots = Arc::new(Mutex::new(PendingDirtyRoots::default()));
         let db_writer = spawn_db_writer(Arc::clone(&pending_dirty_roots));
 
         let tax_task = cx
@@ -1002,6 +1024,7 @@ impl AvicullApp {
             next_toast_id: 1,
             archive_load_gen: 0,
             html_debounce_gen: 0,
+            review_diff_version: 0,
             html_sync_retries: HashMap::new(),
             db_writer,
             pending_dirty_roots,
@@ -1234,6 +1257,7 @@ impl AvicullApp {
         self.review_diff.error = None;
         self.review_diff.selected_to_apply.clear();
         let req_gen = self.archive_load_gen;
+        let req_version = self.review_diff_version;
         cx.notify();
 
         let manifest_path = snap.manifest_path.clone();
@@ -1260,11 +1284,15 @@ impl AvicullApp {
                     return;
                 }
                 app.review_diff.is_loading = false;
+                let version_changed = app.review_diff_version != req_version;
                 match res {
                     Ok(rows) => {
                         app.review_diff.rows = rows;
                         app.review_diff.error = None;
-                        app.review_diff.stale = false;
+                        app.review_diff.stale = version_changed;
+                        if version_changed {
+                            app.review_diff.selected_to_apply.clear();
+                        }
                     }
                     Err(err) => {
                         app.review_diff.error = Some(err.clone());
@@ -1298,6 +1326,7 @@ impl AvicullApp {
         }
         self.review_diff.is_applying = true;
         self.review_diff.error = None;
+        self.bump_review_diff_version();
         let req_gen = self.archive_load_gen;
         cx.notify();
 
@@ -1479,6 +1508,7 @@ impl AvicullApp {
             cx.notify();
             return;
         }
+        self.bump_review_diff_version();
         self.locations.is_applying = true;
         self.locations.error = None;
         self.locations.status_message = None;
@@ -1609,6 +1639,7 @@ impl AvicullApp {
             cx.notify();
             return;
         }
+        self.bump_review_diff_version();
         self.locations.is_applying = true;
         self.locations.error = None;
         self.locations.status_message = None;
@@ -1741,6 +1772,7 @@ impl AvicullApp {
             cx.notify();
             return;
         }
+        self.bump_review_diff_version();
         self.locations.is_applying = true;
         self.locations.error = None;
         self.locations.status_message = None;
@@ -2539,7 +2571,7 @@ impl AvicullApp {
         let committed_roots = self
             .pending_dirty_roots
             .lock()
-            .map(|mut guard| std::mem::take(&mut *guard))
+            .map(|mut guard| guard.take())
             .unwrap_or_default();
         let count = committed_roots.len();
         for root in committed_roots {
@@ -2556,8 +2588,19 @@ impl AvicullApp {
             .map_or(0, |guard| guard.len())
     }
 
+    /// Monotonic counter of review-diff-relevant edits used to detect in-flight preview races.
+    #[must_use]
+    pub fn review_diff_version(&self) -> u64 {
+        self.review_diff_version
+    }
+
+    fn bump_review_diff_version(&mut self) {
+        self.review_diff_version = self.review_diff_version.wrapping_add(1);
+    }
+
     /// Marks any existing review diff preview stale after a successful snapshot edit.
     fn invalidate_review_diff(&mut self) {
+        self.bump_review_diff_version();
         if !self.review_diff.rows.is_empty() {
             self.review_diff.stale = true;
         }
@@ -2770,6 +2813,7 @@ impl AvicullApp {
         let Some(row) = self.grid.active_row(&snap).cloned() else {
             return;
         };
+        self.bump_review_diff_version();
         let propagate_burst = self.inspector.propagate_burst;
         let targets = collect_target_indices(&snap, &row, propagate_burst);
         let prev_rows = snapshot_rows(&snap, &targets);
@@ -2832,6 +2876,7 @@ impl AvicullApp {
         if ids.is_empty() {
             return;
         }
+        self.bump_review_diff_version();
         let targets: Vec<usize> = snap
             .rows
             .iter()
@@ -2955,6 +3000,7 @@ impl AvicullApp {
         if ids.is_empty() {
             return;
         }
+        self.bump_review_diff_version();
         let targets: Vec<usize> = snap
             .rows
             .iter()
@@ -3039,6 +3085,7 @@ impl AvicullApp {
         let Some(row) = self.grid.active_row(&snap).cloned() else {
             return;
         };
+        self.bump_review_diff_version();
         let propagate_burst = self.inspector.propagate_burst;
         let targets = collect_target_indices(&snap, &row, propagate_burst);
         let prev_rows = snapshot_rows(&snap, &targets);
@@ -3108,6 +3155,7 @@ impl AvicullApp {
         if batch.is_empty() {
             return;
         }
+        self.bump_review_diff_version();
         let req_gen = self.archive_load_gen;
         let edits_bg = batch.edits.clone();
         let locations_bg = batch.locations.clone();
@@ -3210,13 +3258,13 @@ impl AvicullApp {
                 let failure_text = failures.join("; ");
                 let detail = if outcome.reverted_count() > 0 {
                     format!(
-                        "Partial rollback: reverted {} of {} entries in {batch_desc}; failures: {failure_text}",
+                        "Partial rollback: reverted {} of {} entries in {batch_desc}; failures: {failure_text}. Failed entries may be partially mutated; reload the archive if state looks inconsistent.",
                         outcome.reverted_count(),
                         batch.len()
                     )
                 } else {
                     format!(
-                        "Rolled back 0 of {} entries in {batch_desc}; failures: {failure_text}",
+                        "Rolled back 0 of {} entries in {batch_desc}; failures: {failure_text}. Failed entries may be partially mutated; reload the archive if state looks inconsistent.",
                         batch.len()
                     )
                 };
