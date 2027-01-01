@@ -45,7 +45,18 @@ fn parse_semver_numeric(part: &str) -> Option<u64> {
     if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
+    if part.len() > 1 && part.starts_with('0') {
+        return None;
+    }
     part.parse::<u64>().ok()
+}
+
+fn is_valid_prerelease_identifier(identifier: &str) -> bool {
+    if !is_valid_semver_identifier(identifier) {
+        return false;
+    }
+    let numeric = identifier.bytes().all(|byte| byte.is_ascii_digit());
+    !(numeric && identifier.len() > 1 && identifier.starts_with('0'))
 }
 
 fn parse_semver_full(v: &str) -> Option<Semver<'_>> {
@@ -78,7 +89,7 @@ fn parse_semver_full(v: &str) -> Option<Semver<'_>> {
         Some(raw) => {
             let mut identifiers = Vec::new();
             for identifier in raw.split('.') {
-                if !is_valid_semver_identifier(identifier) {
+                if !is_valid_prerelease_identifier(identifier) {
                     return None;
                 }
                 identifiers.push(identifier);

@@ -639,6 +639,25 @@ fn test_taxonomy_search_apostrophe_and_punctuation_variants_match_directly() {
 }
 
 #[test]
+fn test_taxonomy_search_fuzzy_fallback_returns_candidates_without_typo_suggestion() {
+    let index = TaxonomyIndex::load_embedded();
+    // Best trigram similarity for "mallrd duck" is ~0.57, below the 0.60 typo-suggestion
+    // threshold and with no direct matches, so only the score_fuzzy pass can surface results.
+    let hits = index.search("mallrd duck", Some("Bird"), 5);
+    assert_eq!(
+        hits.len(),
+        5,
+        "trigram fuzzy fallback must return bounded candidates"
+    );
+    assert!(
+        hits.iter().all(|hit| hit.is_typo_suggestion),
+        "all fuzzy-only fallback hits must be flagged as typo suggestions"
+    );
+    assert_eq!(hits[0].common_name, "Maned Duck");
+    assert!(hits[0].score > 0.0 && hits[0].score < 0.70);
+}
+
+#[test]
 fn test_html_sync_coordinator_debounce_and_flush_all() {
     let temp = TempDir::new().unwrap();
     let root = temp.path().to_path_buf();
