@@ -215,7 +215,20 @@ impl CatalogSnapshot {
             );
         }
 
-        let db = ManifestDb::open(&manifest_path)?;
+        let db = match ManifestDb::open(&manifest_path) {
+            Ok(db) => db,
+            Err(err) => {
+                let lower = err.to_string().to_lowercase();
+                if lower.contains("readonly")
+                    || lower.contains("read-only")
+                    || lower.contains("permission denied")
+                {
+                    ManifestDb::open_read_only(&manifest_path)?
+                } else {
+                    return Err(err);
+                }
+            }
+        };
         let mode = match mode_hint {
             Some(m) => m,
             None => db
