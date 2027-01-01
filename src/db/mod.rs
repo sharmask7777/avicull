@@ -247,6 +247,7 @@ impl ManifestDb {
         }
 
         let conn = Connection::open(db_path)?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         schema::init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
