@@ -79,6 +79,7 @@ mod test_path_parser;
 mod test_portable_deserialization;
 mod test_preview_extractor;
 mod test_preview_reclassify;
+mod test_progress_cancel;
 mod test_property_invariants;
 mod test_reclassify_unclassified_bundles;
 mod test_reconcile_moves;

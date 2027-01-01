@@ -28,8 +28,8 @@ use crate::scanner::{
     extract_embedded_jpeg_preview, scan_input_tree_with_skip, validate_volume_and_disjointness,
 };
 use crate::types::{
-    AssetBundle, AssetCategory, ConfidenceMode, GpsCoordinate, LocationSource, OrganizationMode,
-    RoutingTier, DEFAULT_OUTPUT_DIR,
+    check_cancelled, emit_progress, AssetBundle, AssetCategory, CancelToken, ConfidenceMode,
+    GpsCoordinate, LocationSource, OrganizationMode, ProgressSink, RoutingTier, DEFAULT_OUTPUT_DIR,
 };
 use crate::types::{OrganizeConfig, ReclassifyMode};
 use anyhow::{anyhow, bail, Context, Result};
@@ -832,13 +832,11 @@ pub fn run_organize_with_options<'a>(
     progress: Option<&crate::types::ProgressSink>,
     cancel: Option<&crate::types::CancelToken>,
 ) -> Result<()> {
-    if cancel.is_some_and(crate::types::CancelToken::is_cancelled) {
-        return Err(anyhow!("Organize cancelled before start"));
-    }
+    check_cancelled(cancel, "Organize")?;
 
     let args = args.into();
     let args = args.as_ref();
-    crate::types::emit_progress(
+    emit_progress(
         progress,
         "organize",
         0,
@@ -846,6 +844,7 @@ pub fn run_organize_with_options<'a>(
         "Starting organize pipeline",
         false,
     );
+    check_cancelled(cancel, "Organize")?;
     println!("== avicull organize ==");
     if let Some(t) = args.threads {
         rayon::ThreadPoolBuilder::new()
@@ -863,12 +862,40 @@ pub fn run_organize_with_options<'a>(
     let db = ManifestDb::open_or_create(&db_path)?;
 
     if args.view_only {
+        check_cancelled(cancel, "Catalog generation")?;
+        emit_progress(
+            progress,
+            "catalog",
+            0,
+            Some(1),
+            "Regenerating catalog in view-only mode",
+            false,
+        );
+        check_cancelled(cancel, "Catalog generation")?;
         let cat_path = crate::organizer::regenerate_catalog_from_manifest(
             &db,
             &operating_root,
             None,
             Some(args.mode),
         )?;
+        emit_progress(
+            progress,
+            "catalog",
+            1,
+            Some(1),
+            "Regenerated catalog in view-only mode",
+            false,
+        );
+        check_cancelled(cancel, "Catalog generation")?;
+        emit_progress(
+            progress,
+            "organize",
+            1,
+            None,
+            "View-only organize complete",
+            false,
+        );
+        check_cancelled(cancel, "Organize")?;
         println!(
             "✓ View-only update complete. Regenerated catalog at '{}'",
             cat_path.display()
@@ -877,7 +904,13 @@ pub fn run_organize_with_options<'a>(
     }
 
     if args.reclassify && args.reclassify_mode == ReclassifyMode::Fast {
-        reclassify_from_cached_embeddings(&db, &operating_root, args)?;
+        reclassify_from_cached_embeddings_with_control(
+            &db,
+            &operating_root,
+            args,
+            progress,
+            cancel,
+        )?;
         return Ok(());
     }
 
@@ -942,8 +975,27 @@ pub fn run_organize_with_options<'a>(
         }
     }
 
+    check_cancelled(cancel, "Scan")?;
+    emit_progress(
+        progress,
+        "scan",
+        0,
+        None,
+        "Scanning source directory",
+        false,
+    );
+    check_cancelled(cancel, "Scan")?;
     println!("Scanning source directory '{}'...", args.input.display());
     let mut all_discovered = scan_input_tree_with_skip(&args.input, skip_dir.as_deref())?;
+    emit_progress(
+        progress,
+        "scan",
+        all_discovered.len(),
+        Some(all_discovered.len()),
+        "Scanned source directory",
+        false,
+    );
+    check_cancelled(cancel, "Scan")?;
     for bundle in &mut all_discovered {
         if let Some((_, old_bundle)) = existing_bundle_map.get_by_bundle(bundle) {
             bundle.bundle_id.clone_from(&old_bundle.bundle_id);
@@ -1244,6 +1296,15 @@ pub fn run_organize_with_options<'a>(
     }
 
     if !existing_bundle_map.is_empty() && new_bundles.is_empty() && mode_matches {
+        check_cancelled(cancel, "Catalog generation")?;
+        emit_progress(
+            progress,
+            "catalog",
+            0,
+            Some(1),
+            "Regenerating HTML catalog",
+            false,
+        );
         let trip_name = args
             .input
             .file_name()
@@ -1259,6 +1320,15 @@ pub fn run_organize_with_options<'a>(
             Some(trip_name),
             Some(args.mode),
         )?;
+        emit_progress(
+            progress,
+            "catalog",
+            1,
+            Some(1),
+            "Regenerated HTML catalog",
+            false,
+        );
+        check_cancelled(cancel, "Catalog generation")?;
 
         let unclassified_count = cached_items
             .values()
@@ -1274,6 +1344,15 @@ pub fn run_organize_with_options<'a>(
             let _ = db.set_directory_sync_state(".", &sig);
         }
 
+        emit_progress(
+            progress,
+            "organize",
+            1,
+            None,
+            "All bundles already up to date",
+            false,
+        );
+        check_cancelled(cancel, "Organize")?;
         println!(
             "✓ All {} photo bundles are already up to date in '{}'.",
             all_discovered.len(),
@@ -1330,12 +1409,23 @@ pub fn run_organize_with_options<'a>(
 
     let max_cache_bytes = crate::organizer::chunk::parse_size_budget(&args.max_cache_size)?;
     let new_bundles_owned: Vec<AssetBundle> = new_bundles.iter().map(|&b| b.clone()).collect();
+    let total_new_bundles = new_bundles_owned.len();
     let chunks = crate::organizer::chunk::partition_into_chunks(
         new_bundles_owned,
         max_cache_bytes,
         storage_backend.as_ref(),
     );
     let total_chunks = chunks.len();
+    crate::types::check_cancelled(cancel, "Classification")?;
+    crate::types::emit_progress(
+        progress,
+        "classify",
+        0,
+        Some(total_new_bundles),
+        "Classifying new bundles",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Classification")?;
 
     let mut new_classified = std::collections::HashMap::new();
     let mut total_space_saved_bytes = 0u64;
@@ -1363,6 +1453,7 @@ pub fn run_organize_with_options<'a>(
     )?;
 
     for (chunk_idx, chunk) in chunks.into_iter().enumerate() {
+        crate::types::check_cancelled(cancel, "Classification")?;
         println!(
             "Processing chunk {}/{} ({} bundles, cache budget: {})...",
             chunk_idx + 1,
@@ -1498,6 +1589,7 @@ pub fn run_organize_with_options<'a>(
                 );
             }
             for (idx, bundle) in raw_bundles_to_extract.iter().enumerate() {
+                crate::types::check_cancelled(cancel, "Preview extraction")?;
                 let preview_path = previews_dir.join(format!("{}.webp", bundle.original_stem));
                 let legacy_jpg_path = previews_dir.join(format!("{}.jpg", bundle.original_stem));
                 if !preview_path.exists() && !legacy_jpg_path.exists() {
@@ -1522,7 +1614,17 @@ pub fn run_organize_with_options<'a>(
         }
 
         new_classified.extend(chunk_classified);
+        crate::types::emit_progress(
+            progress,
+            "classify",
+            new_classified.len(),
+            Some(total_new_bundles),
+            "Classified bundles",
+            false,
+        );
+        crate::types::check_cancelled(cancel, "Classification")?;
     }
+    crate::types::check_cancelled(cancel, "Burst consensus")?;
 
     // Filter all_discovered to exclude any bundles that failed to download
     let processable_discovered: Vec<AssetBundle> = all_discovered
@@ -1540,6 +1642,15 @@ pub fn run_organize_with_options<'a>(
         }
     }
 
+    crate::types::emit_progress(
+        progress,
+        "burst",
+        0,
+        Some(1),
+        "Applying burst clustering and consensus smoothing",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Burst consensus")?;
     println!("Applying burst clustering and consensus smoothing...");
     let mut decisions = smooth_burst_consensus(
         &all_classified_items,
@@ -1548,6 +1659,15 @@ pub fn run_organize_with_options<'a>(
         conf_mode,
         args.min_confidence,
     );
+    crate::types::emit_progress(
+        progress,
+        "burst",
+        1,
+        Some(1),
+        "Burst consensus complete",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Burst consensus")?;
     let unique_bursts = decisions
         .iter()
         .filter_map(|d| d.burst_id.as_deref())
@@ -1592,34 +1712,41 @@ pub fn run_organize_with_options<'a>(
                 .unwrap_or(false)
         })
         .collect();
-    db.record_bundles_with_locality(
+    persist_organize_decisions(
+        &db,
         &run_id,
         &decisions,
         &processable_discovered,
         &was_dataless_flags,
+        &all_classified_items,
+        progress,
+        cancel,
     )?;
-
-    // Persist bundle decisions with 512-dim visual embeddings and resolved taxonomic categories
-    let embeddings_by_id: std::collections::HashMap<&str, &[f32]> = all_classified_items
-        .iter()
-        .filter(|item| item.embedding.len() == 512 && item.embedding.iter().any(|&v| v != 0.0))
-        .map(|item| (item.bundle_id.as_str(), item.embedding.as_slice()))
-        .collect();
-
-    for decision in &decisions {
-        let emb = embeddings_by_id.get(decision.bundle_id.as_str()).copied();
-        let category = resolve_category_for_decision(decision);
-        db.insert_bundle_decision(decision, &category, emb)?;
-    }
 
     let mut catalog_items = Vec::with_capacity(processable_discovered.len());
     let mut total_ops_count = 0usize;
+    let total_apply = processable_discovered.len();
+    crate::types::check_cancelled(cancel, "Apply")?;
+    crate::types::emit_progress(
+        progress,
+        "apply",
+        0,
+        Some(total_apply),
+        "Applying organization decisions",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Apply")?;
 
     if args.mode == OrganizationMode::InPlace {
         println!(
             "In-place non-destructive cataloging: keeping source files untouched in '--input'..."
         );
-        for (bundle, decision) in processable_discovered.iter().zip(decisions.iter()) {
+        for (idx, (bundle, decision)) in processable_discovered
+            .iter()
+            .zip(decisions.iter())
+            .enumerate()
+        {
+            crate::types::check_cancelled(cancel, "Apply")?;
             let cat_item = CatalogItem::from_bundle_and_decision(
                 bundle,
                 decision,
@@ -1628,6 +1755,16 @@ pub fn run_organize_with_options<'a>(
                 Some(bundle.sidecar_files.clone()),
             );
             catalog_items.push(cat_item);
+            if args.verbose || (idx + 1).is_multiple_of(50) || (idx + 1) == total_apply {
+                crate::types::emit_progress(
+                    progress,
+                    "apply",
+                    idx + 1,
+                    Some(total_apply),
+                    "Applied organization decisions",
+                    false,
+                );
+            }
         }
     } else if args.mode == OrganizationMode::InPlaceRename {
         let total_renames = processable_discovered.len();
@@ -1640,6 +1777,7 @@ pub fn run_organize_with_options<'a>(
             .zip(decisions.iter())
             .enumerate()
         {
+            crate::types::check_cancelled(cancel, "Apply")?;
             let renames = if decision.routing_tier == RoutingTier::NoBirdDetected {
                 // Bundles where no bird is detected are preserved in-place without renaming.
                 Vec::new()
@@ -1696,6 +1834,14 @@ pub fn run_organize_with_options<'a>(
                     total_renames,
                     total_ops_count
                 );
+                crate::types::emit_progress(
+                    progress,
+                    "apply",
+                    idx + 1,
+                    Some(total_apply),
+                    "Renamed bundles in place",
+                    false,
+                );
             }
 
             let rename_map: std::collections::HashMap<_, _> = renames.into_iter().collect();
@@ -1738,6 +1884,10 @@ pub fn run_organize_with_options<'a>(
             .zip(decisions.iter())
             .enumerate()
         {
+            if cancel.is_some_and(CancelToken::is_cancelled) {
+                db.record_hardlink_operations(&total_ops)?;
+                return Err(anyhow!("Organize cancelled during hardlink phase"));
+            }
             let ops = materialize_bundle_hardlinks(
                 bundle,
                 decision,
@@ -1787,6 +1937,14 @@ pub fn run_organize_with_options<'a>(
                     total_links,
                     total_ops.len()
                 );
+                crate::types::emit_progress(
+                    progress,
+                    "apply",
+                    idx + 1,
+                    Some(total_apply),
+                    "Hardlinked bundles",
+                    false,
+                );
             }
         }
         total_ops_count = total_ops.len();
@@ -1794,10 +1952,21 @@ pub fn run_organize_with_options<'a>(
         println!("✓ Hardlink materialization complete: {total_ops_count} links created.");
     }
 
+    crate::types::check_cancelled(cancel, "Apply")?;
     db.complete_run(&run_id)?;
 
+    crate::types::check_cancelled(cancel, "Catalog generation")?;
     maybe_migrate_legacy_previews(&operating_root);
 
+    crate::types::emit_progress(
+        progress,
+        "catalog",
+        0,
+        Some(1),
+        "Generating offline HTML catalog",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Catalog generation")?;
     let catalog_path = operating_root.join(DEFAULT_CATALOG_FILENAME);
     let trip_name = args
         .input
@@ -1809,6 +1978,15 @@ pub fn run_organize_with_options<'a>(
         catalog_path.display()
     );
     generate_html_catalog(trip_name, &catalog_items, args.mode, &catalog_path)?;
+    crate::types::emit_progress(
+        progress,
+        "catalog",
+        1,
+        Some(1),
+        "Generated offline HTML catalog",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Catalog generation")?;
 
     let sig = crate::scanner::probe::compute_directory_signature(&args.input)?;
     db.set_directory_sync_state(".", &sig)?;
@@ -1849,7 +2027,161 @@ pub fn run_organize_with_options<'a>(
         }
     }
 
+    crate::types::emit_progress(
+        progress,
+        "organize",
+        1,
+        None,
+        "Organize pipeline complete",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Organize")?;
+
     Ok(())
+}
+
+/// Executes a SQLite savepoint control statement on the manifest connection.
+fn execute_manifest_savepoint(db: &ManifestDb, statement: &str) -> Result<()> {
+    let conn = db
+        .raw_conn()
+        .lock()
+        .map_err(|e| anyhow!("Failed to lock manifest database: {e}"))?;
+    conn.execute_batch(statement)
+        .with_context(|| format!("Failed to execute manifest savepoint statement: {statement}"))?;
+    Ok(())
+}
+
+/// Persists bundle rows and decisions atomically within a savepoint, honoring progress and
+/// cancellation so an interrupted batch never leaves partial decisions behind.
+#[allow(clippy::too_many_arguments)]
+fn persist_organize_decisions(
+    db: &ManifestDb,
+    run_id: &str,
+    decisions: &[crate::types::BundleDecision],
+    processable_discovered: &[AssetBundle],
+    was_dataless_flags: &[bool],
+    all_classified_items: &[ClassifiedBundleItem],
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    let total = decisions.len();
+    crate::types::check_cancelled(cancel, "Persist decisions")?;
+    crate::types::emit_progress(
+        progress,
+        "persist",
+        0,
+        Some(total),
+        "Persisting bundle decisions",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Persist decisions")?;
+    let embeddings_by_id: std::collections::HashMap<&str, &[f32]> = all_classified_items
+        .iter()
+        .filter(|item| item.embedding.len() == 512 && item.embedding.iter().any(|&v| v != 0.0))
+        .map(|item| (item.bundle_id.as_str(), item.embedding.as_slice()))
+        .collect();
+    execute_manifest_savepoint(db, "SAVEPOINT organize_decisions_sp")?;
+    let write_result = (|| -> Result<()> {
+        db.record_bundles_with_locality(
+            run_id,
+            decisions,
+            processable_discovered,
+            was_dataless_flags,
+        )?;
+        for (idx, decision) in decisions.iter().enumerate() {
+            crate::types::check_cancelled(cancel, "Persist decisions")?;
+            let emb = embeddings_by_id.get(decision.bundle_id.as_str()).copied();
+            let category = resolve_category_for_decision(decision);
+            db.insert_bundle_decision(decision, &category, emb)?;
+            crate::types::emit_progress(
+                progress,
+                "persist",
+                idx + 1,
+                Some(total),
+                "Persisted bundle decision",
+                false,
+            );
+        }
+        crate::types::check_cancelled(cancel, "Persist decisions")?;
+        Ok(())
+    })();
+    match write_result {
+        Ok(()) => execute_manifest_savepoint(db, "RELEASE SAVEPOINT organize_decisions_sp"),
+        Err(err) => {
+            let _ = execute_manifest_savepoint(
+                db,
+                "ROLLBACK TO SAVEPOINT organize_decisions_sp; RELEASE SAVEPOINT organize_decisions_sp",
+            );
+            Err(err)
+        }
+    }
+}
+
+/// Persists reclassified decisions atomically within a savepoint, honoring progress and
+/// cancellation so an interrupted reclassification batch rolls back cleanly.
+fn persist_reclassified_decisions(
+    db: &ManifestDb,
+    existing_records: &[(crate::types::BundleDecision, AssetBundle)],
+    embedding_map: &std::collections::HashMap<String, Vec<f32>>,
+    updated_decisions: &[crate::types::BundleDecision],
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    let preserved_ids: std::collections::HashSet<&str> = existing_records
+        .iter()
+        .filter(|(dec, bundle)| {
+            dec.is_human_reviewed()
+                || !embedding_map
+                    .get(&bundle.bundle_id)
+                    .is_some_and(|e| super::reclassify::has_valid_embedding(e))
+        })
+        .map(|(dec, _)| dec.bundle_id.as_str())
+        .collect();
+    let total = updated_decisions.len();
+    crate::types::check_cancelled(cancel, "Reclassify write")?;
+    crate::types::emit_progress(
+        progress,
+        "reclassify-write",
+        0,
+        Some(total),
+        "Persisting reclassified decisions",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Reclassify write")?;
+    execute_manifest_savepoint(db, "SAVEPOINT reclassify_write_sp")?;
+    let write_result = (|| -> Result<()> {
+        for (idx, decision) in updated_decisions.iter().enumerate() {
+            crate::types::check_cancelled(cancel, "Reclassify write")?;
+            if !preserved_ids.contains(decision.bundle_id.as_str()) {
+                let emb = embedding_map
+                    .get(decision.bundle_id.as_str())
+                    .filter(|e| super::reclassify::has_valid_embedding(e))
+                    .map(Vec::as_slice);
+                let category = resolve_category_for_decision(decision);
+                db.insert_bundle_decision(decision, &category, emb)?;
+            }
+            crate::types::emit_progress(
+                progress,
+                "reclassify-write",
+                idx + 1,
+                Some(total),
+                "Persisted reclassified decision",
+                false,
+            );
+        }
+        crate::types::check_cancelled(cancel, "Reclassify write")?;
+        Ok(())
+    })();
+    match write_result {
+        Ok(()) => execute_manifest_savepoint(db, "RELEASE SAVEPOINT reclassify_write_sp"),
+        Err(err) => {
+            let _ = execute_manifest_savepoint(
+                db,
+                "ROLLBACK TO SAVEPOINT reclassify_write_sp; RELEASE SAVEPOINT reclassify_write_sp",
+            );
+            Err(err)
+        }
+    }
 }
 
 /// Reads persisted 512-d visual embeddings from `bundle_decisions` without
@@ -2075,6 +2407,30 @@ pub fn reclassify_from_cached_embeddings(
     operating_root: &Path,
     args: &OrganizeConfig,
 ) -> Result<()> {
+    reclassify_from_cached_embeddings_with_control(db, operating_root, args, None, None)
+}
+
+/// Re-evaluates cached predictions and embeddings with progress reporting and cooperative
+/// cancellation control.
+///
+/// # Arguments
+/// * `db` - Active manifest database connection.
+/// * `operating_root` - Root directory where `catalog.html` and assets reside.
+/// * `args` - Organize arguments containing thresholds (`min_confidence`), burst window, and mode.
+/// * `progress` - Optional progress event callback sink.
+/// * `cancel` - Optional cooperative cancellation token checked before and during writes.
+///
+/// # Errors
+/// Returns an error if cancelled, reading/writing SQLite fails, an embedding blob is malformed,
+/// or writing the HTML catalog fails.
+pub(crate) fn reclassify_from_cached_embeddings_with_control(
+    db: &ManifestDb,
+    operating_root: &Path,
+    args: &OrganizeConfig,
+    progress: Option<&ProgressSink>,
+    cancel: Option<&CancelToken>,
+) -> Result<()> {
+    crate::types::check_cancelled(cancel, "Reclassify")?;
     let existing_records = db.get_all_bundles(None)?;
     if existing_records.is_empty() {
         bail!(
@@ -2082,6 +2438,16 @@ pub fn reclassify_from_cached_embeddings(
             operating_root.display()
         );
     }
+    let total = existing_records.len();
+    crate::types::emit_progress(
+        progress,
+        "reclassify",
+        0,
+        Some(total),
+        "Fast reclassification starting",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Reclassify")?;
 
     println!(
         "⚡ Fast software re-classification: re-scoring {} bundles from SQLite...",
@@ -2093,11 +2459,13 @@ pub fn reclassify_from_cached_embeddings(
     } else {
         resolve_or_prompt_models_dir(args.models_dir.clone(), args.no_prompt)?
     };
+    crate::types::check_cancelled(cancel, "Reclassify")?;
     let mut checklist_args = args.clone();
     if args.dry_run {
         checklist_args.update_region_cache = false;
     }
     let fast_checklists = fast_prior_checklists(fast_models_dir.as_deref(), &checklist_args);
+    crate::types::check_cancelled(cancel, "Reclassify")?;
     let override_count = existing_records
         .iter()
         .filter(|(dec, _)| dec.is_human_reviewed())
@@ -2109,7 +2477,17 @@ pub fn reclassify_from_cached_embeddings(
     }
 
     let embedding_map = load_embedding_map_readonly(db)?;
+    crate::types::check_cancelled(cancel, "Reclassify")?;
     let conf_mode: ConfidenceMode = args.confidence_mode.parse().map_err(|e| anyhow!("{e}"))?;
+    crate::types::emit_progress(
+        progress,
+        "reclassify-score",
+        0,
+        Some(total),
+        "Scoring cached embeddings",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Reclassify")?;
     let updated_decisions = score_cached_reclassify(
         &existing_records,
         &embedding_map,
@@ -2119,33 +2497,26 @@ pub fn reclassify_from_cached_embeddings(
         conf_mode,
         args.min_confidence,
     );
+    crate::types::emit_progress(
+        progress,
+        "reclassify-score",
+        total,
+        Some(total),
+        "Scored cached embeddings",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Reclassify")?;
 
     if !args.dry_run {
-        let preserved_ids: std::collections::HashSet<&str> = existing_records
-            .iter()
-            .filter(|(dec, bundle)| {
-                dec.is_human_reviewed()
-                    || !embedding_map
-                        .get(&bundle.bundle_id)
-                        .is_some_and(|e| super::reclassify::has_valid_embedding(e))
-            })
-            .map(|(dec, _)| dec.bundle_id.as_str())
-            .collect();
-
-        // Persist updated decisions only for scoreable bundles so preserved
-        // human-reviewed decisions and missing/all-zero embeddings are never
-        // overwritten or cleared to NULL.
-        for decision in &updated_decisions {
-            if preserved_ids.contains(decision.bundle_id.as_str()) {
-                continue;
-            }
-            let emb = embedding_map
-                .get(decision.bundle_id.as_str())
-                .filter(|e| super::reclassify::has_valid_embedding(e))
-                .map(Vec::as_slice);
-            let category = resolve_category_for_decision(decision);
-            db.insert_bundle_decision(decision, &category, emb)?;
-        }
+        persist_reclassified_decisions(
+            db,
+            &existing_records,
+            &embedding_map,
+            &updated_decisions,
+            progress,
+            cancel,
+        )?;
+        crate::types::check_cancelled(cancel, "Reclassify")?;
 
         let effective_mode = match db.get_latest_run_mode()? {
             Some(saved_mode) if args.mode == OrganizationMode::InPlace => saved_mode,
@@ -2163,7 +2534,16 @@ pub fn reclassify_from_cached_embeddings(
                     .map(|(d, _)| (d.bundle_id.as_str(), d))
                     .collect();
             let sync_run_id = format!("reclassify_{}", chrono::Utc::now().timestamp_millis());
-            for decision in &updated_decisions {
+            crate::types::emit_progress(
+                progress,
+                "reclassify-sync",
+                0,
+                Some(total),
+                "Synchronizing changed bundles to disk",
+                false,
+            );
+            for (idx, decision) in updated_decisions.iter().enumerate() {
+                crate::types::check_cancelled(cancel, "Reclassify sync")?;
                 let changed = old_by_id
                     .get(decision.bundle_id.as_str())
                     .is_some_and(|old| {
@@ -2183,9 +2563,19 @@ pub fn reclassify_from_cached_embeddings(
                         )?;
                     }
                 }
+                crate::types::emit_progress(
+                    progress,
+                    "reclassify-sync",
+                    idx + 1,
+                    Some(total),
+                    "Synchronized bundle disk state",
+                    false,
+                );
             }
+            crate::types::check_cancelled(cancel, "Reclassify sync")?;
         }
 
+        crate::types::check_cancelled(cancel, "Catalog generation")?;
         maybe_migrate_legacy_previews(operating_root);
 
         // Regenerate catalog.html view
@@ -2194,13 +2584,30 @@ pub fn reclassify_from_cached_embeddings(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Avian Photos");
-
+        crate::types::emit_progress(
+            progress,
+            "catalog",
+            0,
+            Some(1),
+            "Regenerating HTML catalog",
+            false,
+        );
+        crate::types::check_cancelled(cancel, "Catalog generation")?;
         crate::organizer::regenerate_catalog_from_manifest(
             db,
             operating_root,
             Some(trip_name),
             Some(effective_mode),
         )?;
+        crate::types::emit_progress(
+            progress,
+            "catalog",
+            1,
+            Some(1),
+            "Regenerated HTML catalog",
+            false,
+        );
+        crate::types::check_cancelled(cancel, "Catalog generation")?;
 
         if let Ok(sig) = crate::scanner::probe::compute_directory_signature(&args.input) {
             let _ = db.set_directory_sync_state(".", &sig);
@@ -2219,6 +2626,16 @@ pub fn reclassify_from_cached_embeddings(
         .iter()
         .filter(|d| d.routing_tier == RoutingTier::NoBirdDetected)
         .count();
+
+    crate::types::emit_progress(
+        progress,
+        "reclassify",
+        total,
+        Some(total),
+        "Fast reclassification complete",
+        false,
+    );
+    crate::types::check_cancelled(cancel, "Reclassify")?;
 
     if args.dry_run {
         println!(

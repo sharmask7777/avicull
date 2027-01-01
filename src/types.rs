@@ -234,6 +234,14 @@ impl CancelToken {
     }
 }
 
+/// Returns an error containing `"cancel"` when cancellation has been requested for `stage`.
+pub(crate) fn check_cancelled(cancel: Option<&CancelToken>, stage: &str) -> anyhow::Result<()> {
+    if cancel.is_some_and(CancelToken::is_cancelled) {
+        return Err(anyhow::anyhow!("{stage} cancelled"));
+    }
+    Ok(())
+}
+
 /// Emits a [`ProgressEvent`] to `sink` when provided.
 pub(crate) fn emit_progress(
     sink: Option<&ProgressSink>,
