@@ -222,6 +222,8 @@ impl CatalogSnapshot {
                 if lower.contains("readonly")
                     || lower.contains("read-only")
                     || lower.contains("permission denied")
+                    || lower.contains("locked")
+                    || lower.contains("busy")
                 {
                     ManifestDb::open_read_only(&manifest_path)?
                 } else {
