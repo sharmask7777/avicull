@@ -2381,6 +2381,134 @@ fn test_evicted_files_hydrate_updates_progress_and_supports_cancel(cx: &mut Test
 }
 
 #[gpui::test]
+fn test_toggle_lazy_load_evicted_flips_mode_and_clears_negative_cache(cx: &mut TestAppContext) {
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            assert!(!this.grid.lazy_load_evicted);
+            this.toggle_lazy_load_evicted(cx);
+            assert!(this.grid.lazy_load_evicted);
+            this.toggle_lazy_load_evicted(cx);
+            assert!(!this.grid.lazy_load_evicted);
+        })
+        .expect("toggle lazy_load_evicted");
+}
+
+#[gpui::test]
+fn test_handle_grid_card_double_click_ignores_local_and_triggers_for_evicted(
+    cx: &mut TestAppContext,
+) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path();
+    let img_local = root.join("local.jpg");
+    let img_evicted = root.join("evicted.jpg");
+    write_image(&img_local, 10, 20, 30);
+    write_image(&img_evicted, 40, 50, 60);
+
+    let db_path = resolve_manifest_db_path(None, None, Some(root), Some(OrganizationMode::InPlace));
+    let db = ManifestDb::open_or_create(&db_path).expect("open db");
+    db.record_run("run-1", root, root, false, r#"{"mode":"in-place"}"#)
+        .expect("record run");
+    let (d1, b1) = make_bundle_pair(
+        root,
+        "local.jpg",
+        "b-local",
+        1,
+        "local",
+        "trip",
+        1_700_000_000_000,
+        None,
+        AssetCategory::Bird,
+        "Bald_Eagle",
+        RoutingTier::ConfirmedSpecies,
+        0.95,
+        vec![pred(
+            "t1",
+            "Bald Eagle",
+            "Bald_Eagle",
+            "Haliaeetus leucocephalus",
+            0.95,
+        )],
+        false,
+        ReviewState::None,
+    );
+    let (d2, b2) = make_bundle_pair(
+        root,
+        "evicted.jpg",
+        "b-evicted",
+        2,
+        "evicted",
+        "trip",
+        1_700_000_001_000,
+        None,
+        AssetCategory::Bird,
+        "Bald_Eagle",
+        RoutingTier::ConfirmedSpecies,
+        0.95,
+        vec![pred(
+            "t1",
+            "Bald Eagle",
+            "Bald_Eagle",
+            "Haliaeetus leucocephalus",
+            0.95,
+        )],
+        false,
+        ReviewState::None,
+    );
+    db.record_bundles("run-1", &[d1, d2], &[b1, b2])
+        .expect("record bundles");
+    db.complete_run("run-1").expect("complete run");
+    drop(db);
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.open_archive(root.to_path_buf(), cx);
+        })
+        .expect("open archive");
+    wait_until(&mut vcx, window, |this| this.snapshot.is_some());
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            // Mark the evicted row as cloud-evicted in the loaded snapshot.
+            let snap = std::sync::Arc::make_mut(this.snapshot.as_mut().expect("snapshot"));
+            let evicted_pos = this
+                .grid
+                .filtered_indices
+                .iter()
+                .position(|&ri| snap.rows[ri].bundle_id == "b-evicted")
+                .expect("evicted pos");
+            let local_pos = this
+                .grid
+                .filtered_indices
+                .iter()
+                .position(|&ri| snap.rows[ri].bundle_id == "b-local")
+                .expect("local pos");
+            let evicted_row_idx = this.grid.filtered_indices[evicted_pos];
+            snap.rows[evicted_row_idx].is_evicted = true;
+
+            this.toasts.clear();
+            this.handle_grid_card_double_click(local_pos, cx);
+            assert!(
+                !this
+                    .toasts
+                    .iter()
+                    .any(|t| t.message.contains("Hydrating file from cloud")),
+                "double-clicking a local card must not trigger cloud hydration"
+            );
+
+            this.handle_grid_card_double_click(evicted_pos, cx);
+            assert!(
+                this.toasts
+                    .iter()
+                    .any(|t| t.message.contains("Hydrating file from cloud")),
+                "double-clicking an evicted card must trigger cloud hydration"
+            );
+        })
+        .expect("double-click checks");
+}
+
+#[gpui::test]
 fn test_locations_back_button_returns_to_catalog_grid(cx: &mut TestAppContext) {
     let tmp = tempfile::tempdir().expect("tempdir");
     seed_review_diff_archive(tmp.path());

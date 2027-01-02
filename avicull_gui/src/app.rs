@@ -2940,6 +2940,43 @@ impl AvicullApp {
         cx.notify();
     }
 
+    /// Toggles automatic lazy-loading of evicted (`SF_DATALESS`) thumbnails on scroll.
+    pub fn toggle_lazy_load_evicted(&mut self, cx: &mut Context<Self>) {
+        self.grid.lazy_load_evicted = !self.grid.lazy_load_evicted;
+        if self.grid.lazy_load_evicted {
+            self.grid_cache.clear_negative_cache();
+        }
+        cx.notify();
+    }
+
+    /// Handles double-clicking a card in the virtualized catalog grid.
+    ///
+    /// For cloud-evicted (`SF_DATALESS`) thumbnails, attempts to load the cached
+    /// thumbnail and hydrate the underlying file locally.
+    pub fn handle_grid_card_double_click(&mut self, pos: usize, cx: &mut Context<Self>) {
+        let Some(snap) = self.snapshot.clone() else {
+            return;
+        };
+        let Some(&row_idx) = self.grid.filtered_indices.get(pos) else {
+            return;
+        };
+        let Some(row) = snap.rows.get(row_idx).cloned() else {
+            return;
+        };
+        if !row.is_evicted {
+            return;
+        }
+        self.grid_cache.clear_negative_cache();
+        self.grid_cache.request(
+            format!("grid:{}", row.bundle_id),
+            row.clone(),
+            snap.archive_root.clone(),
+            false,
+            self.grid.viewport_generation,
+        );
+        self.hydrate_single_file(row.primary_image, cx);
+    }
+
     /// Opens the high-resolution Loupe overlay for the currently active grid item.
     pub fn open_loupe_for_active(&mut self, cx: &mut Context<Self>) {
         let Some(snap) = self.snapshot.as_ref() else {
