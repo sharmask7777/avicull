@@ -122,6 +122,8 @@ pub struct CatalogGridState {
     pub sort: CatalogSort,
     pub search_focused: bool,
     pub density: f32,
+    /// When enabled, scrolling evicted (`SF_DATALESS`) thumbnails into view attempts to load them.
+    pub lazy_load_evicted: bool,
     pub viewport_generation: u64,
     /// Indices into [`CatalogSnapshot::rows`] matching the active filters and sort.
     pub filtered_indices: Arc<Vec<usize>>,
@@ -147,6 +149,7 @@ impl Default for CatalogGridState {
             sort: CatalogSort::CaptureDateDesc,
             search_focused: false,
             density: DEFAULT_CARD_WIDTH,
+            lazy_load_evicted: false,
             viewport_generation: 0,
             filtered_indices: Arc::new(Vec::new()),
             active_index: None,
@@ -500,6 +503,7 @@ pub fn render_catalog_grid(
         let palette_copy = *palette;
         let entity = cx.entity().clone();
         let scroll_handle = app.grid.scroll_handle.clone();
+        let lazy_load_evicted = app.grid.lazy_load_evicted;
 
         uniform_list(
             "catalog-virtual-grid",
@@ -518,7 +522,7 @@ pub fn render_catalog_grid(
                     let end = (start + cols).min(filtered.len());
                     for &row_idx in &filtered[start..end] {
                         if let Some(row) = snap.rows.get(row_idx) {
-                            if !row.is_evicted {
+                            if should_request_thumbnail(row.is_evicted, lazy_load_evicted) {
                                 cache.request(
                                     format!("grid:{}", row.bundle_id),
                                     row.clone(),
@@ -564,8 +568,12 @@ pub fn render_catalog_grid(
                             move |ev, _window, cx| {
                                 let shift = ev.modifiers.shift;
                                 let cmd = ev.modifiers.platform;
+                                let is_double = ev.click_count >= 2;
                                 entity_click.update(cx, |this, cx| {
                                     this.handle_grid_card_click(pos, shift, cmd, cx);
+                                    if is_double {
+                                        this.handle_grid_card_double_click(pos, cx);
+                                    }
                                 });
                             },
                         );
@@ -805,6 +813,44 @@ fn render_filter_toolbar(
                                     cx.notify();
                                 }))
                                 .child(CatalogGridState::sort_label(app.grid.sort)),
+                        )
+                        .child(
+                            div()
+                                .id("toggle-lazy-load-evicted")
+                                .px_2()
+                                .py_0p5()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(if app.grid.lazy_load_evicted {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .bg(if app.grid.lazy_load_evicted {
+                                    palette.accent_subtle
+                                } else {
+                                    palette.surface_card
+                                })
+                                .border_1()
+                                .border_color(if app.grid.lazy_load_evicted {
+                                    palette.accent
+                                } else {
+                                    palette.border
+                                })
+                                .text_color(if app.grid.lazy_load_evicted {
+                                    palette.accent
+                                } else {
+                                    palette.text_secondary
+                                })
+                                .on_click(cx.listener(|this, _ev, _window, cx| {
+                                    this.toggle_lazy_load_evicted(cx);
+                                }))
+                                .child(if app.grid.lazy_load_evicted {
+                                    "☁ Lazy-load evicted: On"
+                                } else {
+                                    "☁ Lazy-load evicted"
+                                }),
                         )
                         .child(
                             div()
@@ -1101,5 +1147,33 @@ fn cycle_option<T: PartialEq + Clone>(items: &[T], current: &Option<T>) -> Optio
                 _ => None,
             }
         }
+    }
+}
+
+/// Returns `true` when the virtual grid should request a thumbnail for a row.
+///
+/// Local rows are always requested. Evicted (`SF_DATALESS`) rows are only
+/// requested automatically when `lazy_load_evicted` mode is enabled.
+#[must_use]
+pub const fn should_request_thumbnail(is_evicted: bool, lazy_load_evicted: bool) -> bool {
+    !is_evicted || lazy_load_evicted
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lazy_load_evicted_defaults_to_false() {
+        let state = CatalogGridState::default();
+        assert!(!state.lazy_load_evicted);
+    }
+
+    #[test]
+    fn should_request_thumbnail_honors_evicted_and_lazy_load_mode() {
+        assert!(should_request_thumbnail(false, false));
+        assert!(should_request_thumbnail(false, true));
+        assert!(!should_request_thumbnail(true, false));
+        assert!(should_request_thumbnail(true, true));
     }
 }
