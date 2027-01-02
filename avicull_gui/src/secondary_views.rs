@@ -1279,10 +1279,26 @@ pub fn render_locations_view(
                 .justify_between()
                 .child(
                     div()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(palette.text_primary)
-                        .child("Locations"),
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(pill_button(
+                            "loc-back-btn",
+                            "← Back",
+                            false,
+                            palette,
+                            cx.listener(|this, _ev, _window, cx| {
+                                this.set_active_view(ActiveView::CatalogGrid, cx);
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(palette.text_primary)
+                                .child("Locations"),
+                        ),
                 )
                 .child(
                     div()
@@ -1613,8 +1629,11 @@ fn pill_button(
     palette: &ThemePalette,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {
+    let id = id.into();
+    let selector = id.to_string();
     div()
-        .id(id.into())
+        .id(id)
+        .debug_selector(move || selector)
         .px_2p5()
         .py_1()
         .rounded_full()
