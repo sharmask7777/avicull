@@ -2379,3 +2379,45 @@ fn test_evicted_files_hydrate_updates_progress_and_supports_cancel(cx: &mut Test
         })
         .expect("verify cancelled stats");
 }
+
+#[gpui::test]
+fn test_locations_back_button_returns_to_catalog_grid(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_review_diff_archive(tmp.path());
+    let root = tmp.path().to_path_buf();
+
+    let (window, mut vcx) = open_test_window(cx);
+    window
+        .update(&mut vcx, |this, _w, cx| this.open_archive(root.clone(), cx))
+        .expect("open archive");
+    wait_until(&mut vcx, window, |this| this.snapshot.is_some());
+
+    window
+        .update(&mut vcx, |this, _w, cx| {
+            this.set_active_view(ActiveView::Locations, cx);
+            assert_eq!(this.active_view, ActiveView::Locations);
+        })
+        .expect("open Locations view");
+    vcx.run_until_parked();
+
+    let bounds = vcx
+        .debug_bounds("loc-back-btn")
+        .expect("Locations view must render the '← Back' button (loc-back-btn)");
+    assert!(
+        bounds.size.width > gpui::px(0.0) && bounds.size.height > gpui::px(0.0),
+        "loc-back-btn must have non-zero layout bounds"
+    );
+
+    vcx.simulate_click(bounds.center(), gpui::Modifiers::default());
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |this, _cx| {
+            assert_eq!(
+                this.active_view,
+                ActiveView::CatalogGrid,
+                "clicking loc-back-btn must return to CatalogGrid"
+            );
+        })
+        .expect("verify navigation back to CatalogGrid");
+}

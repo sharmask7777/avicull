@@ -3216,6 +3216,9 @@ impl AvicullApp {
         } else {
             let typed = self.inspector.species_query.trim().to_string();
             if typed.is_empty() {
+                if advance {
+                    self.validate_active_bundle(true, cx);
+                }
                 return;
             }
             (self.inspector.species_category.as_str().to_string(), typed)

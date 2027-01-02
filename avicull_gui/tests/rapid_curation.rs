@@ -948,3 +948,85 @@ fn test_rapid_curation_v_shortcut_works_in_needs_review(cx: &mut TestAppContext)
         })
         .expect("verify validation triggered in NeedsReview");
 }
+
+#[gpui::test]
+fn test_save_and_next_with_empty_species_validates_and_advances(cx: &mut TestAppContext) {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    seed_curation_archive(tmp.path(), OrganizationMode::InPlace);
+    let (window, mut vcx) = open_window_with_archive(cx, tmp.path());
+
+    let initial_bundle_id = window
+        .read_with(&vcx, |app, _cx| {
+            let snap = app.snapshot.as_ref().expect("snapshot loaded");
+            assert!(app.inspector.species_query.is_empty());
+            app.grid
+                .active_row(snap)
+                .expect("active row")
+                .bundle_id
+                .clone()
+        })
+        .expect("read initial bundle");
+
+    // Non-advancing commit with empty input must remain a no-op.
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.commit_inspector_species(false, cx);
+        })
+        .expect("non-advancing empty commit");
+    vcx.run_until_parked();
+    window
+        .read_with(&vcx, |app, _cx| {
+            assert_eq!(
+                app.undo_stack.len(),
+                0,
+                "commit_inspector_species(false) with empty input must not mutate state"
+            );
+        })
+        .expect("verify non-advancing no-op");
+
+    // Advancing commit ("Save & Next") with empty input must validate, confirm via toast, and advance.
+    window
+        .update(&mut vcx, |app, _window, cx| {
+            app.commit_inspector_species(true, cx);
+        })
+        .expect("Save & Next with empty input");
+    vcx.run_until_parked();
+
+    window
+        .read_with(&vcx, |app, _cx| {
+            let snap = app.snapshot.as_ref().expect("snapshot loaded");
+            assert_eq!(
+                app.undo_stack.len(),
+                1,
+                "Save & Next with empty input must record a validation edit"
+            );
+            let next_bundle_id = app
+                .grid
+                .active_row(snap)
+                .expect("next active row")
+                .bundle_id
+                .clone();
+            assert_ne!(
+                next_bundle_id, initial_bundle_id,
+                "Save & Next must advance selection to the next bundle"
+            );
+            assert!(
+                !app.toasts.is_empty(),
+                "Save & Next must emit a confirmation toast"
+            );
+        })
+        .expect("verify validation and advance");
+
+    let db = ManifestDb::open(&tmp.path().join(CATALOG_FILES_DIR).join("manifest.sqlite"))
+        .expect("open manifest");
+    let (decision, _) = db
+        .get_bundle_by_id(&initial_bundle_id)
+        .expect("query bundle")
+        .expect("bundle exists");
+    assert_eq!(
+        decision.review_state,
+        ReviewState::HumanValidated,
+        "Save & Next must persist HumanValidated to SQLite"
+    );
+    assert!(decision.is_user_override);
+}
