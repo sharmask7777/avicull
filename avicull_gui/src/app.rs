@@ -4864,13 +4864,21 @@ impl AvicullApp {
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_primary)
-                            .child("Open an Archive Folder"),
+                            .child(if self.is_loading_archive {
+                                "Loading Archive…"
+                            } else {
+                                "Open an Archive Folder"
+                            }),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(palette.text_secondary)
-                            .child("Select any folder organized with avicull to review photos, apply instant corrections, and run CLI workflows with plain-English guidance."),
+                            .child(if self.is_loading_archive {
+                                "Reading manifest database and preparing thumbnails. Large NFS/NAS archives may take a moment."
+                            } else {
+                                "Select any folder organized with avicull to review photos, apply instant corrections, and run CLI workflows with plain-English guidance."
+                            }),
                     )
                     .child(
                         div()
@@ -5178,7 +5186,31 @@ impl AvicullApp {
         palette: &ThemePalette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let toast_el = if let Some(toast) = self.toasts.back() {
+        let toast_el = if self.is_loading_archive {
+            div()
+                .id("status-loading-archive")
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w(px(7.0))
+                        .h(px(7.0))
+                        .rounded_full()
+                        .bg(palette.accent),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(palette.text_primary)
+                        .child("Loading archive…"),
+                )
+                .into_any_element()
+        } else if let Some(toast) = self.toasts.back() {
             let dot_color = match toast.level {
                 ToastLevel::Info => palette.accent,
                 ToastLevel::Success => palette.confirmed,
